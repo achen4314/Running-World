@@ -743,6 +743,8 @@ function compact(frames) {
 
 function saveHistory() {
   if (!S.run.result) return;
+  // 示例数据不写入记录，避免占满列表
+  if (S.run.source === 'demo') return;
   const list = loadHistory();
   list.unshift({
     id: String(Date.now()),
