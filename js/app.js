@@ -1461,7 +1461,7 @@ function init() {
     import('./io/poseSource.js').then(async (m) => {
       try {
         await m.loadPoseKit();
-        document.title = `PROBE OK ${m.poseKitState.source}/${m.poseKitState.delegate}`;
+        document.title = `PROBE OK ${m.poseKitState.source}/${m.poseKitState.delegate} ${m.poseKitState.ms || 0}ms`;
       } catch (e) {
         document.title = `PROBE FAIL ${m.poseKitState.error || e.message}`;
       }
