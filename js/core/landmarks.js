@@ -36,8 +36,8 @@ export const SIDES = ['left', 'right'];
 
 /** 单侧关键点索引表 */
 export const SIDE_IDX = {
-  left: { hip: LM.lHip, knee: LM.lKnee, ankle: LM.lAnkle, heel: LM.lHeel, toe: LM.lToe, shoulder: LM.lShoulder },
-  right: { hip: LM.rHip, knee: LM.rKnee, ankle: LM.rAnkle, heel: LM.rHeel, toe: LM.rToe, shoulder: LM.rShoulder },
+  left: { hip: LM.lHip, knee: LM.lKnee, ankle: LM.lAnkle, heel: LM.lHeel, toe: LM.lToe, shoulder: LM.lShoulder, elbow: LM.lElbow, wrist: LM.lWrist },
+  right: { hip: LM.rHip, knee: LM.rKnee, ankle: LM.rAnkle, heel: LM.rHeel, toe: LM.rToe, shoulder: LM.rShoulder, elbow: LM.rElbow, wrist: LM.rWrist },
 };
 
 /**

@@ -199,4 +199,149 @@ export const TEST_DEMOS = {
   squat: (opts) => genSquat({ seconds: 8, ...opts }),
   balance: (opts) => genBalance({ seconds: 10, ...opts }),
   calf: (opts) => genCalf({ seconds: 8, ...opts }),
+  pushup: (opts) => genPushup({ seconds: 12, ...opts }),
+  pullup: (opts) => genPullup({ seconds: 14, ...opts }),
+  situp: (opts) => genSitup({ seconds: 14, ...opts }),
 };
+
+// ---------------- 力量动作（计次类）----------------
+
+/** 侧视俯卧撑：手脚固定，身体整体升降，肘角决定肩高 */
+export function genPushup({ seconds = 12, fps = 30, count = 10, depth = 82, sag = 0.055 } = {}) {
+  const frames = [];
+  const n = Math.round(seconds * fps);
+  const L = 0.26;
+  for (let i = 0; i < n; i++) {
+    const lm = blank();
+    const toImg = project(0.30, 0.50, 0.82);
+    const u = (i / n) * count;
+    const ph = u % 1;
+    const k = 12 + (depth - 12) * (0.5 - 0.5 * Math.cos(ph * 2 * Math.PI));
+    const d = Math.min(2 * L * 0.999, 2 * L * Math.cos((k / 2) * D2R));
+    const wrist = { x: 0.40, y: 0.06 };
+    const shY = 0.06 + Math.sqrt(Math.max(0.0004, d * d - 0.0004));
+    const shoulder = { x: 0.42, y: shY };
+    // 肘向后（朝脚）弯
+    const mx = (shoulder.x + wrist.x) / 2;
+    const my = (shoulder.y + wrist.y) / 2;
+    const half = Math.sqrt(Math.max(1e-6, L * L - (d / 2) ** 2));
+    const elbow = { x: mx - half * 0.9, y: my + half * 0.35 };
+
+    const ankle = { x: -0.60, y: 0.06 };
+    // 髋部落在「肩—踝」连线上，sag 表示刻意塌腰
+    const hipX = -0.10;
+    const hipOnLine = shoulder.y + (ankle.y - shoulder.y) * ((shoulder.x - hipX) / (shoulder.x - ankle.x));
+    const hip = { x: hipX, y: hipOnLine - sag };
+
+    lm[11] = { ...toImg(shoulder), v: 0.96 };
+    lm[12] = { ...toImg({ x: shoulder.x - 0.01, y: shoulder.y }), v: 0.96 };
+    lm[13] = { ...toImg(elbow), v: 0.92 };
+    lm[14] = { ...toImg({ x: elbow.x - 0.01, y: elbow.y }), v: 0.92 };
+    lm[15] = { ...toImg(wrist), v: 0.9 };
+    lm[16] = { ...toImg({ x: wrist.x - 0.01, y: wrist.y }), v: 0.9 };
+    lm[23] = { ...toImg(hip), v: 0.96 };
+    lm[24] = { ...toImg({ x: hip.x + 0.01, y: hip.y }), v: 0.96 };
+    lm[25] = { ...toImg({ x: hip.x - 0.28, y: hip.y - 0.01 }), v: 0.94 };
+    lm[26] = { ...toImg({ x: hip.x - 0.29, y: hip.y - 0.01 }), v: 0.94 };
+    lm[27] = { ...toImg(ankle), v: 0.92 };
+    lm[28] = { ...toImg({ x: ankle.x + 0.01, y: ankle.y }), v: 0.92 };
+    lm[29] = { ...toImg({ x: ankle.x - 0.04, y: ankle.y + 0.04 }), v: 0.85 };
+    lm[30] = { ...toImg({ x: ankle.x - 0.03, y: ankle.y + 0.04 }), v: 0.85 };
+    lm[31] = { ...toImg({ x: ankle.x + 0.12, y: ankle.y - 0.04 }), v: 0.85 };
+    lm[32] = { ...toImg({ x: ankle.x + 0.13, y: ankle.y - 0.04 }), v: 0.85 };
+    lm[0] = { ...toImg({ x: shoulder.x + 0.20, y: shoulder.y + 0.06 }), v: 0.9 };
+    lm[7] = { ...toImg({ x: shoulder.x + 0.16, y: shoulder.y + 0.08 }), v: 0.6 };
+    lm[8] = { ...toImg({ x: shoulder.x + 0.17, y: shoulder.y + 0.07 }), v: 0.6 };
+    frames.push({ t: (i / fps) * 1000, lm });
+  }
+  return frames;
+}
+
+/** 正视引体向上：双手固定于单杠，身体整体上移 */
+export function genPullup({ seconds = 14, fps = 30, count = 8, rom = 132, swing = 0.008 } = {}) {
+  const frames = [];
+  const n = Math.round(seconds * fps);
+  const L = 0.26;
+  const barY = 1.70;
+  for (let i = 0; i < n; i++) {
+    const lm = blank();
+    const toImg = project(0.30, 0.50, 0.90);
+    const u = (i / n) * count;
+    const ph = u % 1;
+    const s = 0.5 - 0.5 * Math.cos(ph * 2 * Math.PI);
+    const k = 72 + (rom - 72) * s;
+    const d = Math.min(2 * L * 0.999, 2 * L * Math.cos((k / 2) * D2R));
+    const sway = Math.sin((i / fps) * 2.4) * swing * (1 - s * 0.6);
+    const shY = barY - d;
+    const shoulder = { x: sway, y: shY };
+    const hip = { x: sway * 1.2, y: shY - 0.78 };
+    const half = Math.sqrt(Math.max(1e-6, L * L - (d / 2) ** 2));
+    lm[11] = { ...toImg({ x: -0.17 + sway, y: shY }), v: 0.96 };
+    lm[12] = { ...toImg({ x: 0.17 + sway, y: shY }), v: 0.96 };
+    lm[13] = { ...toImg({ x: -0.17 - half + sway, y: shY + d / 2 }), v: 0.93 };
+    lm[14] = { ...toImg({ x: 0.17 + half + sway, y: shY + d / 2 }), v: 0.93 };
+    lm[15] = { ...toImg({ x: -0.17 + sway, y: barY }), v: 0.9 };
+    lm[16] = { ...toImg({ x: 0.17 + sway, y: barY }), v: 0.9 };
+    lm[23] = { ...toImg({ x: -0.14 + sway, y: hip.y }), v: 0.96 };
+    lm[24] = { ...toImg({ x: 0.14 + sway, y: hip.y }), v: 0.96 };
+    lm[25] = { ...toImg({ x: -0.15 + sway, y: hip.y - 0.40 }), v: 0.94 };
+    lm[26] = { ...toImg({ x: 0.15 + sway, y: hip.y - 0.40 }), v: 0.94 };
+    lm[27] = { ...toImg({ x: -0.14 + sway, y: hip.y - 0.80 }), v: 0.92 };
+    lm[28] = { ...toImg({ x: 0.14 + sway, y: hip.y - 0.80 }), v: 0.92 };
+    lm[29] = { ...toImg({ x: -0.13 + sway, y: hip.y - 0.86 }), v: 0.85 };
+    lm[30] = { ...toImg({ x: 0.15 + sway, y: hip.y - 0.86 }), v: 0.85 };
+    lm[31] = { ...toImg({ x: -0.10 + sway, y: hip.y - 0.92 }), v: 0.85 };
+    lm[32] = { ...toImg({ x: 0.18 + sway, y: hip.y - 0.92 }), v: 0.85 };
+    lm[0] = { ...toImg({ x: sway, y: shY + 0.26 }), v: 0.9 };
+    lm[7] = { ...toImg({ x: sway - 0.05, y: shY + 0.26 }), v: 0.6 };
+    lm[8] = { ...toImg({ x: sway + 0.05, y: shY + 0.26 }), v: 0.6 };
+    frames.push({ t: (i / fps) * 1000, lm });
+  }
+  return frames;
+}
+
+/** 侧视仰卧起坐：髋固定，躯干从平躺转到坐起 */
+export function genSitup({ seconds = 14, fps = 30, count = 10, top = 78, bottom = 8 } = {}) {
+  const frames = [];
+  const n = Math.round(seconds * fps);
+  for (let i = 0; i < n; i++) {
+    const lm = blank();
+    const toImg = project(0.30, 0.46, 0.80);
+    const u = (i / n) * count;
+    const ph = u % 1;
+    const s = 0.5 - 0.5 * Math.cos(ph * 2 * Math.PI);
+    const ang = (bottom + (top - bottom) * s) * D2R;
+    const hip = { x: 0, y: 0.10 };
+    const trunk = 0.62;
+    const shoulder = { x: hip.x - trunk * Math.cos(ang), y: hip.y + trunk * Math.sin(ang) };
+    const knee = { x: 0.34, y: 0.36 };
+    const ankle = { x: 0.52, y: 0.06 };
+    const head = {
+      x: shoulder.x - 0.16 * Math.cos(ang),
+      y: shoulder.y + 0.16 * Math.sin(ang),
+    };
+
+    lm[23] = { ...toImg(hip), v: 0.96 };
+    lm[24] = { ...toImg({ x: hip.x + 0.01, y: hip.y }), v: 0.96 };
+    lm[11] = { ...toImg(shoulder), v: 0.96 };
+    lm[12] = { ...toImg({ x: shoulder.x + 0.01, y: shoulder.y }), v: 0.96 };
+    lm[25] = { ...toImg(knee), v: 0.94 };
+    lm[26] = { ...toImg({ x: knee.x + 0.01, y: knee.y }), v: 0.94 };
+    lm[27] = { ...toImg(ankle), v: 0.92 };
+    lm[28] = { ...toImg({ x: ankle.x + 0.01, y: ankle.y }), v: 0.92 };
+    lm[29] = { ...toImg({ x: ankle.x - 0.04, y: ankle.y + 0.04 }), v: 0.85 };
+    lm[30] = { ...toImg({ x: ankle.x - 0.03, y: ankle.y + 0.04 }), v: 0.85 };
+    lm[31] = { ...toImg({ x: ankle.x + 0.12, y: ankle.y - 0.04 }), v: 0.9 };
+    lm[32] = { ...toImg({ x: ankle.x + 0.13, y: ankle.y - 0.04 }), v: 0.9 };
+    lm[0] = { ...toImg(head), v: 0.9 };
+    lm[7] = { ...toImg({ x: head.x + 0.02, y: head.y - 0.02 }), v: 0.6 };
+    lm[8] = { ...toImg({ x: head.x + 0.03, y: head.y - 0.01 }), v: 0.6 };
+    // 双手抱胸
+    lm[13] = { ...toImg({ x: shoulder.x + 0.14, y: shoulder.y - 0.06 }), v: 0.85 };
+    lm[14] = { ...toImg({ x: shoulder.x + 0.15, y: shoulder.y - 0.05 }), v: 0.85 };
+    lm[15] = { ...toImg({ x: shoulder.x + 0.06, y: shoulder.y - 0.18 }), v: 0.8 };
+    lm[16] = { ...toImg({ x: shoulder.x + 0.07, y: shoulder.y - 0.17 }), v: 0.8 };
+    frames.push({ t: (i / fps) * 1000, lm });
+  }
+  return frames;
+}

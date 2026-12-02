@@ -1,5 +1,5 @@
 // 测试板块：体态与动作测试引擎（复用跑步板块的关键点管线）
-import { mean, median, stdev, clamp, percentile } from './geom.js';
+import { mean, median, stdev, clamp, percentile, interiorAngle } from './geom.js';
 import { preprocess, SIDES, SIDE_IDX, LM } from './landmarks.js';
 import { frameAngles } from './kinematics.js';
 
@@ -39,6 +39,33 @@ export const TESTS = [
     duration: 8,
     icon: 'calf',
     cue: '侧面拍摄，双脚并拢连续提踵，尽量提到最高再缓慢落下。',
+  },
+  {
+    id: 'pushup',
+    name: '俯卧撑',
+    desc: '侧面拍 10 个，看下压深度与身体是否成一条直线',
+    view: 'sagittal',
+    duration: 15,
+    icon: 'pushup',
+    cue: '侧面对准，双手撑地与肩同宽，做 10 个标准俯卧撑，身体保持一条直线。',
+  },
+  {
+    id: 'pullup',
+    name: '引体向上',
+    desc: '正面拍 8 个，看拉起幅度与身体是否晃动',
+    view: 'frontal',
+    duration: 20,
+    icon: 'pullup',
+    cue: '正面对准，双手正握单杠，下巴过杠后缓慢下放到手臂伸直。',
+  },
+  {
+    id: 'situp',
+    name: '仰卧起坐',
+    desc: '侧面拍 10 个，看起身幅度与回落控制',
+    view: 'sagittal',
+    duration: 20,
+    icon: 'situp',
+    cue: '侧面对准，屈膝仰卧双手抱胸，起身到肘触膝后缓慢回落。',
   },
 ];
 
@@ -250,6 +277,201 @@ function scoreOf(metrics) {
   return clamp(s, 0, 100);
 }
 
+/* ---------------- 计次类动作 ---------------- */
+
+const smooth5 = (arr, w = 5) => {
+  const half = Math.floor(w / 2);
+  return arr.map((_, i) => {
+    let s = 0;
+    let n = 0;
+    for (let k = -half; k <= half; k++) {
+      const j = i + k;
+      if (j < 0 || j >= arr.length || !Number.isFinite(arr[j])) continue;
+      s += arr[j];
+      n++;
+    }
+    return n ? s / n : NaN;
+  });
+};
+
+/** 用「跨阈值滞后」计数，比找峰值更抗噪 */
+function countReps(sig, { lowPct = 0.08, highPct = 0.92, thresh = 0.42, minGapMs = 380, fps = 30 } = {}) {
+  const vals = sig.filter(Number.isFinite).sort((a, b) => a - b);
+  if (vals.length < 10) return { count: 0, peaks: [], intervals: [] };
+  const lo = vals[Math.floor(vals.length * lowPct)];
+  const hi = vals[Math.floor(vals.length * highPct)];
+  const span = hi - lo;
+  if (span < 8) return { count: 0, peaks: [], intervals: [] };
+  const up = lo + span * thresh;
+  const down = lo + span * (thresh - 0.12);
+  const minGap = Math.round((minGapMs / 1000) * fps);
+  const peaks = [];
+  let state = 'low';
+  let best = -Infinity;
+  let bestIdx = 0;
+  for (let i = 0; i < sig.length; i++) {
+    const v = sig[i];
+    if (!Number.isFinite(v)) continue;
+    if (state === 'low' && v > up) {
+      state = 'high';
+      best = v;
+      bestIdx = i;
+    } else if (state === 'high') {
+      if (v > best) { best = v; bestIdx = i; }
+      if (v < down) {
+        if (!peaks.length || bestIdx - peaks[peaks.length - 1].idx >= minGap) {
+          peaks.push({ idx: bestIdx, value: best });
+        }
+        state = 'low';
+      }
+    }
+  }
+  const intervals = peaks.slice(1).map((p, i) => (p.idx - peaks[i].idx) / fps);
+  return { count: peaks.length, peaks, intervals, lo, hi };
+}
+
+function cvPct(arr) {
+  const a = arr.filter(Number.isFinite);
+  if (a.length < 2) return NaN;
+  const m = a.reduce((x, y) => x + y, 0) / a.length;
+  if (!m) return NaN;
+  const sd = Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / (a.length - 1));
+  return (sd / m) * 100;
+}
+
+function elbowSeries(pre, side) {
+  const idx = SIDE_IDX[side];
+  return pre.loc.map((l) => 180 - interiorAngle(l[idx.shoulder], l[idx.elbow], l[idx.wrist]));
+}
+
+function trunkHorizSeries(pre) {
+  return pre.loc.map((l) => {
+    const dx = Math.abs(l.shMid.x - l.hipMid.x);
+    const dy = Math.abs(l.shMid.y - l.hipMid.y);
+    return Math.atan2(dy, dx) * (180 / Math.PI);
+  });
+}
+
+function analyzeReps(pre, angles, type, fps = 30) {
+  const legLen = 1;
+  if (type === 'situp') {
+    const sig = smooth5(trunkHorizSeries(pre));
+    const reps = countReps(sig, { fps, minGapMs: 700 });
+    const cvs = cvPct(reps.intervals);
+    const rom = Number.isFinite(reps.hi) ? reps.hi : Math.max(...sig);
+    const back = Number.isFinite(reps.lo) ? reps.lo : Math.min(...sig);
+    const metrics = [
+      mkMetric('reps', '完成次数', reps.count, '次', 'good', '测试过程中的有效动作个数', '供参考'),
+      mkMetric('rom', '起身幅度', rom, '°', rom >= 65 ? 'good' : rom >= 50 ? 'warn' : 'bad',
+        '躯干离开地面的角度，越大说明腹肌发力越充分', '≥ 65°'),
+      mkMetric('back', '回落幅度', back, '°', back <= 25 ? 'good' : back <= 38 ? 'warn' : 'bad',
+        '回落时躯干应接近贴地，否则动作不完整', '≤ 25°'),
+      mkMetric('tempo', '节奏稳定', cvs, '%', cvs <= 25 ? 'good' : cvs <= 38 ? 'warn' : 'bad',
+        '每次动作用时越接近，说明控制越稳定', '≤ 25%'),
+    ];
+    metrics[0].info = true;
+    return {
+      metrics,
+      score: scoreOf(metrics),
+      summary: rom < 50
+        ? '起身幅度偏小，更多是脖子和手臂在发力，腹部参与不足。'
+        : back > 35
+          ? '回落时没有回到起始位置，下一次动作的幅度会越来越小。'
+          : '动作幅度与节奏都比较完整。',
+      cause: rom < 50
+        ? '核心力量不足或髋屈肌紧张时，人会本能地用脖子前引代偿。'
+        : back > 35
+          ? '离心控制不足，回落时直接「砸」回去，容易借力。'
+          : '核心力量与控制匹配良好。',
+    };
+  }
+
+  const eL = smooth5(elbowSeries(pre, 'left'));
+  const eR = smooth5(elbowSeries(pre, 'right'));
+  const both = eL.map((v, i) => (v + eR[i]) / 2);
+
+  if (type === 'pullup') {
+    const reps = countReps(both, { fps, minGapMs: 700 });
+    const sway = stdev(pre.hipX) * 100;
+    const lr = Math.abs(
+      percentile(eL, 0.95) - percentile(eR, 0.95),
+    );
+    const cvs = cvPct(reps.intervals);
+    const metrics = [
+      mkMetric('reps', '完成次数', reps.count, '次', 'good', '下巴过杠才算一次', '供参考'),
+      mkMetric('rom', '拉起幅度', reps.hi || 0, '°', (reps.hi || 0) >= 120 ? 'good' : (reps.hi || 0) >= 100 ? 'warn' : 'bad',
+        '最高点的屈肘角度，越大说明拉得越高', '≥ 120°'),
+      mkMetric('sway', '身体摆动', sway, '% 腿长', sway <= 1.5 ? 'good' : sway <= 2.5 ? 'warn' : 'bad',
+        '靠晃动借力会让背部参与变少', '≤ 1.5%'),
+      mkMetric('sym', '左右对称', lr, '°', lr <= 8 ? 'good' : lr <= 14 ? 'warn' : 'bad',
+        '两侧手臂发力应基本一致', '≤ 8°'),
+      mkMetric('tempo', '节奏稳定', cvs, '%', cvs <= 25 ? 'good' : cvs <= 40 ? 'warn' : 'bad',
+        '上下速度越均匀，控制越好', '≤ 25%'),
+    ];
+    metrics[0].info = true;
+    return {
+      metrics,
+      score: scoreOf(metrics),
+      summary: (reps.hi || 0) < 100
+        ? '拉起高度不足，背阔肌与肩胛下沉的力量还需要加强。'
+        : sway > 2
+          ? '身体有明显前后摆动，靠惯性完成动作会让训练效果打折。'
+          : '拉起幅度与身体控制都不错。',
+      cause: (reps.hi || 0) < 100
+        ? '背部力量不足时，人会先耸肩再用手臂硬拉。'
+        : sway > 2
+          ? '核心没有收紧，或下放速度太快导致身体前后摆。'
+          : '背部与核心配合良好。',
+    };
+  }
+
+  // 俯卧撑
+  const reps = countReps(both, { fps, minGapMs: 500 });
+  // 身体是否成一条线：髋部相对「肩—踝连线」的下沉量
+  let sag = 0;
+  const sags = [];
+  for (const l of pre.loc) {
+    const sh = l.shMid;
+    const an = { x: (l[LM.lAnkle].x + l[LM.rAnkle].x) / 2, y: (l[LM.lAnkle].y + l[LM.rAnkle].y) / 2 };
+    const hp = l.hipMid;
+    const dx = an.x - sh.x;
+    const dy = an.y - sh.y;
+    const len = Math.hypot(dx, dy) || 1e-6;
+    const cross = (hp.x - sh.x) * dy - (hp.y - sh.y) * dx;
+    sags.push((cross / len) * 100 * Math.sign(1));
+  }
+  sag = Math.abs(percentile(sags, 0.9));
+  const lr = Math.abs(percentile(eL, 0.95) - percentile(eR, 0.95));
+  const cvs = cvPct(reps.intervals);
+
+  const metrics = [
+    mkMetric('reps', '完成次数', reps.count, '次', 'good', '胸部接近地面再撑起算一次', '供参考'),
+    mkMetric('depth', '下压深度', reps.hi || 0, '°', (reps.hi || 0) >= 85 ? 'good' : (reps.hi || 0) >= 70 ? 'warn' : 'bad',
+      '最低点的屈肘角度，越大说明下得越深', '≥ 85°'),
+    mkMetric('line', '身体成线', sag, '% 腿长', sag <= 4 ? 'good' : sag <= 7 ? 'warn' : 'bad',
+      '髋部塌下去或撅起来都会让腰部吃力', '≤ 4%'),
+    mkMetric('sym', '左右对称', lr, '°', lr <= 8 ? 'good' : lr <= 14 ? 'warn' : 'bad',
+      '两侧手臂应同时发力', '≤ 8°'),
+    mkMetric('tempo', '节奏稳定', cvs, '%', cvs <= 25 ? 'good' : cvs <= 40 ? 'warn' : 'bad',
+      '下压与撑起速度均匀，肌肉受力时间更充分', '≤ 25%'),
+  ];
+  metrics[0].info = true;
+  return {
+    metrics,
+    score: scoreOf(metrics),
+    summary: sag > 7
+      ? '髋部明显下沉，腰部在代偿，时间长了容易腰酸。'
+      : (reps.hi || 0) < 70
+        ? '下压深度不够，胸肌与三头肌的刺激会打折扣。'
+        : '动作幅度与身体控制都不错。',
+    cause: sag > 7
+      ? '核心收紧不足，撑不住身体时腰会先塌下去。'
+      : (reps.hi || 0) < 70
+        ? '力量不足或肩部稳定性不够，人会本能地减小动作幅度。'
+        : '上肢与核心力量匹配良好。',
+  };
+}
+
 function buildTestChart(type, pre, angles) {
   const col = { l: '#2f6df0', r: '#8a5cf0', m: '#0e8a68' };
   if (type === 'posture') {
@@ -266,6 +488,21 @@ function buildTestChart(type, pre, angles) {
   }
   if (type === 'balance') {
     return { title: '身体左右晃动', unit: '% 腿长', series: [{ label: '髋部', color: col.m, values: pre.hipX.map((v) => v * 100) }] };
+  }
+  if (type === 'pushup' || type === 'pullup') {
+    return {
+      title: '肘关节屈曲角', unit: '°',
+      series: [
+        { label: '左臂', color: col.l, values: elbowSeries(pre, 'left') },
+        { label: '右臂', color: col.r, values: elbowSeries(pre, 'right') },
+      ],
+    };
+  }
+  if (type === 'situp') {
+    return {
+      title: '躯干抬离地面角度', unit: '°',
+      series: [{ label: '躯干', color: col.m, values: trunkHorizSeries(pre) }],
+    };
   }
   return {
     title: '脚离地高度', unit: '% 腿长',
@@ -291,11 +528,13 @@ export function analyzeTest(frames, { type, view, heightCm = 172 }) {
   if (type === 'posture') body = analyzePosture(pre, angles);
   else if (type === 'squat') body = analyzeSquat(pre, angles);
   else if (type === 'balance') body = analyzeBalance(pre, angles);
-  else body = analyzeCalf(pre, angles);
+  else if (type === 'calf') body = analyzeCalf(pre, angles);
+  else body = analyzeReps(pre, angles, type, pre.fps || 30);
 
   // 等级不能只看总分：只要有一项明显异常，就不该给「状态良好」
-  const bads = body.metrics.filter((m) => m.level === 'bad').length;
-  const warns = body.metrics.filter((m) => m.level === 'warn').length;
+  const graded = body.metrics.filter((m) => !m.info);
+  const bads = graded.filter((m) => m.level === 'bad').length;
+  const warns = graded.filter((m) => m.level === 'warn').length;
   let level = 'good';
   if (bads >= 1 || body.score < 72) level = bads >= 2 ? 'bad' : 'warn';
   else if (warns >= 1 || body.score < 88) level = 'warn';
