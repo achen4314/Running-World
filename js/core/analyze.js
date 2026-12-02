@@ -1,0 +1,308 @@
+// 分析管线：帧 → 指标 → 负荷 → 问题 → 方案
+import { median, mean, stdev, clamp, sampleAt } from './geom.js';
+import { preprocess, SIDES, SIDE_IDX, LM } from './landmarks.js';
+import { computeFrameAngles } from './kinematics.js';
+import { detectContacts, buildCycles, resampleCycle, CYCLE_POINTS } from './gait.js';
+import { estimateLoad, estimatePerSide, idealLoad } from './loadModel.js';
+import { detectFaults, buildPlan, overallScore } from './faults.js';
+
+const LEG_LEN_RATIO = 0.52; // 髋关节高度约为身高的 52%（Winter 人体测量学近似）
+
+export function analyzeSession(frames, opts = {}) {
+  const {
+    view = 'sagittal',
+    heightCm = 172,
+    bodyMassKg = null,
+    source = 'unknown',
+    label = '',
+  } = opts;
+
+  const pre = preprocess(frames, { fps: opts.fps });
+  const angles = computeFrameAngles(pre);
+  const legLenCm = heightCm * LEG_LEN_RATIO;
+
+  const contacts = {};
+  const cycles = {};
+  for (const s of SIDES) {
+    contacts[s] = detectContacts(pre, s);
+    cycles[s] = buildCycles(pre, contacts[s]);
+  }
+  const allCycles = [...cycles.left, ...cycles.right];
+
+  // ---- 有效性评估 ----
+  let validFrames = 0;
+  for (let i = 0; i < pre.loc.length; i++) {
+    const ok = SIDES.every((s) => pre.loc[i]._vis(s) > 0.3);
+    if (ok) validFrames++;
+  }
+  const coverage = pre.loc.length ? validFrames / pre.loc.length : 0;
+
+  const result = {
+    id: `${Date.now()}`,
+    label: label || `${view === 'frontal' ? '正面' : '侧面'} · ${new Date().toLocaleString('zh-CN')}`,
+    createdAt: Date.now(),
+    source,
+    view,
+    subject: { heightCm, bodyMassKg, legLenCm },
+    quality: {
+      frames: pre.loc.length,
+      durationSec: pre.durationSec,
+      fps: pre.fps,
+      coverage,
+      cycles: allCycles.length,
+      cyclesLeft: cycles.left.length,
+      cyclesRight: cycles.right.length,
+      sufficient: allCycles.length >= 2 && coverage > 0.4,
+      warnings: [],
+    },
+    metrics: {},
+    perSide: {},
+    series: null,
+    load: null,
+    faults: [],
+    plan: [],
+    score: NaN,
+  };
+
+  if (coverage < 0.4) result.quality.warnings.push('关键点可见率偏低（<40%），请确保全身入镜且光线充足。');
+  if (allCycles.length < 2) result.quality.warnings.push('检测到的完整步态周期少于 2 个，步频与对称性等指标不可靠。');
+  if (view === 'sagittal') result.quality.warnings.push('侧面视角无法评估膝内扣，需补拍正面视角。');
+  else result.quality.warnings.push('正面视角无法评估跨步与触地角，需补拍侧面视角。');
+
+  // ---- 逐侧指标 ----
+  const sideMetrics = {};
+  for (const s of SIDES) {
+    const cs = cycles[s];
+    const sideContacts = contacts[s];
+    if (!cs.length) {
+      sideMetrics[s] = null;
+      continue;
+    }
+    const over = [];
+    const kfTD = [];
+    const kfPeak = [];
+    const trunk = [];
+    const foot = [];
+    const valgus = [];
+    const hipExt = [];
+    const ct = [];
+
+    for (const c of cs) {
+      const td = pre.loc[c.tdIdx];
+      const idx = SIDE_IDX[s];
+      const ankleRel = (td[idx.ankle].x - td.hipMid.x) * pre.travelSign;
+      over.push(ankleRel * 100);
+      kfTD.push(angles[c.tdIdx].sides[s].kneeFlex);
+      trunk.push(angles[c.tdIdx].trunkLean);
+      foot.push(angles[c.tdIdx].sides[s].footAngle);
+      let peak = -Infinity;
+      let peakValgus = -Infinity;
+      for (let i = c.tdIdx; i <= c.toIdx; i++) {
+        peak = Math.max(peak, angles[i].sides[s].kneeFlex);
+        peakValgus = Math.max(peakValgus, angles[i].sides[s].valgus);
+      }
+      kfPeak.push(peak);
+      valgus.push(peakValgus);
+      hipExt.push(angles[c.toIdx].sides[s].hipFlex);
+      ct.push(c.contactMs);
+    }
+
+    // 触地时间取所有支撑期（含末次无后续周期的支撑）
+    const ctAll = sideContacts.map((c) => c.durMs);
+
+    sideMetrics[s] = {
+      overstridePct: median(over),
+      kneeFlexTD: median(kfTD),
+      kneeFlexPeakStance: median(kfPeak),
+      trunkLeanTD: median(trunk),
+      footStrikeAngle: median(foot),
+      valgusDeg: view === 'frontal' ? Math.max(0, median(valgus)) : NaN,
+      hipFlexTO: median(hipExt),
+      contactTimeMs: median(ctAll.length ? ctAll : ct),
+      cycles: cs.length,
+    };
+  }
+
+  // ---- 全局指标 ----
+  const strides = allCycles.map((c) => c.strideMs);
+  const strideMs = median(strides);
+  const cadence = Number.isFinite(strideMs) ? 120000 / strideMs : NaN;
+  const contactMs = median(allCycles.map((c) => c.contactMs));
+  const flightMs = Number.isFinite(strideMs) && Number.isFinite(contactMs) ? strideMs - contactMs : NaN;
+  const duty = Number.isFinite(contactMs) && Number.isFinite(strideMs) ? contactMs / strideMs : NaN;
+
+  // 垂直振幅：髋部在一个周期内的峰峰值（绝对高度，非逐帧居中值）
+  const oscs = [];
+  for (const c of allCycles) {
+    const ys = [];
+    for (let i = c.startIdx; i <= c.endIdx; i++) ys.push(pre.hipY[i]);
+    if (ys.length > 3) oscs.push((Math.max(...ys) - Math.min(...ys)) * legLenCm);
+  }
+
+  // 骨盆下沉：支撑侧对侧髋部下降量
+  const drops = [];
+  if (view === 'frontal') {
+    for (const s of SIDES) {
+      for (const c of cycles[s]) {
+        let worst = -Infinity;
+        for (let i = c.tdIdx; i <= c.toIdx; i++) {
+          const tilt = angles[i].pelvicTilt; // 正 = 右髋更低
+          const drop = s === 'left' ? tilt : -tilt;
+          worst = Math.max(worst, drop);
+        }
+        if (Number.isFinite(worst)) drops.push(worst);
+      }
+    }
+  }
+
+  const mL = sideMetrics.left;
+  const mR = sideMetrics.right;
+  const symPairs = [
+    [mL?.contactTimeMs, mR?.contactTimeMs],
+    [mL?.kneeFlexPeakStance, mR?.kneeFlexPeakStance],
+  ].filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
+  const asymCandidates = symPairs.map(([a, b]) => (Math.abs(a - b) / (Math.abs(a + b) / 2 || 1)) * 100);
+  const asymPct = asymCandidates.length ? Math.max(...asymCandidates) : NaN;
+
+  // 步幅与配速（仅在地面参照稳定、可解算时给出）
+  let strideLenM = NaN;
+  let speedMs = NaN;
+  for (const s of SIDES) {
+    const cs = cycles[s];
+    for (let i = 0; i < cs.length - 1; i++) {
+      const a = pre.loc[cs[i].tdIdx];
+      const b = pre.loc[cs[i + 1].tdIdx];
+      const dx = Math.abs(a[SIDE_IDX[s].ankle].x - b[SIDE_IDX[s].ankle].x);
+      if (dx > 0.45 && dx < 3.6) {
+        strideLenM = dx * (legLenCm / 100);
+        speedMs = strideLenM / (cs[i].strideMs / 1000);
+        break;
+      }
+    }
+    if (Number.isFinite(strideLenM)) break;
+  }
+
+  const metrics = {
+    cadence,
+    contactTimeMs: contactMs,
+    flightTimeMs: flightMs,
+    dutyFactor: duty,
+    vertOscCm: median(oscs),
+    overstridePct: mL && mR ? (mL.overstridePct + mR.overstridePct) / 2 : (mL?.overstridePct ?? mR?.overstridePct),
+    kneeFlexTD: mL && mR ? (mL.kneeFlexTD + mR.kneeFlexTD) / 2 : (mL?.kneeFlexTD ?? mR?.kneeFlexTD),
+    kneeFlexPeakStance: mL && mR
+      ? (mL.kneeFlexPeakStance + mR.kneeFlexPeakStance) / 2
+      : (mL?.kneeFlexPeakStance ?? mR?.kneeFlexPeakStance),
+    trunkLeanTD: mL && mR ? (mL.trunkLeanTD + mR.trunkLeanTD) / 2 : (mL?.trunkLeanTD ?? mR?.trunkLeanTD),
+    footStrikeAngle: mL && mR ? (mL.footStrikeAngle + mR.footStrikeAngle) / 2 : (mL?.footStrikeAngle ?? mR?.footStrikeAngle),
+    valgusDeg: view === 'frontal'
+      ? (mL && mR ? (mL.valgusDeg + mR.valgusDeg) / 2 : (mL?.valgusDeg ?? mR?.valgusDeg))
+      : NaN,
+    pelvicDropDeg: view === 'frontal' ? Math.max(0, median(drops)) : NaN,
+    hipExtensionTO: mL && mR ? (mL.hipFlexTO + mR.hipFlexTO) / 2 : (mL?.hipFlexTO ?? mR?.hipFlexTO),
+    asymPct,
+    strideLenM,
+    speedMs,
+    strideMs,
+  };
+
+  result.metrics = metrics;
+  result.perSide = sideMetrics;
+  result.contacts = [...contacts.left, ...contacts.right].sort((a, b) => a.tdT - b.tdT);
+
+  // 未测量维度必须置空，避免用「不可能测到的量」参与负荷计算
+  if (view === 'frontal') {
+    for (const k of ['overstridePct', 'kneeFlexTD', 'kneeFlexPeakStance', 'trunkLeanTD', 'footStrikeAngle', 'hipExtensionTO']) {
+      metrics[k] = NaN;
+    }
+    for (const s of SIDES) {
+      if (!sideMetrics[s]) continue;
+      for (const k of ['overstridePct', 'kneeFlexTD', 'kneeFlexPeakStance', 'trunkLeanTD', 'footStrikeAngle']) {
+        sideMetrics[s][k] = NaN;
+      }
+    }
+  } else {
+    metrics.valgusDeg = NaN;
+    metrics.pelvicDropDeg = NaN;
+  }
+
+  // ---- 步态曲线 ----
+  result.series = buildSeries(pre, angles, cycles);
+
+  // ---- 负荷 ----
+  const load = estimateLoad(metrics, { view, bodyMassKg: bodyMassKg || undefined });
+  load.ideal = idealLoad();
+  load.perSide = estimatePerSide(metrics, { view });
+  load.perSideRelative = {};
+  for (const s of SIDES) {
+    if (!load.perSide[s]) continue;
+    load.perSideRelative[s] = {
+      kliDeltaPct: load.perSide[s].kli - load.kli,
+      impDeltaPct: load.perSide[s].imp - load.imp,
+    };
+  }
+  result.load = load;
+
+  // ---- 问题与方案 ----
+  result.faults = detectFaults(metrics, { view });
+  result.plan = buildPlan(result.faults, metrics);
+  result.score = overallScore(metrics, load, result.faults);
+
+  // 严重度汇总，用于头部提示
+  const worst = result.faults[0];
+  result.summary = {
+    headline: worst
+      ? `主要问题：${worst.name}（${'★'.repeat(worst.severity)}）`
+      : '未检出明显错误跑姿',
+    kliDeltaPct: load.kli - load.ideal.kli,
+    pfiDeltaPct: load.pfi - load.ideal.pfi,
+    impDeltaPct: load.imp - load.ideal.imp,
+  };
+
+  return result;
+}
+
+function buildSeries(pre, angles, cycles) {
+  const pooled = { left: [], right: [], mean: [] };
+  for (const s of SIDES) {
+    for (const c of cycles[s]) pooled[s].push(resampleCycle(pre, angles, c));
+  }
+  if (!pooled.left.length && !pooled.right.length) return null;
+  const all = [...pooled.left, ...pooled.right];
+  const med = (key) => {
+    const out = [];
+    for (let p = 0; p < CYCLE_POINTS; p++) out.push(median(all.map((s) => s[key][p])));
+    return out;
+  };
+  const per = (side, key) => {
+    if (!pooled[side].length) return null;
+    const out = [];
+    for (let p = 0; p < CYCLE_POINTS; p++) out.push(median(pooled[side].map((s) => s[key][p])));
+    return out;
+  };
+  return {
+    pct: Array.from({ length: CYCLE_POINTS }, (_, i) => i),
+    kneeFlex: { left: per('left', 'kneeFlex'), right: per('right', 'kneeFlex'), mean: med('kneeFlex') },
+    hipFlex: { left: per('left', 'hipFlex'), right: per('right', 'hipFlex'), mean: med('hipFlex') },
+    ankleDorsi: { left: per('left', 'ankleDorsi'), right: per('right', 'ankleDorsi'), mean: med('ankleDorsi') },
+    footAngle: { left: per('left', 'footAngle'), right: per('right', 'footAngle'), mean: med('footAngle') },
+    hipHeight: { mean: med('hipMidY') },
+    ankleRelX: { mean: med('ankleX') },
+    trunkLean: { mean: med('trunkLean') },
+    counts: { left: pooled.left.length, right: pooled.right.length },
+  };
+}
+
+/** 生成「理想跑姿」参照曲线，用于对比图 */
+export function idealCurveSeries() {
+  const pct = Array.from({ length: CYCLE_POINTS }, (_, i) => i);
+  // 以文献常见形态构造：TD 约 19° → 支撑中期 43° → 离地 30° → 摆动中期 105°
+  const anchors = [
+    [0, 19], [8, 38], [18, 44], [30, 43], [40, 33], [45, 30],
+    [55, 62], [65, 105], [75, 95], [85, 55], [95, 28], [100, 19],
+  ];
+  const xs = anchors.map((a) => a[0]);
+  const ys = anchors.map((a) => a[1]);
+  const knee = pct.map((p) => sampleAt(xs, ys, p));
+  return { pct, kneeFlex: knee };
+}

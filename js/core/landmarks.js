@@ -1,0 +1,213 @@
+// MediaPipe BlazePose 33 关键点定义（与 freeMoCap 使用的姿态骨干一致）
+import { dist, median, percentile, smoothArray, clamp } from './geom.js';
+
+export const LM = {
+  nose: 0,
+  lEar: 7,
+  rEar: 8,
+  lShoulder: 11,
+  rShoulder: 12,
+  lElbow: 13,
+  rElbow: 14,
+  lWrist: 15,
+  rWrist: 16,
+  lHip: 23,
+  rHip: 24,
+  lKnee: 25,
+  rKnee: 26,
+  lAnkle: 27,
+  rAnkle: 28,
+  lHeel: 29,
+  rHeel: 30,
+  lToe: 31,
+  rToe: 32,
+};
+
+export const LM_COUNT = 33;
+
+export const EDGES = [
+  [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+  [11, 23], [12, 24], [23, 24],
+  [23, 25], [25, 27], [27, 29], [27, 31], [29, 31],
+  [24, 26], [26, 28], [28, 30], [28, 32], [30, 32],
+];
+
+export const SIDES = ['left', 'right'];
+
+/** 单侧关键点索引表 */
+export const SIDE_IDX = {
+  left: { hip: LM.lHip, knee: LM.lKnee, ankle: LM.lAnkle, heel: LM.lHeel, toe: LM.lToe, shoulder: LM.lShoulder },
+  right: { hip: LM.rHip, knee: LM.rKnee, ankle: LM.rAnkle, heel: LM.rHeel, toe: LM.rToe, shoulder: LM.rShoulder },
+};
+
+/**
+ * 统一帧结构：{ t: 毫秒, lm: Array(33) of {x, y, z, v} }
+ * 输入允许来自：
+ *  - MediaPipe 原生结果（normalized landmark 对象）
+ *  - 导入 JSON（[x,y,z,visibility] 四元数组）
+ */
+export function normalizeFrames(raw) {
+  const frames = [];
+  for (const f of raw || []) {
+    const lm = [];
+    const src = f.lm || f.landmarks || [];
+    for (let i = 0; i < LM_COUNT; i++) {
+      const p = src[i];
+      if (!p) {
+        lm.push({ x: NaN, y: NaN, z: 0, v: 0 });
+        continue;
+      }
+      if (Array.isArray(p)) {
+        lm.push({ x: +p[0], y: +p[1], z: +(p[2] ?? 0), v: p[3] == null ? 1 : +p[3] });
+      } else {
+        lm.push({ x: +p.x, y: +p.y, z: +(p.z ?? 0), v: p.visibility == null ? 1 : +p.visibility });
+      }
+    }
+    frames.push({ t: f.t ?? f.timestamp ?? 0, lm });
+  }
+  return frames;
+}
+
+/**
+ * 预处理：尺度归一化 + 坐标系翻转 + 地面参考
+ * 输出坐标单位 = 「腿长」（thigh + shank），原点在髋中点正下方地面，y 向上。
+ * 这样角度与长度指标都不受相机距离影响。
+ */
+export function preprocess(frames, opts = {}) {
+  const { fps = 30 } = opts;
+  const n = frames.length;
+  // 段长在投影后会缩短（正视看矢状动作时尤其明显），
+  // 因此用「最大观测段长」而不是中位数估计腿长。
+  const segSum = [];
+  for (const f of frames) {
+    for (const s of SIDES) {
+      const idx = SIDE_IDX[s];
+      const hp = f.lm[idx.hip];
+      const kn = f.lm[idx.knee];
+      const an = f.lm[idx.ankle];
+      if (hp.v < 0.3 || kn.v < 0.3 || an.v < 0.3) continue;
+      const v = dist(hp, kn) + dist(kn, an);
+      if (Number.isFinite(v)) segSum.push(v);
+    }
+  }
+  let legLenPx = percentile(segSum, 0.9);
+  if (!Number.isFinite(legLenPx) || legLenPx < 1e-6) {
+    // 退化情况：用髋-踝直线距离估计
+    const d = [];
+    for (const f of frames) {
+      d.push(dist(f.lm[LM.lHip], f.lm[LM.lAnkle]), dist(f.lm[LM.rHip], f.lm[LM.rAnkle]));
+    }
+    legLenPx = median(d) || 1;
+  }
+
+  // 逐帧局部坐标（单位腿长，y 向上）
+  const loc = frames.map((f) => {
+    const hipMid = {
+      x: (f.lm[LM.lHip].x + f.lm[LM.rHip].x) / 2,
+      y: (f.lm[LM.lHip].y + f.lm[LM.rHip].y) / 2,
+    };
+    const shMid = {
+      x: (f.lm[LM.lShoulder].x + f.lm[LM.rShoulder].x) / 2,
+      y: (f.lm[LM.lShoulder].y + f.lm[LM.rShoulder].y) / 2,
+    };
+    const conv = (p) => ({
+      x: (p.x - hipMid.x) / legLenPx,
+      y: -(p.y - hipMid.y) / legLenPx,
+    });
+    const out = { t: f.t };
+    for (let i = 0; i < LM_COUNT; i++) out[i] = conv(f.lm[i]);
+    out.hipMid = conv({ x: hipMid.x, y: hipMid.y });
+    out.shMid = conv(shMid);
+    out._rawHipMid = hipMid;
+    out._vis = (s) => Math.min(f.lm[SIDE_IDX[s].hip].v, f.lm[SIDE_IDX[s].knee].v, f.lm[SIDE_IDX[s].ankle].v);
+    return out;
+  });
+
+  // 地面参考：用踝关节在图像中的最高像素值（y 向下）作为触地基准线
+  // 注意必须用绝对图像坐标——髋部起伏会污染「相对髋部」的高度
+  const rawAnkle = {};
+  for (const s of SIDES) {
+    rawAnkle[s] = frames.map((f) => f.lm[SIDE_IDX[s].ankle].y);
+  }
+  const ground = {};
+  for (const s of SIDES) {
+    ground[s] = percentile(rawAnkle[s], 0.95);
+  }
+
+  // 前进方向：膝关节在解剖上恒位于「髋-踝连线」的前方（屈膝只会把膝推向前），
+  // 因此膝相对髋踝中点的偏移方向即为行进方向。比「足部速度最快方向」更稳健，
+  // 后者在低步频、大跨步时会被更快的支撑期后拉动作误导。
+  const kneeLead = [];
+  for (const s of SIDES) {
+    for (const l of loc) {
+      const kx = l[SIDE_IDX[s].knee].x;
+      const mx = (l[SIDE_IDX[s].hip].x + l[SIDE_IDX[s].ankle].x) / 2;
+      if (Number.isFinite(kx) && Number.isFinite(mx)) kneeLead.push(kx - mx);
+    }
+  }
+  const kl = median(kneeLead);
+  let travelSign = Number.isFinite(kl) && Math.abs(kl) > 1e-4 ? Math.sign(kl) : 1;
+
+  if (!Number.isFinite(kl) || Math.abs(kl) < 1e-4) {
+    const vel = [];
+    for (const s of SIDES) {
+      for (let i = 1; i < loc.length; i++) {
+        const dx = loc[i][SIDE_IDX[s].ankle].x - loc[i - 1][SIDE_IDX[s].ankle].x;
+        const dt = (loc[i].t - loc[i - 1].t) / 1000;
+        if (dt > 0.001) vel.push(dx / dt);
+      }
+    }
+    if (vel.length > 8) {
+      const abs = vel.map(Math.abs).sort((a, b) => a - b);
+      const thresh = abs[Math.floor(abs.length * 0.85)];
+      const fast = vel.filter((v) => Math.abs(v) >= thresh);
+      const m = median(fast);
+      if (Number.isFinite(m) && Math.abs(m) > 1e-6) travelSign = Math.sign(m);
+    }
+  }
+
+  // 平滑：足高（相对地面）、髋部高度等序列
+  const smooth = {};
+  for (const s of SIDES) {
+    const fh = rawAnkle[s].map((y) => (ground[s] - y) / legLenPx);
+    smooth[`footHeight_${s}`] = smoothArray(fh, 3);
+  }
+
+  // 髋部绝对位置（逐帧居中会把髋中点归零，这里保留真实起伏与摆动）
+  const refHipY = median(loc.map((l) => l._rawHipMid.y));
+  const refHipX = median(loc.map((l) => l._rawHipMid.x));
+  const hipAbsY = loc.map((l) => (refHipY - l._rawHipMid.y) / legLenPx);
+  const hipAbsX = loc.map((l) => (l._rawHipMid.x - refHipX) / legLenPx);
+  const hipY = smoothArray(hipAbsY, 5);
+  const hipX = smoothArray(hipAbsX, 5);
+
+  return {
+    frames,
+    loc,
+    legLenPx,
+    ground,
+    travelSign,
+    smooth,
+    hipY,
+    hipX,
+    hipAbsY,
+    hipAbsX,
+    fps: fps || estimateFps(frames),
+    durationSec: frames.length > 1 ? (frames[frames.length - 1].t - frames[0].t) / 1000 : 0,
+  };
+}
+
+export function estimateFps(frames) {
+  const dts = [];
+  for (let i = 1; i < frames.length; i++) {
+    const d = (frames[i].t - frames[i - 1].t) / 1000;
+    if (d > 0.001 && d < 1) dts.push(d);
+  }
+  const m = median(dts);
+  return m ? clamp(Math.round(1 / m), 5, 240) : 30;
+}
+
+/** 输出用于绘制的图像坐标（0~1） */
+export function toImageCoords(frame, legLenPx) {
+  return frame.lm.map((p) => ({ x: p.x, y: p.y, v: p.v }));
+}

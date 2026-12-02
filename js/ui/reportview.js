@@ -1,0 +1,258 @@
+// 普氏报告：面向普通用户的结果呈现
+import { REFERENCE } from '../core/kinematics.js';
+import { bandScore } from '../core/kinematics.js';
+
+const f = (v, d = 0) => (Number.isFinite(v) ? v.toFixed(d) : '—');
+const lv = (s) => (s >= 85 ? 'good' : s >= 60 ? 'warn' : 'bad');
+const lvText = (s) => (s >= 85 ? '正常' : s >= 60 ? '留意' : '需改善');
+
+/** 把跑步指标翻译成普通人的说法 */
+export function jointStates(run) {
+  if (!run) return [];
+  const m = run.metrics;
+  const out = [];
+
+  const kneeScore = Math.min(
+    bandScore(m.kneeFlexTD, REFERENCE.kneeFlexTD),
+    bandScore(m.kneeFlexPeakStance, REFERENCE.kneeFlexPeakStance),
+  );
+  out.push({
+    name: '膝关节',
+    value: Number.isFinite(m.kneeFlexTD) ? `${f(m.kneeFlexTD, 0)}°` : '—',
+    sub: '落地时弯曲角度',
+    level: lv(kneeScore),
+    desc: m.kneeFlexTD < 12
+      ? '落地时腿接近伸直，冲击几乎全部由关节吸收。'
+      : m.kneeFlexTD > 30
+        ? '落地时膝弯得较多，髌骨后方的压力会偏高。'
+        : '落地时有足够的弯曲缓冲，负荷分配合理。',
+  });
+
+  out.push({
+    name: '髋与骨盆',
+    value: Number.isFinite(m.pelvicDropDeg) ? `${f(m.pelvicDropDeg, 0)}°` : (Number.isFinite(m.trunkLeanTD) ? `${f(m.trunkLeanTD, 0)}°` : '—'),
+    sub: Number.isFinite(m.pelvicDropDeg) ? '骨盆下沉' : '躯干前倾',
+    level: lv(Number.isFinite(m.pelvicDropDeg) ? bandScore(m.pelvicDropDeg, REFERENCE.pelvicDropDeg) : bandScore(m.trunkLeanTD, REFERENCE.trunkLeanTD)),
+    desc: Number.isFinite(m.pelvicDropDeg)
+      ? (m.pelvicDropDeg > 8 ? '支撑腿一侧的臀肌没兜住骨盆，身体会向一侧塌。' : '骨盆在支撑期保持水平，臀部控制到位。')
+      : (Math.abs(m.trunkLeanTD) > 14 ? '上身折得比较低，腰部与膝前侧都会更吃力。' : '上身角度自然，重心没有明显前后偏。'),
+  });
+
+  const ankleScore = Number.isFinite(m.footStrikeAngle)
+    ? bandScore(m.footStrikeAngle, REFERENCE.footStrikeAngle)
+    : NaN;
+  out.push({
+    name: '踝与足',
+    value: Number.isFinite(m.footStrikeAngle) ? `${f(m.footStrikeAngle, 0)}°` : '—',
+    sub: '落地时脚的倾角',
+    level: lv(ankleScore),
+    desc: m.footStrikeAngle > 18
+      ? '脚后跟先着地，冲击来得更直接，小腿前侧容易累。'
+      : m.footStrikeAngle < -6
+        ? '前脚掌着地，对小腿与跟腱的要求更高。'
+        : '落地方式比较中性，冲击被分散得较好。',
+  });
+
+  const balScore = bandScore(m.asymPct, REFERENCE.asymPct);
+  out.push({
+    name: '左右平衡',
+    value: Number.isFinite(m.asymPct) ? `${f(m.asymPct, 1)}%` : '—',
+    sub: '两侧差异',
+    level: lv(balScore),
+    desc: m.asymPct > 10
+      ? '两侧动作差别较明显，一侧会承担更多累积负荷。'
+      : '两侧节奏接近，负荷分布比较均匀。',
+  });
+
+  return out;
+}
+
+export function plainRisks(run) {
+  if (!run) return [];
+  const m = run.metrics;
+  const out = [];
+  if (m.overstridePct > 10) out.push(['落脚点离身体太远', '每步都有一股向后的刹车力，膝盖前侧与小腿的压力会集中在落地瞬间。']);
+  if (m.cadence < 160) out.push(['步频偏低、步子迈得大', '腾空更高、落地更重，膝关节承受的累积冲击更多。']);
+  if (m.kneeFlexTD < 12) out.push(['落地时腿太直', '缺少肌肉缓冲，冲击直接传到关节面，跑量一上来容易不适。']);
+  if (Number.isFinite(m.footStrikeAngle) && m.footStrikeAngle > 18) out.push(['脚后跟重着地', '冲击峰值出现得更早、更陡，小腿与跟腱容易疲劳。']);
+  if (Number.isFinite(m.valgusDeg) && m.valgusDeg > 10) out.push(['落地时膝盖往里扣', '髌骨后方的压力会明显升高，是膝前痛的常见背景。']);
+  if (Number.isFinite(m.pelvicDropDeg) && m.pelvicDropDeg > 8) out.push(['支撑时骨盆向一侧塌', '臀肌兜不住骨盆，膝盖会跟着内扣，髋外侧也容易紧。']);
+  if (m.asymPct > 10) out.push(['左右发力不一致', '一侧长期承担更多负荷，过度使用的风险更高。']);
+  return out.slice(0, 3);
+}
+
+export function plainCauses(run) {
+  if (!run) return [];
+  const m = run.metrics;
+  const out = [];
+  if (m.overstridePct > 10 || m.cadence < 160) out.push('步幅过大往往是因为想「迈大步跑快」，而不是提高步频，落点自然就跑到身体前面去了。');
+  if (m.kneeFlexTD < 12) out.push('大腿前侧与臀部在落地瞬间没有主动「接住」身体，腿就容易是直的。');
+  if (Number.isFinite(m.valgusDeg) && m.valgusDeg > 10) out.push('臀部外侧力量不足、足弓支撑下降，膝盖在受力时会不自觉向内倒。');
+  if (Number.isFinite(m.pelvicDropDeg) && m.pelvicDropDeg > 8) out.push('支撑腿的臀中肌力量不够，撑不住骨盆，身体就会向一侧塌。');
+  if (m.asymPct > 10) out.push('既往扭伤、惯用腿或单侧力量差距，会让两侧动作慢慢变得不一样。');
+  if (!out.length) out.push('当前动作模式比较均衡，没有发现明确的代偿来源。');
+  return out.slice(0, 3);
+}
+
+const ADVICE_LIB = {
+  overstride: { t: '把落点收回到身体下方', how: '节拍器步频 +8%，每次跑前做 3 组 40 秒原地小步跑，感受脚落在髋部正下方。', when: '每周 3 次，持续 2 周' },
+  lowCadence: { t: '把步频提上来', how: '用节拍器把步频提高 5%，先不管配速；每次训练挑 6 组 45 秒专门跑节奏。', when: '每周 3 次，每两周再加 3%' },
+  stiffKnee: { t: '学会「软着地」', how: '落地时让膝盖主动弯一点，先做 3 组 10 次落地缓冲（从 20cm 落下，屈膝停 2 秒）。', when: '每周 3 次，配合轻松跑' },
+  deepKnee: { t: '把重心抬高一点', how: '做 3 组 20 次弹跳跑，膝盖脚踝像弹簧一样同步发力，别「坐着跑」。', when: '每周 2–3 次' },
+  trunkLean: { t: '上身立起来', how: '靠墙做 3 组 20 秒整体前倾（脚踝为轴，耳肩髋踝一条线），跑时想象胸口向前送。', when: '每天 1 次，跑前做' },
+  trunkBack: { t: '让髋部带路', how: '半跪姿拉伸髋前侧 2 组 45 秒，跑时体会髋部略微领先于肩膀。', when: '每天 1 次' },
+  vertOsc: { t: '跑得更「平」一点', how: '想象头顶有天花板，4 组 30 秒贴地跑；步频 +3% 通常就能降下来。', when: '每周 3 次' },
+  heelStrike: { t: '让脚掌更快贴合地面', how: '赤足在草地或软垫上做 3 组 20 秒原地轻落地，感受脚中部先接触。', when: '每周 2 次' },
+  valgus: { t: '把膝盖对准第二个脚趾', how: '弹力带侧向走 3 组 12 步，再做 3 组 10 次落地控制，全程提醒膝盖别内倒。', when: '每周 3 次' },
+  pelvicDrop: { t: '练支撑腿的臀肌', how: '单腿站立 3 组 30 秒保持骨盆水平，加侧卧髋外展 3 组 15 次。', when: '每周 3 次' },
+  asymmetry: { t: '给弱侧补课', how: '单腿蹲、单腿提踵，弱侧多做 1–2 组；跑时留意两侧落地声是否一致。', when: '每周 3 次' },
+};
+
+export function advices(run) {
+  if (!run) return [];
+  return run.faults.slice(0, 3).map((ft) => {
+    const a = ADVICE_LIB[ft.id];
+    return a ? { ...a, key: ft.id } : null;
+  }).filter(Boolean);
+}
+
+export function overallLine(score) {
+  if (!Number.isFinite(score)) return '还没有足够的数据，先做一次跑步分析吧。';
+  if (score >= 85) return '你的跑姿整体很稳，膝踝负担处在合理范围，保持现在的节奏就好。';
+  if (score >= 70) return '跑姿基本合理，有几处小习惯顺手改掉，膝盖会更省力。';
+  if (score >= 55) return '有几个动作习惯正在给膝盖加负担，按下面的顺序调整，两周就能看到变化。';
+  return '落地与支撑方式让膝关节承受了明显偏高的负荷，建议先改前两项，别急着加跑量。';
+}
+
+export function reportHTML(ctx) {
+  const { run, tests, height, dateStr } = ctx;
+  const has = !!run;
+  const demoTag = run && run.source === 'demo' ? ' · 示例数据' : '';
+  const score = run ? run.score : NaN;
+  const states = jointStates(run);
+  const risks = plainRisks(run);
+  const causes = plainCauses(run);
+  const adv = advices(run);
+  const testList = Object.values(tests || {});
+
+  const m = run ? run.metrics : {};
+  const perf = has ? [
+    ['落地方式', m.footStrikeAngle > 18 ? '脚后跟先着地' : m.footStrikeAngle < -6 ? '前脚掌着地' : '中性着地',
+      m.footStrikeAngle > 18 ? '冲击来得直接，建议往中间调' : '冲击分散得比较好'],
+    ['步频', `${f(m.cadence, 0)} 步/分`, m.cadence < 160 ? '偏低，步子偏大' : m.cadence > 185 ? '偏高，步子偏碎' : '在合理区间'],
+    ['身体起伏', `${f(m.vertOscCm, 1)} cm`, m.vertOscCm > 10 ? '上下跳得有点多，浪费体力' : '起伏控制得不错'],
+    ['左右差异', `${f(m.asymPct, 1)}%`, m.asymPct > 10 ? '两侧不太一样' : '两侧比较一致'],
+  ] : [];
+
+  return `
+  <div class="report" id="report-print">
+    <div class="report-title">${has ? '跑步姿态与关节负荷报告' : '运动状态报告'}</div>
+    <div class="report-meta">${dateStr} · 身高 ${height} cm · ${has ? `${run.quality.cycles} 个完整步态周期` : '暂无跑步数据'}${demoTag}</div>
+
+    <div class="lead">${overallLine(score)}</div>
+
+    <h3>关键关节状态</h3>
+    ${has ? `<div class="joint-grid">
+      ${states.map((s) => `
+        <div class="joint ${s.level}">
+          <div class="n"><span>${s.name}</span><span>${lvText(s.level === 'good' ? 90 : s.level === 'warn' ? 70 : 50)}</span></div>
+          <div class="v">${s.value}<small> ${s.sub}</small></div>
+          <div class="d">${s.desc}</div>
+        </div>`).join('')}
+    </div>` : `<p>先完成一次跑步分析，这里会显示膝、髋、踝的对位状态。</p>`}
+
+    ${has ? `<h3>姿态表现</h3>
+    <div class="joint-grid">
+      ${perf.map(([k, v, d]) => `
+        <div class="joint">
+          <div class="n"><span>${k}</span></div>
+          <div class="v" style="font-size:15px">${v}</div>
+          <div class="d">${d}</div>
+        </div>`).join('')}
+    </div>` : ''}
+
+    ${risks.length ? `<h3>需要留意的风险点</h3>
+      ${risks.map((r) => `<div class="risk"><b>${r[0]}</b><span>${r[1]}</span></div>`).join('')}` : ''}
+
+    ${causes.length ? `<h3>为什么会这样</h3>
+      ${causes.map((c) => `<p>${c}</p>`).join('')}` : ''}
+
+    ${adv.length ? `<h3>接下来怎么做</h3>
+      ${adv.map((a, i) => `
+        <div class="advice">
+          <div class="h"><b>${i + 1}. ${a.t}</b><em>${a.when}</em></div>
+          <p>${a.how}</p>
+        </div>`).join('')}` : ''}
+
+    ${testList.length ? `<h3>动作测试结果</h3>
+      ${testList.map((t) => `
+        <div class="advice">
+          <div class="h"><b>${t.name}</b><em>${t.score.toFixed(0)} 分 · ${t.levelText}</em></div>
+          <p>${t.summary}</p>
+        </div>`).join('')}` : ''}
+
+    <h3>建议节奏</h3>
+    <p>先改一到两件事，别同时改步频和落地方式——不然不知道是哪一项起了作用。周跑量增幅控制在 10% 以内，两周后用同样的机位、同样的速度再拍一次对比。</p>
+
+    <div class="report-foot">
+      本报告基于手机视频的关节点估计生成，用于了解自己的动作习惯与负荷趋势，不作为疾病诊断依据。
+      若膝关节、髋部或腰部出现持续超过 3 天的疼痛、肿胀或夜间痛，请停止训练并就诊。
+    </div>
+
+    <div class="report-actions">
+      <button class="btn primary sm" id="btn-print">存为 PDF / 打印</button>
+      <button class="btn sm" id="btn-md">导出文字版</button>
+    </div>
+  </div>`;
+}
+
+export function reportMarkdown(ctx) {
+  const { run, tests, height, dateStr } = ctx;
+  const L = [];
+  L.push('# 跑步姿态与关节负荷报告');
+  L.push('');
+  L.push(`- 日期：${dateStr}`);
+  L.push(`- 身高：${height} cm`);
+  L.push('');
+  L.push(`> ${overallLine(run ? run.score : NaN)}`);
+  L.push('');
+  L.push('## 关键关节状态');
+  jointStates(run).forEach((s) => L.push(`- ${s.name}（${s.value}，${lvText(s.level === 'good' ? 90 : s.level === 'warn' ? 70 : 50)}）：${s.desc}`));
+  L.push('');
+  if (run) {
+    const m = run.metrics;
+    L.push('## 关键数据');
+    L.push(`- 步频 ${f(m.cadence, 0)} 步/分，触地 ${f(m.contactTimeMs, 0)} ms`);
+    L.push(`- 落地前置 ${f(m.overstridePct, 1)}% 腿长，落地膝角 ${f(m.kneeFlexTD, 1)}°，足部倾角 ${f(m.footStrikeAngle, 1)}°`);
+    L.push(`- 垂直起伏 ${f(m.vertOscCm, 1)} cm，左右差异 ${f(m.asymPct, 1)}%`);
+    L.push(`- 负荷指数：膝 ${f(run.load.kli, 0)} / 髌股 ${f(run.load.pfi, 0)} / 冲击 ${f(run.load.imp, 0)}（100 为参考值）`);
+    L.push('');
+  }
+  const risks = plainRisks(run);
+  if (risks.length) {
+    L.push('## 需要留意的风险点');
+    risks.forEach((r) => L.push(`- **${r[0]}**：${r[1]}`));
+    L.push('');
+  }
+  const causes = plainCauses(run);
+  if (causes.length) {
+    L.push('## 为什么会这样');
+    causes.forEach((c) => L.push(`- ${c}`));
+    L.push('');
+  }
+  const adv = advices(run);
+  if (adv.length) {
+    L.push('## 接下来怎么做');
+    adv.forEach((a, i) => L.push(`${i + 1}. **${a.t}**（${a.when}）—— ${a.how}`));
+    L.push('');
+  }
+  const testList = Object.values(tests || {});
+  if (testList.length) {
+    L.push('## 动作测试结果');
+    testList.forEach((t) => L.push(`- ${t.name}：${t.score.toFixed(0)} 分（${t.levelText}）—— ${t.summary}`));
+    L.push('');
+  }
+  L.push('---');
+  L.push('本报告用于了解动作习惯与负荷趋势，不作为疾病诊断依据。');
+  return L.join('\n');
+}
