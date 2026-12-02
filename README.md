@@ -169,10 +169,19 @@ runform/
 
 ### GitHub Pages
 
-已配置完成：Pages 从 `gh-pages` 分支根目录发布，推送 `main` / `hawkin` 时
-`.github/workflows/pages.yml` 会自动把内容同步过去。
+已配置完成：Pages 从 `gh-pages` 分支根目录发布。
 
-> 私有仓库无法使用 GitHub Pages；若日后改回私有，线上地址会失效。
+改完代码后同步上线（一条命令）：
+
+```bash
+git push origin main:gh-pages
+```
+
+约 1 分钟后线上更新。注意：
+- 私有仓库无法使用 GitHub Pages，改回私有线上地址会失效
+- 仓库的 Actions 默认令牌是只读的，所以没有用 CI 自动同步；如需自动化，
+  可在 Settings → Actions → General 把 Workflow permissions 改成 Read and write，
+  再加一个 `peaceiris/actions-gh-pages` 的 workflow
 
 ### 自建服务器
 
