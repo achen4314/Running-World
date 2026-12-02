@@ -34,6 +34,7 @@ const S = {
   run: { src: 'demo', view: 'sagittal', frames: null, result: null, pre: null, angles: null, idx: 0, playing: true, joint: 'knee', fps: 30, fit: null, lastMap: null },
   test: { active: null, src: 'demo', frames: null, result: null, pre: null, idx: 0, playing: true, fit: null },
   done: {},
+  pendingFor: 'run',
   stream: null,
 };
 
@@ -71,10 +72,23 @@ function renderSrcExtra() {
     <div class="field"><label>体重（可不填）</label>
       <div class="val"><input type="number" id="in-mass" value="${S.mass ?? ''}" placeholder="—" min="30" max="150" /><span class="unit">kg</span></div>
     </div>
+    <div class="field"><label>视频视角</label>
+      <div class="val">
+        <select id="in-view">
+          <option value="sagittal"${S.run.view === 'sagittal' ? ' selected' : ''}>侧面</option>
+          <option value="frontal"${S.run.view === 'frontal' ? ' selected' : ''}>正面</option>
+        </select>
+      </div>
+    </div>
     <div class="field"><label>示例场景</label>
       <div class="val"><button class="btn sm" id="btn-preset">${DEMO_PRESETS[presetKey()].name}</button></div>
     </div>`;
   $('#in-height').addEventListener('change', (e) => { S.height = Number(e.target.value) || 172; });
+  $('#in-view').addEventListener('change', (e) => {
+    S.run.view = e.target.value;
+    // 已有数据时按新视角重新分析，避免侧面指标套到正面视频上
+    if (S.run.frames) loadRunFrames(S.run.frames, { label: S.run.label, source: S.run.source, fps: S.run.fps });
+  });
   $('#in-mass').addEventListener('change', (e) => {
     const v = Number(e.target.value);
     S.mass = Number.isFinite(v) && v > 0 ? v : null;
@@ -105,8 +119,11 @@ $$('.src').forEach((btn) => {
       runDemo(currentPreset);
       return;
     }
-    if (kind === 'video') { $('#file-video').click(); return; }
-    if (kind === 'import') { $('#file-pose').click(); return; }
+    if (kind === 'video' || kind === 'import') {
+      // label 会原生打开选择器，这里只记录用途
+      S.pendingFor = 'run';
+      return;
+    }
     if (kind === 'camera') { startCam(); return; }
   });
 });
@@ -397,6 +414,28 @@ function renderLive() {
 function renderRunSummary() {
   const r = S.run.result;
   if (!r) { $('#run-summary').innerHTML = ''; return; }
+
+  // 数据不足时不展示评分与负荷，直接说明原因和怎么重拍
+  if (!r.quality.sufficient) {
+    $('#run-summary').innerHTML = `
+      <div class="card">
+        <div class="card-head"><h3>这段素材还不够分析</h3><span class="sub">没有连续步态</span></div>
+        <div style="padding:0 15px 16px">
+          <p style="font-size:13px;color:var(--ink2);line-height:1.75">
+            提取到 ${r.quality.frames} 帧、完整步态周期 ${r.quality.cycles} 个。步频、跨步、落地方式这些指标
+            需要至少 2 个连续周期才能算准，现在给不出可靠结论。
+          </p>
+          <p style="font-size:13px;color:var(--muted);line-height:1.75;margin-top:8px">
+            常见原因：画面里人物不完整、视频被剪成多段、或者镜头在移动。<br>
+            建议重拍一段：连续 5–10 秒、全身入镜、镜头固定、侧面或正面正对。
+          </p>
+          <button class="btn block sm" style="margin-top:12px" id="btn-retry-video">重新选择视频</button>
+        </div>
+      </div>`;
+    const b = $('#btn-retry-video');
+    if (b) b.addEventListener('click', () => $('#file-video').click());
+    return;
+  }
   const load = r.load;
   const sevText = { 1: '轻微', 2: '中等', 3: '明显' };
   const issues = r.faults.slice(0, 4).map((ft) => `
@@ -490,17 +529,35 @@ $('#file-video').addEventListener('change', async (e) => {
   const f = e.target.files?.[0];
   if (!f) return;
   e.target.value = '';
+  const forTest = S.pendingFor === 'test';
+  S.pendingFor = 'run';
   try {
-    toast('正在读取视频…', 2000);
+    toast('正在读取视频…', 2200);
     const { mod, kit } = await ensureKit();
-    const { frames } = await mod.analyzeVideoFile(f, $('#run-video'), kit, {
-      maxSeconds: 12, stepFps: 30,
-      onProgress: (p) => toast(`解析中 ${Math.round(p * 100)}%`, 800),
+    const target = forTest ? $('#test-video') : $('#run-video');
+    const res = await mod.analyzeVideoFile(f, target, kit, {
+      maxSeconds: 10, stepFps: 30,
+      onProgress: (p) => toast(`解析中 ${Math.round(p * 100)}%`, 700),
     });
-    if (frames.length < 40) { toast('视频里没识别到完整身体，换一段试试'); return; }
-    loadRunFrames(frames, { label: f.name, source: 'video', fps: 30 });
+    const frames = res.frames;
+    if (frames.length < 40) {
+      toast('视频里没识别到完整身体，换一段试试', 3600);
+      return;
+    }
+    if (res.sampledFps && res.sampledFps < 12) {
+      toast(`设备解析较慢（约 ${res.sampledFps.toFixed(0)} 帧/秒），步频与触地时间可能不准，建议用 5 秒以内的片段`, 5000);
+    }
+    if (forTest) {
+      const def = TESTS.find((t) => t.id === S.test.active) || TESTS[0];
+      S.test.src = 'video';
+      $$('#test-src-row .chip-btn').forEach((b) => b.classList.toggle('active', b.dataset.tsrc === 'video'));
+      loadTestFrames(frames, def);
+      $('#test-badge').textContent = `${def.name} · 视频`;
+    } else {
+      loadRunFrames(frames, { label: f.name, source: 'video', fps: 30 });
+    }
   } catch (err) {
-    toast(err.message || '视频解析失败', 3200);
+    toast(err.message || '视频解析失败', 3600);
   }
 });
 
@@ -580,7 +637,7 @@ $$('#test-src-row .chip-btn').forEach((b) => b.addEventListener('click', async (
   $$('#test-src-row .chip-btn').forEach((x) => x.classList.toggle('active', x === b));
   S.test.src = kind;
   if (kind === 'demo') { runTestDemo(S.test.active); return; }
-  if (kind === 'video') { $('#file-video').click(); return; }
+  if (kind === 'video') { S.pendingFor = 'test'; return; }
   if (kind === 'camera') {
     try {
       const mod = await import('./io/poseSource.js');
@@ -756,8 +813,9 @@ function compact(frames) {
 
 function saveHistory() {
   if (!S.run.result) return;
-  // 示例数据不写入记录，避免占满列表
+  // 示例数据与无效结果不写入记录
   if (S.run.source === 'demo') return;
+  if (!S.run.result.quality.sufficient) return;
   const list = loadHistory();
   list.unshift({
     id: String(Date.now()),
@@ -841,7 +899,7 @@ function init() {
     import('./io/poseSource.js').then(async (m) => {
       try {
         await m.loadPoseKit();
-        document.title = `PROBE OK ${m.poseKitState.source}`;
+        document.title = `PROBE OK ${m.poseKitState.source}/${m.poseKitState.delegate || '?'}`;
       } catch (e) {
         document.title = `PROBE FAIL ${m.poseKitState.error || e.message}`;
       }

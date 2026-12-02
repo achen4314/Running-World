@@ -48,20 +48,20 @@
         <span class="src-t">拍摄视频</span>
         <span class="src-d">现场录制 10 秒</span>
       </button>
-      <button class="src" data-src="video">
+      <label class="src" data-src="video" for="file-video">
         <span class="src-ico">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5-5 5 5"/><path d="M12 5v11"/></svg>
         </span>
         <span class="src-t">导入视频</span>
         <span class="src-d">手机已拍的片段</span>
-      </button>
-      <button class="src" data-src="import">
+      </label>
+      <label class="src" data-src="import" for="file-pose">
         <span class="src-ico">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
         </span>
         <span class="src-t">导入文件</span>
         <span class="src-d">动捕数据 JSON / CSV</span>
-      </button>
+      </label>
       <button class="src active" data-src="demo">
         <span class="src-ico">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 9-14 9V3z"/></svg>
@@ -135,7 +135,7 @@
 
     <div class="src-row" id="test-src-row">
       <button class="chip-btn" data-tsrc="camera">拍摄视频</button>
-      <button class="chip-btn" data-tsrc="video">导入视频</button>
+      <label class="chip-btn" data-tsrc="video" for="file-video">导入视频</label>
       <button class="chip-btn active" data-tsrc="demo">示例</button>
     </div>
 
@@ -209,8 +209,8 @@
 </div>
 
 <div class="toast" id="toast"></div>
-<input type="file" id="file-video" accept="video/*" hidden />
-<input type="file" id="file-pose" accept=".json,.csv" hidden />
+<input type="file" id="file-video" class="file-input" accept="video/*" />
+<input type="file" id="file-pose" class="file-input" accept=".json,.csv" />
 
 <script type="module" src="js/app.js"></script>
 </body>
