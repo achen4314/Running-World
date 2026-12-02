@@ -8,6 +8,11 @@
 <title>Achen Running · 跑步姿态分析</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml" />
 <link rel="manifest" href="manifest.webmanifest" />
+<script>
+window.__err = [];
+addEventListener('error', function (e) { window.__err.push('ERR ' + (e.message || '') + ' @' + (e.filename || '').split('/').pop() + ':' + (e.lineno || 0)); });
+addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' + String(e.reason && e.reason.message || e.reason)); });
+</script>
 <link rel="stylesheet" href="css/app.css" />
 <meta name="description" content="拍一段跑步视频，看清自己的落地方式、膝踝负担和需要改的地方。手机浏览器直接用，视频不出本机。" />
 <meta property="og:title" content="Achen Running · 跑步姿态分析" />
@@ -22,6 +27,9 @@
     <span class="brand-dot"></span>
     <span class="brand-name">Achen Running</span>
   </div>
+  <span class="model-chip" id="model-chip" hidden>
+    <i></i><span id="model-chip-text">模型</span>
+  </span>
   <span class="appbar-title" id="appbar-title">跑步</span>
   <button class="icon-btn" id="btn-quick-report" aria-label="查看报告">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -35,71 +43,101 @@
 <!-- ================= 跑步 ================= -->
 <section class="page active" data-page="run">
 
-  <div class="card src-card">
+  <div class="card source-card">
     <div class="card-head">
       <h3>数据来源</h3>
-      <span class="sub" id="run-src-hint">示例数据可直接体验</span>
+      <span class="sub" id="run-src-hint">示例可直接体验</span>
     </div>
+
     <div class="src-grid">
       <button class="src" data-src="camera">
         <span class="src-ico">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
         </span>
         <span class="src-t">拍摄视频</span>
-        <span class="src-d">现场录制 10 秒</span>
       </button>
       <label class="src" data-src="video" for="file-video">
         <span class="src-ico">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5-5 5 5"/><path d="M12 5v11"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5-5 5 5"/><path d="M12 5v11"/></svg>
         </span>
         <span class="src-t">导入视频</span>
-        <span class="src-d">手机已拍的片段</span>
       </label>
       <label class="src" data-src="import" for="file-pose">
         <span class="src-ico">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
         </span>
         <span class="src-t">导入文件</span>
-        <span class="src-d">动捕数据 JSON / CSV</span>
       </label>
       <button class="src active" data-src="demo">
         <span class="src-ico">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 9-14 9V3z"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 9-14 9V3z"/></svg>
         </span>
-        <span class="src-t">示例数据</span>
-        <span class="src-d">不用拍摄直接看</span>
+        <span class="src-t">示例</span>
       </button>
     </div>
-    <div class="src-extra" id="run-src-extra"></div>
+
+    <div class="fields" id="run-fields">
+      <label class="fld">
+        <span>身高</span>
+        <input type="number" id="in-height" value="172" min="120" max="220" inputmode="numeric" />
+        <em>cm</em>
+      </label>
+      <label class="fld">
+        <span>体重</span>
+        <input type="number" id="in-mass" placeholder="选填" min="30" max="150" inputmode="numeric" />
+        <em>kg</em>
+      </label>
+      <label class="fld">
+        <span>视角</span>
+        <select id="in-view">
+          <option value="sagittal">侧面</option>
+          <option value="frontal">正面</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="source-note" id="run-source-note">
+      <span class="dot-ok"></span>当前：<b>示例 · 典型错误跑姿</b>
+      <button class="link-btn" id="btn-preset">换一组</button>
+    </div>
   </div>
 
   <div class="stage-card">
     <div class="stage" id="run-stage">
-      <video id="run-video" playsinline muted></video>
+      <video id="run-video" playsinline muted loop></video>
       <canvas id="run-canvas"></canvas>
       <div class="stage-top">
         <span class="pill" id="run-badge">示例 · 侧面</span>
         <span class="pill ghost" id="run-phase">—</span>
       </div>
-      <div class="stage-tip" id="run-tip">点击关节可查看对应曲线</div>
+      <div class="stage-tip" id="run-tip">点画面上任意关节，下方曲线会跟着切换</div>
+      <div class="stage-busy" id="run-busy" hidden>
+        <div class="busy-inner">
+          <div class="busy-title" id="run-busy-title">正在加载姿态模型</div>
+          <div class="busy-bar"><i id="run-busy-bar"></i></div>
+          <div class="busy-sub" id="run-busy-sub">首次使用需要下载约 14MB，之后会缓存在本机</div>
+        </div>
+      </div>
     </div>
     <div class="transport">
       <button class="play-btn" id="run-play" aria-label="播放">
         <svg width="14" height="14" viewBox="0 0 12 12" fill="currentColor"><path d="M2 1l9 5-9 5z"/></svg>
       </button>
-      <input type="range" id="run-scrub" min="0" max="1000" value="0" />
+      <input type="range" id="run-scrub" min="0" max="1000" value="0" step="1" />
       <span class="time" id="run-time">0.00s</span>
     </div>
     <div class="chips" id="run-joints"></div>
   </div>
 
-  <div class="live" id="run-live"></div>
-
   <div class="card chart-card">
     <div class="card-head">
       <h3 id="chart-title">膝关节屈曲角</h3>
-      <span class="sub" id="chart-sub">一个步态周期</span>
+      <div class="chart-tools">
+        <button class="mini on" data-mode="time">全程</button>
+        <button class="mini" data-mode="cycle">周期</button>
+      </div>
     </div>
+    <div class="readout" id="run-readout"></div>
     <div class="chart-wrap"><div id="run-chart"></div></div>
     <div class="legend" id="run-legend"></div>
   </div>
@@ -122,7 +160,7 @@
     <div class="card" id="test-summary-card" style="display:none"></div>
   </div>
 
-  <div id="test-detail" style="display:none">
+  <div id="test-detail" hidden>
     <div class="detail-head">
       <button class="icon-btn" id="test-back" aria-label="返回">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
@@ -134,16 +172,23 @@
     </div>
 
     <div class="src-row" id="test-src-row">
-      <button class="chip-btn" data-tsrc="camera">拍摄视频</button>
+      <button class="chip-btn" data-tsrc="camera">拍摄</button>
       <label class="chip-btn" data-tsrc="video" for="file-video">导入视频</label>
       <button class="chip-btn active" data-tsrc="demo">示例</button>
     </div>
 
     <div class="stage-card">
       <div class="stage small" id="test-stage">
-        <video id="test-video" playsinline muted></video>
+        <video id="test-video" playsinline muted loop></video>
         <canvas id="test-canvas"></canvas>
         <div class="stage-top"><span class="pill" id="test-badge">等待</span></div>
+        <div class="stage-busy" id="test-busy" hidden>
+          <div class="busy-inner">
+            <div class="busy-title" id="test-busy-title">正在分析</div>
+            <div class="busy-bar"><i id="test-busy-bar"></i></div>
+            <div class="busy-sub" id="test-busy-sub"></div>
+          </div>
+        </div>
       </div>
       <div class="transport">
         <button class="play-btn" id="test-play" aria-label="播放">

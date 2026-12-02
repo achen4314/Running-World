@@ -1,39 +1,121 @@
 // 姿态来源：MediaPipe BlazePose（浏览器内推理）+ 摄像头 / 视频文件
-import { estimateFps } from '../core/landmarks.js';
+//
+// 加载策略（这三点决定了“要不要等很久”）：
+//   1) 用 lite 模型（5.5MB）而不是 full（9MB）：下载更快、推理更快，全身姿态精度足够；
+//   2) 推理引擎与模型都先带进度下载到 Cache API，二次打开直接读盘，不再走网络；
+//   3) 首屏渲染完成后在空闲时预热，用户点「拍摄 / 导入视频」时模型通常已经就绪。
 
-// 模型与推理引擎已内置在 vendor/ 下，断网也能用；
-// 若静态资源缺失再回退 CDN。
-const LOCAL_BASE = new URL('../../vendor/mediapipe/', import.meta.url).href;
-const CDN_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/';
-const LOCAL_MODEL = new URL('../../vendor/mediapipe/pose_landmarker.task', import.meta.url).href;
-const CDN_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+const VENDOR = new URL('../../vendor/mediapipe/', import.meta.url).href;
+const URL_BUNDLE = `${VENDOR}vision_bundle.mjs`;
+const URL_WASM_JS = `${VENDOR}wasm/vision_wasm_internal.js`;
+const URL_WASM_BIN = `${VENDOR}wasm/vision_wasm_internal.wasm`;
+const URL_MODEL = `${VENDOR}pose_landmarker_lite.task`; // 5.5MB，全身体态足够
+
+// 仅用于估算进度百分比（实际以 content-length 为准）
+const SIZE_HINT = { wasm: 8.9e6, model: 5.5e6 };
+
+const CACHE_NAME = 'achen-pose-v3';
 
 let kit = null;
 let loading = null;
 
-export const poseKitState = { ready: false, error: null, source: null };
+export const poseKitState = {
+  ready: false,
+  loading: false,
+  error: null,
+  source: null,
+  delegate: null,
+  pct: 0,
+  phase: 'idle',
+  fromCache: false,
+};
 
 const trim = (s) => s.replace(/\/+$/, '');
 
-async function build(base, modelUrl) {
-  const mod = await import(/* @vite-ignore */ `${trim(base)}/vision_bundle.mjs`);
+async function cacheGet(url) {
+  if (!('caches' in self)) return null;
+  try {
+    const c = await caches.open(CACHE_NAME);
+    const r = await c.match(url);
+    if (!r || !r.ok) return null;
+    const b = await r.arrayBuffer();
+    return b.byteLength ? new Uint8Array(b) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function cachePut(url, bytes, type) {
+  if (!('caches' in self)) return;
+  try {
+    const c = await caches.open(CACHE_NAME);
+    await c.put(url, new Response(bytes, {
+      headers: {
+        'Content-Type': type || 'application/octet-stream',
+        'Content-Length': String(bytes.byteLength),
+      },
+    }));
+  } catch (e) { /* 配额不足等情况直接忽略，不影响主流程 */ }
+}
+
+/** 带进度的单文件下载；命中本地缓存时立刻返回 */
+async function fetchBytes(url, { onBytes, type } = {}) {
+  const hit = await cacheGet(url);
+  if (hit) {
+    if (onBytes) onBytes(hit.byteLength, hit.byteLength, true);
+    return hit;
+  }
+  const res = await fetch(url, { credentials: 'same-origin' });
+  if (!res.ok) throw new Error(`资源加载失败（${res.status}）：${url.split('/').pop()}`);
+  const total = Number(res.headers.get('content-length')) || 0;
+
+  if (!res.body || !res.body.getReader) {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (onBytes) onBytes(buf.byteLength, buf.byteLength, false);
+    await cachePut(url, buf, type);
+    return buf;
+  }
+
+  const reader = res.body.getReader();
+  const parts = [];
+  let loaded = 0;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    loaded += value.byteLength;
+    if (onBytes) onBytes(loaded, total, false);
+  }
+  const out = new Uint8Array(loaded);
+  let off = 0;
+  for (const p of parts) { out.set(p, off); off += p.byteLength; }
+  await cachePut(url, out, type);
+  return out;
+}
+
+async function build(modelBytes) {
+  const mod = await import(/* @vite-ignore */ URL_BUNDLE);
+  if (!mod || !mod.PoseLandmarker) throw new Error('推理引擎未能加载（vision_bundle.mjs）');
   const { FilesetResolver, PoseLandmarker } = mod;
   if (!PoseLandmarker) throw new Error('推理引擎缺少 PoseLandmarker');
-  const fileset = await FilesetResolver.forVisionTasks(`${trim(base)}/wasm`);
+  const fileset = await FilesetResolver.forVisionTasks(`${trim(VENDOR)}/wasm`);
+
   const opts = (delegate) => ({
-    baseOptions: { modelAssetPath: modelUrl, delegate },
+    baseOptions: { modelAssetBuffer: modelBytes, delegate },
     runningMode: 'VIDEO',
     numPoses: 1,
     minPoseDetectionConfidence: 0.5,
     minPosePresenceConfidence: 0.5,
     minTrackingConfidence: 0.5,
   });
+
   try {
     const lm = await PoseLandmarker.createFromOptions(fileset, opts('GPU'));
     lm.__delegate = 'GPU';
     return lm;
   } catch (e) {
-    // 部分设备 / 无 GPU 环境下退回 CPU，速度会明显变慢
+    // 无 GPU / WebGL 上下文不可用时退回 CPU，速度会慢不少但能正常出结果
     const lm = await PoseLandmarker.createFromOptions(fileset, opts('CPU'));
     lm.__delegate = 'CPU';
     return lm;
@@ -41,39 +123,86 @@ async function build(base, modelUrl) {
 }
 
 /**
- * 延迟加载姿态模型：先本地，失败再走 CDN。
- * 两个都失败时给出可操作提示，而不是白屏。
+ * 加载姿态模型。
+ * @param {(s:{pct:number, phase:string, fromCache:boolean})=>void} onProgress
  */
-export async function loadPoseKit(onStatus = () => {}) {
+export async function loadPoseKit(onProgress = () => {}) {
   if (kit) return kit;
   if (loading) return loading;
-  onStatus('正在加载姿态模型…');
+
+  poseKitState.loading = true;
+  const t0 = performance.now();
+  let wasmLoaded = 0;
+  let modelLoaded = 0;
+  let fromCache = false;
+
+  const emit = (phase) => {
+    const total = SIZE_HINT.wasm + SIZE_HINT.model;
+    const raw = (Math.min(wasmLoaded, SIZE_HINT.wasm) + Math.min(modelLoaded, SIZE_HINT.model)) / total;
+    poseKitState.pct = Math.round(Math.min(0.97, raw) * 100);
+    poseKitState.phase = phase;
+    try { onProgress({ pct: poseKitState.pct, phase, fromCache }); } catch (e) { /* ignore */ }
+  };
 
   loading = (async () => {
-    const attempts = [
-      { base: LOCAL_BASE, model: LOCAL_MODEL, tag: 'local' },
-      { base: CDN_BASE, model: CDN_MODEL, tag: 'cdn' },
-    ];
-    let lastErr = null;
-    for (const a of attempts) {
-      try {
-        const landmarker = await build(a.base, a.model);
-        kit = { landmarker, modelUrl: a.model };
-        poseKitState.ready = true;
-        poseKitState.source = a.tag;
-        poseKitState.delegate = landmarker.__delegate || 'unknown';
-        onStatus(a.tag === 'local' ? '姿态模型已就绪' : '已切换到在线模型');
-        return kit;
-      } catch (e) {
-        lastErr = e;
-      }
+    try {
+      emit('准备推理引擎');
+      // wasm 二进制：先取下来（带进度并落缓存），随后 MediaPipe 再取时会命中本地缓存
+      wasmLoaded = 0;
+      await fetchBytes(URL_WASM_BIN, {
+        type: 'application/wasm',
+        onBytes: (l, t, hit) => {
+          if (hit) fromCache = true;
+          wasmLoaded = t ? Math.min(l, SIZE_HINT.wasm) : l;
+          emit('准备推理引擎');
+        },
+      }).catch(() => { /* wasm 预取失败不致命，交给引擎自己取 */ });
+      await fetchBytes(URL_WASM_JS, { type: 'text/javascript' }).catch(() => {});
+
+      emit('下载姿态模型');
+      const modelBytes = await fetchBytes(URL_MODEL, {
+        type: 'application/octet-stream',
+        onBytes: (l, t, hit) => {
+          if (hit) fromCache = true;
+          modelLoaded = t ? Math.min(l, SIZE_HINT.model) : l;
+          emit('下载姿态模型');
+        },
+      });
+
+      emit('初始化推理');
+      const landmarker = await build(modelBytes);
+
+      kit = { landmarker };
+      poseKitState.ready = true;
+      poseKitState.loading = false;
+      poseKitState.source = fromCache ? 'cache' : 'net';
+      poseKitState.delegate = landmarker.__delegate || 'unknown';
+      poseKitState.pct = 100;
+      poseKitState.phase = 'ready';
+      poseKitState.fromCache = fromCache;
+      poseKitState.ms = Math.round(performance.now() - t0);
+      emit('就绪');
+      return kit;
+    } catch (e) {
+      poseKitState.error = String(e && e.message ? e.message : e);
+      poseKitState.loading = false;
+      throw new Error(`姿态模型加载失败：${poseKitState.error}。可以先看「示例」，或改用「导入文件」。`);
     }
-    poseKitState.error = String(lastErr && lastErr.message ? lastErr.message : lastErr);
-    throw new Error('姿态模型没能加载。可以先试试「示例」或「导入文件」，这两项不需要模型。');
   })();
 
   loading.catch(() => { loading = null; });
   return loading;
+}
+
+/** 空闲时预热，不阻塞首屏 */
+export function preloadPoseKit(onProgress) {
+  if (kit || loading) return;
+  const start = () => { loadPoseKit(onProgress).catch(() => {}); };
+  if ('requestIdleCallback' in window) {
+    requestIdleCallback(start, { timeout: 2200 });
+  } else {
+    setTimeout(start, 1400);
+  }
 }
 
 /** 摄像头：返回 stop() */
@@ -86,6 +215,7 @@ export async function startCamera(videoEl) {
   videoEl.classList.add('visible');
   await videoEl.play();
   return {
+    stream,
     stop() {
       stream.getTracks().forEach((t) => t.stop());
       videoEl.srcObject = null;
@@ -101,71 +231,110 @@ export function stopCamera(videoEl) {
   videoEl.classList.remove('visible');
 }
 
-/**
- * 实时采集若干秒：每帧推理并回调
- * @returns {{frames:Array, stop:Function}}
- */
-export function recordFromVideo(videoEl, kitRef, { durationMs = 10000, onProgress = () => {} } = {}) {
-  const frames = [];
-  let raf = 0;
-  let stopped = false;
-  const t0 = performance.now();
-  let lastTs = -1;
-
-  const tick = () => {
-    if (stopped) return;
-    const now = performance.now();
-    const elapsed = now - t0;
-    const ts = Math.max(1, Math.round(now));
-    if (ts > lastTs && videoEl.readyState >= 2) {
-      lastTs = ts;
-      try {
-        const res = kitRef.landmarker.detectForVideo(videoEl, ts);
-        const arr = res?.landmarks?.[0];
-        if (arr && arr.length >= 33) {
-          frames.push({ t: elapsed, lm: arr.map((p) => ({ x: p.x, y: p.y, z: p.z, v: p.visibility ?? 1 })) });
-          onProgress(Math.min(1, elapsed / durationMs), frames.length);
-        }
-      } catch (e) { /* 单帧失败忽略 */ }
-    }
-    if (elapsed >= durationMs) {
-      stopped = true;
-      onProgress(1, frames.length);
-      return;
-    }
-    raf = requestAnimationFrame(tick);
-  };
-  raf = requestAnimationFrame(tick);
-  return {
-    frames,
-    stop() { stopped = true; cancelAnimationFrame(raf); },
-  };
+function pickMime() {
+  const list = [
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+    'video/mp4',
+  ];
+  for (const m of list) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
+  }
+  return '';
 }
 
 /**
- * 视频文件解析：播放 + 采样推理
- *
- * 为什么不用逐帧 seek：seek 每帧都要从关键帧重新解码，实测 10 秒视频要 90 秒以上，
- * 且 'seeked' 偶发不触发。改成以 1.4× 播放、按时间间隔采样，耗时 ≈ 视频时长 / 1.4。
- *
- * 另一个坑：暂停状态下把 <video> 直接交给 detectForVideo 会拿到空帧（实测 0 关键点），
- * 所以统一先 drawImage 到 canvas 再推理，并把长边限制在 640px 提速。
+ * 录制摄像头画面并同时做姿态推理。
+ * 同时用 MediaRecorder 录一份视频，方便录完回放（否则只有骨架，看不到自己）。
+ * @returns {Promise<{frames:Array, blob:Blob|null, durationMs:number}>}
  */
-export async function analyzeVideoFile(file, videoEl, kitRef, { onProgress = () => {}, maxSeconds = 10, stepFps = 30, rate = 1.4 } = {}) {
+export function recordFromVideo(videoEl, kitRef, { durationMs = 10000, onProgress = () => {} } = {}) {
+  return new Promise((resolve) => {
+    const frames = [];
+    const t0 = performance.now();
+    let raf = 0;
+    let finished = false;
+    let recorder = null;
+    const chunks = [];
+
+    const stream = videoEl.srcObject;
+    if (stream && window.MediaRecorder) {
+      try {
+        const mime = pickMime();
+        recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 3_000_000 } : undefined);
+        recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+        recorder.start(250);
+      } catch (e) { recorder = null; }
+    }
+
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      cancelAnimationFrame(raf);
+      const done = () => {
+        const blob = chunks.length ? new Blob(chunks, { type: recorder ? recorder.mimeType : 'video/webm' }) : null;
+        onProgress(1, frames.length);
+        resolve({ frames, blob, durationMs: Math.round(performance.now() - t0) });
+      };
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.onstop = done;
+        try { recorder.stop(); } catch (e) { done(); }
+      } else {
+        done();
+      }
+    };
+
+    const tick = () => {
+      if (finished) return;
+      const now = performance.now();
+      const elapsed = now - t0;
+      if (videoEl.readyState >= 2) {
+        try {
+          const res = kitRef.landmarker.detectForVideo(videoEl, Math.max(1, Math.round(now)));
+          const arr = res && res.landmarks && res.landmarks[0];
+          if (arr && arr.length >= 33) {
+            frames.push({ t: Math.round(elapsed), lm: arr.map((p) => ({ x: p.x, y: p.y, z: p.z || 0, v: p.visibility == null ? 1 : p.visibility })) });
+            onProgress(Math.min(1, elapsed / durationMs), frames.length);
+          }
+        } catch (e) { /* 单帧失败忽略 */ }
+      }
+      if (elapsed >= durationMs) { finish(); return; }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+
+    // 对外暴露一个手动停止
+    recordFromVideo._active = { stop: finish };
+  });
+}
+
+/**
+ * 视频文件解析：播放采样 + 逐帧推理。
+ *
+ * 经验教训（都踩过）：
+ *  - 逐帧 seek 每帧都要从关键帧重解码，10 秒素材要 90 秒以上，且 'seeked' 偶发不触发会卡死；
+ *  - 暂停状态下把 <video> 直接交给 detectForVideo 会拿到空帧，必须先 drawImage 到 canvas；
+ *  - 后台标签页 rAF 会被挂起，所以必须有定时器兜底。
+ */
+export async function analyzeVideoFile(file, videoEl, kitRef, { onProgress = () => {}, maxSeconds = 10, stepFps = 30, rate = 1.5 } = {}) {
   const url = URL.createObjectURL(file);
   videoEl.srcObject = null;
   videoEl.src = url;
-  videoEl.classList.add('visible');
   videoEl.muted = true;
   videoEl.playsInline = true;
+  videoEl.loop = false;
+  videoEl.classList.add('visible');
 
   await new Promise((res, rej) => {
     videoEl.onloadedmetadata = res;
-    videoEl.onerror = () => rej(new Error('视频无法解码，换一段 mp4（H.264）试试'));
+    videoEl.onerror = () => rej(new Error('这个视频无法解码，换一段 mp4（H.264）试试'));
   });
-  for (let i = 0; i < 20 && !Number.isFinite(videoEl.duration); i++) {
+  for (let i = 0; i < 24 && !Number.isFinite(videoEl.duration); i++) {
+    // eslint-disable-next-line no-await-in-loop
     await new Promise((r) => setTimeout(r, 50));
   }
+
   const vw = videoEl.videoWidth;
   const vh = videoEl.videoHeight;
   if (!vw || !vh) throw new Error('视频尺寸异常，换一段试试');
@@ -176,7 +345,8 @@ export async function analyzeVideoFile(file, videoEl, kitRef, { onProgress = () 
   cv.height = Math.max(2, Math.round(vh * scale));
   const cx = cv.getContext('2d');
 
-  const dur = Math.min(Number.isFinite(videoEl.duration) ? videoEl.duration : 0, maxSeconds);
+  const duration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+  const dur = Math.min(duration, maxSeconds);
   if (!dur || dur < 0.5) throw new Error('视频太短，至少需要 2 秒');
 
   const frames = [];
@@ -185,19 +355,29 @@ export async function analyzeVideoFile(file, videoEl, kitRef, { onProgress = () 
   let ts = 1000;
 
   videoEl.currentTime = 0;
-  try { videoEl.playbackRate = rate; } catch (e) { /* 某些浏览器不支持 */ }
-  try {
-    await videoEl.play();
-  } catch (e) {
-    // 后台标签页会被浏览器暂停视频，这时只能提示用户留在本页
-    throw new Error('解析需要保持页面在前台，切回来后重试一次');
+  try { videoEl.playbackRate = rate; } catch (e) { /* 某些浏览器不支持变速 */ }
+
+  // 自动播放可能被策略拦下（页面在后台、或没有用户手势）。
+  // 连续重试几次，仍失败就退回「逐帧定位」采样：慢一些，但不需要播放。
+  let played = false;
+  for (let attempt = 0; attempt < 3 && !played; attempt++) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await videoEl.play();
+      played = true;
+    } catch (e) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  }
+  if (!played) {
+    return sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps: Math.min(12, stepFps), onProgress });
   }
 
   await new Promise((done) => {
     let stopped = false;
     const end = () => { if (!stopped) { stopped = true; done(); } };
-    // 兜底：播放异常时不至于卡死
-    const watchdog = setTimeout(end, (dur / Math.min(rate, 1)) * 1000 + 8000);
+    const watchdog = setTimeout(end, (dur / Math.min(rate, 1)) * 1000 + 9000);
 
     const tick = () => {
       if (stopped) return;
@@ -228,15 +408,70 @@ export async function analyzeVideoFile(file, videoEl, kitRef, { onProgress = () 
   videoEl.playbackRate = 1;
   onProgress(1, frames.length);
 
-  // 实际采样帧率：设备算力不足时会远低于 stepFps，直接影响步频/触地时间精度
+  let sampledFps = 0;
+  if (frames.length > 2) {
+    const span = (frames[frames.length - 1].t - frames[0].t) / 1000;
+    if (span > 0.1) sampledFps = (frames.length - 1) / span;
+  }
+
+  return {
+    frames,
+    url,
+    durationMs: Math.round(dur * 1000),
+    videoDurationMs: Math.round(duration * 1000),
+    sampledFps,
+    delegate: kitRef.landmarker.__delegate || 'unknown',
+  };
+}
+
+/** 兜底路径：逐个时间点定位取帧。不需要播放，但每个定位点都要重新解码，较慢。 */
+async function sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps, onProgress }) {
+  const frames = [];
+  const step = 1 / stepFps;
+  const total = Math.max(1, Math.floor(dur / step));
+  let ts = 2000;
+
+  const seek = (t) => new Promise((res) => {
+    let done = false;
+    const fin = () => { if (done) return; done = true; videoEl.removeEventListener('seeked', fin); clearTimeout(tm); res(); };
+    const tm = setTimeout(fin, 700);
+    videoEl.addEventListener('seeked', fin);
+    try { videoEl.currentTime = Math.min(t, Math.max(0, dur - 0.03)); } catch (e) { fin(); }
+  });
+
+  onProgress(0, 0);
+  for (let i = 0; i < total; i++) {
+    const t = i * step;
+    // eslint-disable-next-line no-await-in-loop
+    await seek(t);
+    cx.drawImage(videoEl, 0, 0, cv.width, cv.height);
+    ts += 33;
+    try {
+      const res = kitRef.landmarker.detectForVideo(cv, ts);
+      const arr = res && res.landmarks && res.landmarks[0];
+      if (arr && arr.length >= 33) {
+        frames.push({
+          t: Math.round(t * 1000),
+          lm: arr.map((p) => ({ x: p.x, y: p.y, z: p.z || 0, v: p.visibility == null ? 1 : p.visibility })),
+        });
+      }
+    } catch (e) { /* 单帧失败忽略 */ }
+    onProgress((i + 1) / total, frames.length);
+  }
+
   let sampledFps = 0;
   if (frames.length > 2) {
     const span = (frames[frames.length - 1].t - frames[0].t) / 1000;
     if (span > 0.1) sampledFps = (frames.length - 1) / span;
   }
   return {
-    frames, fps: stepFps, duration: dur, url, sampledFps,
+    frames,
+    url: videoEl.src,
+    durationMs: Math.round(dur * 1000),
+    videoDurationMs: Math.round(dur * 1000),
+    sampledFps,
     delegate: kitRef.landmarker.__delegate || 'unknown',
+    viaSeek: true,
   };
 }
 

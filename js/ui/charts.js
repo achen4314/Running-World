@@ -8,13 +8,21 @@ const C = {
   good: '#0e8a68',
   warn: '#c9761a',
   bad: '#c8392a',
-  band: 'rgba(14,138,104,.09)',
-  panel: '#ffffff',
-  grid: '#eeebe5',
+  band: 'rgba(14,138,104,.08)',
+  grid: '#efede7',
 };
 
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const n1 = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d) : '—');
+
+/** 依数值跨度决定刻度小数位，避免都显示成 0 */
+function tickDecimals(lo, hi) {
+  const span = Math.abs(hi - lo);
+  if (span >= 60) return 0;
+  if (span >= 12) return 0;
+  if (span >= 3) return 1;
+  return 2;
+}
 
 export function ringGauge(score, opts = {}) {
   const size = opts.size || 84;
@@ -38,96 +46,171 @@ export function ringGauge(score, opts = {}) {
   </svg>`;
 }
 
-/** 时间序列折线图，可带「理想区间」横带与理想参考曲线 */
+/**
+ * 折线图。支持：
+ *  - series / ideal：多条曲线
+ *  - band：理想区间横带
+ *  - shades：竖向区段着色（支撑期等）
+ *  - markers：竖向事件线（触地等）
+ *  - interactive：叠加透明层 + 游标点，几何参数写进 data-* 供外部换算
+ */
 export function lineChart(opts) {
-  const W = 640;
+  // 宽度按容器实际像素取，保证 1:1 渲染（不会把文字和线宽拉伸变形）
+  const W = Math.max(280, Math.round(opts.width || 640));
   const H = opts.height || 210;
-  const pad = { l: 40, r: 14, t: 14, b: 26 };
+  const pad = { l: 40, r: 16, t: 18, b: 26 };
   const series = (opts.series || []).filter((s) => s && s.values && s.values.length);
-  if (!series.length) return `<div class="empty" style="padding:20px">无数据</div>`;
+  if (!series.length) return `<div class="empty" style="padding:20px">暂无数据</div>`;
 
   let lo = Infinity;
   let hi = -Infinity;
-  const consider = [...series];
   if (opts.band) {
     lo = Math.min(lo, opts.band.lo);
     hi = Math.max(hi, opts.band.hi);
   }
-  if (opts.ideal) consider.push(opts.ideal);
-  for (const s of consider) {
+  for (const s of series) {
     for (const v of s.values) {
       if (!Number.isFinite(v)) continue;
       if (v < lo) lo = v;
       if (v > hi) hi = v;
     }
   }
-  if (!Number.isFinite(lo)) { lo = 0; hi = 1; }
-  // 给纵轴一个最小量程，避免把微小噪声放大成大幅波动
-  const minRange = opts.minRange ?? 10;
-  if (hi - lo < minRange) {
-    const c = (hi + lo) / 2;
-    lo = c - minRange / 2;
-    hi = c + minRange / 2;
+  if (opts.ideal && opts.ideal.values) {
+    for (const v of opts.ideal.values) {
+      if (!Number.isFinite(v)) continue;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
   }
-  const padV = (hi - lo) * 0.12;
+  if (!Number.isFinite(lo)) { lo = 0; hi = 1; }
+
+  const minRange = opts.minRange == null ? 8 : opts.minRange;
+  if (hi - lo < minRange) {
+    const mid = (hi + lo) / 2;
+    lo = mid - minRange / 2;
+    hi = mid + minRange / 2;
+  }
+  const padV = (hi - lo) * 0.14;
   lo -= padV;
   hi += padV;
 
   const n = series[0].values.length;
-  const x = (i) => pad.l + (i / (n - 1)) * (W - pad.l - pad.r);
-  const y = (v) => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
+  const plotW = W - pad.l - pad.r;
+  const plotH = H - pad.t - pad.b;
+  const xOf = (i) => pad.l + (n <= 1 ? 0 : (i / (n - 1)) * plotW);
+  const yOf = (v) => pad.t + (1 - (v - lo) / (hi - lo)) * plotH;
 
   const path = (vals) => {
     let d = '';
     let started = false;
     vals.forEach((v, i) => {
       if (!Number.isFinite(v)) { started = false; return; }
-      d += `${started ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`;
+      d += `${started ? 'L' : 'M'}${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`;
       started = true;
     });
     return d;
   };
 
   let g = '';
-  // 网格与 y 轴刻度
+
+  // 竖向区段（支撑期）
+  for (const sh of opts.shades || []) {
+    const x1 = pad.l + Math.max(0, Math.min(1, sh.from)) * plotW;
+    const x2 = pad.l + Math.max(0, Math.min(1, sh.to)) * plotW;
+    if (x2 - x1 < 0.6) continue;
+    g += `<rect x="${x1.toFixed(1)}" y="${pad.t}" width="${(x2 - x1).toFixed(1)}" height="${plotH}"
+      fill="${sh.color || 'rgba(47,109,240,.06)'}"/>`;
+  }
+
+  // 网格 + 纵轴
+  const dec = tickDecimals(lo, hi);
   const ticks = 4;
   for (let i = 0; i <= ticks; i++) {
     const v = lo + ((hi - lo) * i) / ticks;
-    const yy = y(v);
+    const yy = yOf(v);
     g += `<line x1="${pad.l}" y1="${yy.toFixed(1)}" x2="${W - pad.r}" y2="${yy.toFixed(1)}" stroke="${C.grid}" stroke-width="1"/>`;
-    g += `<text x="${pad.l - 7}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="${C.muted}" font-family="ui-monospace, monospace">${v.toFixed(0)}</text>`;
+    g += `<text x="${pad.l - 8}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5"
+      fill="${C.muted}" font-family="ui-monospace, monospace">${v.toFixed(dec)}</text>`;
   }
+
   // 理想区间
   if (opts.band) {
-    const y1 = y(opts.band.hi);
-    const y2 = y(opts.band.lo);
-    g += `<rect x="${pad.l}" y="${y1.toFixed(1)}" width="${W - pad.l - pad.r}" height="${(y2 - y1).toFixed(1)}" fill="${C.band}"/>`;
-    g += `<line x1="${pad.l}" y1="${y1.toFixed(1)}" x2="${W - pad.r}" y2="${y1.toFixed(1)}" stroke="${C.good}" stroke-width="1" stroke-dasharray="3 3" opacity=".5"/>`;
-    g += `<line x1="${pad.l}" y1="${y2.toFixed(1)}" x2="${W - pad.r}" y2="${y2.toFixed(1)}" stroke="${C.good}" stroke-width="1" stroke-dasharray="3 3" opacity=".5"/>`;
+    const y1 = yOf(opts.band.hi);
+    const y2 = yOf(opts.band.lo);
+    g += `<rect x="${pad.l}" y="${y1.toFixed(1)}" width="${plotW}" height="${Math.max(1, y2 - y1).toFixed(1)}" fill="${C.band}"/>`;
+    g += `<line x1="${pad.l}" y1="${y1.toFixed(1)}" x2="${W - pad.r}" y2="${y1.toFixed(1)}" stroke="${C.good}" stroke-width="1" stroke-dasharray="3 3" opacity=".45"/>`;
+    g += `<line x1="${pad.l}" y1="${y2.toFixed(1)}" x2="${W - pad.r}" y2="${y2.toFixed(1)}" stroke="${C.good}" stroke-width="1" stroke-dasharray="3 3" opacity=".45"/>`;
   }
+
+  // 事件竖线
+  for (const m of opts.markers || []) {
+    const x = pad.l + Math.max(0, Math.min(1, m.at)) * plotW;
+    g += `<line x1="${x.toFixed(1)}" y1="${pad.t}" x2="${x.toFixed(1)}" y2="${H - pad.b}"
+      stroke="${m.color || '#9aa0a6'}" stroke-width="1" stroke-dasharray="3 4" opacity=".55"/>`;
+  }
+
   // 参考曲线
   if (opts.ideal && opts.ideal.values) {
-    g += `<path d="${path(opts.ideal.values)}" fill="none" stroke="${C.good}" stroke-width="1.6" stroke-dasharray="5 4" opacity=".85"/>`;
+    g += `<path d="${path(opts.ideal.values)}" fill="none" stroke="${C.good}" stroke-width="1.5"
+      stroke-dasharray="5 4" opacity=".8"/>`;
   }
+
   // 数据线
   for (const s of series) {
-    g += `<path d="${path(s.values)}" fill="none" stroke="${s.color}" stroke-width="${s.width || 2.1}"
+    g += `<path d="${path(s.values)}" fill="none" stroke="${s.color}" stroke-width="${s.width || 2}"
       stroke-linejoin="round" stroke-linecap="round" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''}/>`;
   }
-  // x 轴
-  const xLabels = opts.xLabels || ['0', '25', '50', '75', '100'];
-  xLabels.forEach((t, i) => {
-    const xx = pad.l + (i / (xLabels.length - 1)) * (W - pad.l - pad.r);
-    g += `<text x="${xx.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="9.5" fill="${C.muted}" font-family="ui-monospace, monospace">${esc(t)}</text>`;
-  });
-  g += `<text x="${pad.l - 7}" y="${pad.t - 3}" text-anchor="end" font-size="9" fill="${C.muted}">${esc(opts.yUnit || '')}</text>`;
 
-  if (opts.cursor) {
-    g += `<line class="cursor-line" x1="${pad.l}" y1="${pad.t - 4}" x2="${pad.l}" y2="${H - pad.b + 4}"
-      stroke="#2f6df0" stroke-width="1.2" opacity=".75" stroke-linecap="round"/>`;
+  // 横轴
+  const xLabels = opts.xLabels || [];
+  xLabels.forEach((t, i) => {
+    const xx = pad.l + (xLabels.length <= 1 ? 0 : (i / (xLabels.length - 1)) * plotW);
+    const anchor = i === 0 ? 'start' : i === xLabels.length - 1 ? 'end' : 'middle';
+    g += `<text x="${xx.toFixed(1)}" y="${H - 7}" text-anchor="${anchor}" font-size="9.5"
+      fill="${C.muted}" font-family="ui-monospace, monospace">${esc(t)}</text>`;
+  });
+  if (opts.yUnit) {
+    g += `<text x="${pad.l - 8}" y="${pad.t - 6}" text-anchor="end" font-size="9" fill="${C.muted}">${esc(opts.yUnit)}</text>`;
   }
 
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" style="height:auto">${g}</svg>`;
+  // 游标（位置由外部设置）
+  const dots = series.map((s, i) => `<circle class="cur-dot" data-s="${i}" r="3.2" fill="${s.color}"
+    stroke="#fff" stroke-width="1.4" opacity="0"/>`).join('');
+  g += `<g class="cur" style="pointer-events:none">
+    <line class="cur-line" x1="${pad.l}" y1="${pad.t - 2}" x2="${pad.l}" y2="${H - pad.b + 2}"
+      stroke="#2f6df0" stroke-width="1.2" opacity="0" stroke-linecap="round"/>
+    ${dots}
+  </g>`;
+
+  if (opts.interactive) {
+    g += `<rect class="hit" x="${pad.l}" y="${pad.t}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:ew-resize"/>`;
+  }
+
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" style="height:${H}px;width:100%"
+    data-w="${W}" data-h="${H}" data-padl="${pad.l}" data-padr="${pad.r}" data-padt="${pad.t}" data-padb="${pad.b}"
+    data-lo="${lo}" data-hi="${hi}" data-n="${n}">${g}</svg>`;
+}
+
+/** 从 svg 的 data-* 还原几何关系，供外部做指针 ↔ 数据点换算 */
+export function readGeom(svg) {
+  const d = svg.dataset;
+  const w = +d.w;
+  const h = +d.h;
+  const padl = +d.padl;
+  const padr = +d.padr;
+  const padt = +d.padt;
+  const padb = +d.padb;
+  const lo = +d.lo;
+  const hi = +d.hi;
+  const n = +d.n;
+  const plotW = w - padl - padr;
+  const plotH = h - padt - padb;
+  return {
+    w, h, padl, padr, padt, padb, lo, hi, n, plotW, plotH,
+    xOf: (i) => padl + (n <= 1 ? 0 : (i / (n - 1)) * plotW),
+    yOf: (v) => padt + (1 - (v - lo) / (hi - lo)) * plotH,
+    indexAt: (ratio) => Math.round(Math.max(0, Math.min(1, ratio)) * (n - 1)),
+  };
 }
 
 /** 三个负荷指数的对比条（理想 vs 当前） */
@@ -162,15 +245,15 @@ export function loadBars(items) {
 }
 
 /** 横向归因瀑布：从 100 出发，逐项叠加到最终指数 */
-export function waterfall(factors, total, opts = {}) {
+export function waterfall(factors, total) {
   const items = factors.filter((f) => Math.abs(f.deltaPct) > 0.05);
   const skipped = factors.length - items.length;
   if (!items.length) {
     return `<div class="empty" style="padding:22px">每个因素都落在理想区间内，没有额外负荷来源。</div>`;
   }
-  const LW = 150; // 左侧标签列
-  const PLOT = 400; // 绘图区宽度
-  const maxV = Math.max(total, 100, ...items.map((_, i) => 100)) * 1.16;
+  const LW = 150;
+  const PLOT = 400;
+  const maxV = Math.max(total, 100) * 1.16;
   const scale = PLOT / maxV;
   const X = (v) => LW + v * scale;
 
