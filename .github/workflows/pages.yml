@@ -1,6 +1,6 @@
-# GitHub Pages 自动发布：推送到 main / hawkin 即部署
-# 首次运行会用工作流令牌尝试自动开启 Pages（enablement: true）
-name: Deploy to GitHub Pages
+# 推送到 main / hawkin 时，自动把仓库内容同步到 gh-pages 分支。
+# GitHub Pages 已配置为从 gh-pages 分支根目录发布。
+name: Publish to GitHub Pages
 
 on:
   push:
@@ -8,30 +8,22 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
   group: pages
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  publish:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
+      - name: Sync to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
         with:
-          # 若 Pages 尚未开启，尝试用工作流令牌自动开启
-          enablement: true
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: .
-          # .git 不参与发布
-
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: .
+          exclude_assets: '.github,.git'
+          commit_message: 'deploy: ${{ github.event.head_commit.message }}'
