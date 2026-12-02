@@ -31,6 +31,13 @@ function toast(msg, ms = 2600) {
 
 const HISTORY_KEY = 'achen.running.v1';
 
+// 微信/QQ 内置浏览器对 <video> 加载本地视频限制很多（尤其是 iPhone 的 HEVC），
+// 视频导入常常卡在「打不开」。检测到就明确提示换系统浏览器打开。
+const UA = navigator.userAgent || '';
+const FORCE_INAPP = new URLSearchParams(location.search).get('inapp') === '1';
+const IN_APP = FORCE_INAPP || /MicroMessenger|QQ\/|Weibo|AlipayClient/i.test(UA);
+const IN_WECHAT = FORCE_INAPP || /MicroMessenger/i.test(UA);
+
 const S = {
   page: 'run',
   height: 172,
@@ -936,6 +943,18 @@ function renderSummary() {
     </div>`;
 }
 
+function renderEnvTip() {
+  if (!IN_APP) return;
+  const main = $('#main');
+  if (!main || $('#env-tip')) return;
+  const el = document.createElement('div');
+  el.className = 'env-tip';
+  el.id = 'env-tip';
+  el.innerHTML = `<b>${IN_WECHAT ? '微信' : '当前'}内置浏览器打不开视频时，换成系统浏览器就好。</b>
+    点右上角「⋯」→「在浏览器打开」，用 Safari 或 Chrome 再试；示例数据不受影响。`;
+  main.insertBefore(el, main.firstChild);
+}
+
 /** 解析失败时给一张能直接操作的卡片，而不是只弹一句会消失的提示 */
 function renderParseError(message) {
   const box = $('#run-summary');
@@ -944,6 +963,7 @@ function renderParseError(message) {
     <div class="card">
       <div class="card-head"><h3>这段视频没能打开</h3><span class="sub">解析失败</span></div>
       <div class="card-body">
+        ${IN_APP ? `<p class="env-line">你正在${IN_WECHAT ? '微信' : '应用'}内置浏览器里打开，它对视频解析限制较多。点右上角「⋯」→「在浏览器打开」，用 Safari / Chrome 会正常很多。</p>` : ''}
         <p class="p-main">${esc(message)}</p>
         <p class="p-sub">
           最稳的办法是用「拍摄视频」现场录 6–10 秒：镜头固定、全身入镜、侧面或正面对准。
@@ -1563,6 +1583,7 @@ function init() {
     });
   }
 
+  renderEnvTip();
   renderFields();
   renderTestList();
   renderHistory();
