@@ -69,7 +69,10 @@ function go(page, opts = {}) {
   if (page === 'report') renderReport();
   if (page === 'me') renderHistory();
   if (page === 'test') renderTestList();
-  if (page === 'run') lastRunTick = performance.now();
+  if (page === 'run') {
+    lastRunTick = performance.now();
+    if (S.run.frames) requestAnimationFrame(() => renderChart());
+  }
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 $$('#tabbar button').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
@@ -210,7 +213,8 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   const r = S.run;
   const prevT = r.tMs;
 
-  ptrClear();
+  const sameMedia = !!mediaUrl && r.mediaUrl === mediaUrl && runVideo.src === mediaUrl;
+  if (!sameMedia) ptrClear();
   r.frames = norm;
   r.fps = fps;
   r.label = label || '';
@@ -224,9 +228,13 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   r.idx = idxFromT(r.tMs);
   r.fit = fitOf(norm);
   r.lastMap = null;
+  r.ver = (r.ver || 0) + 1;
+  r._cfgKey = null;
 
   // 视频（导入 / 拍摄）与骨架共用同一条时间轴
-  if (mediaUrl) {
+  if (mediaUrl && sameMedia) {
+    // 复用已在播放的同一个视频，只重新分析，不动播放器
+  } else if (mediaUrl) {
     runVideo.classList.remove('visible');
     runVideo.pause();
     runVideo.srcObject = null;
@@ -259,7 +267,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   renderJoints();
   renderChart();
   renderSummary();
-  saveHistory();
+  if (!keepTime) saveHistory();
   if (S.page === 'report') renderReport();
 
   setPlay(true);
@@ -398,15 +406,14 @@ function drawRun() {
   const ph = $('#run-phase');
   ph.textContent = st ? (st.side === 'left' ? '左腿支撑' : '右腿支撑') : '腾空';
 
-  if (!hovering) {
-    showCursor(i);
-    updateReadout(i);
-  }
+  // 播放时游标必须跟随时间轴；暂停且鼠标悬停时，让预览优先
+  if (!hovering || r.playing) setCursor(i);
 }
 
 function setPlay(v) {
   const r = S.run;
   r.playing = v;
+  if (v) hovering = false; // 开始播放时退出悬停预览
   $('#run-play').innerHTML = v
     ? '<svg width="14" height="14" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="1.5" width="3" height="9" rx="1"/><rect x="7" y="1.5" width="3" height="9" rx="1"/></svg>'
     : '<svg width="14" height="14" viewBox="0 0 12 12" fill="currentColor"><path d="M2 1l9 5-9 5z"/></svg>';
@@ -625,198 +632,175 @@ function timeLabels(durMs) {
 
 let hovering = false;
 
+/** 当前曲线配置：按「数据版本 / 关节 / 视角 / 模式」缓存，避免每帧重算数组 */
+function chartCfg() {
+  const r = S.run;
+  if (!r.frames || !r.angles) return null;
+  const key = `${r.ver || 0}|${r.joint}|${S.view}|${r.chartMode}`;
+  if (r._cfgKey === key) return r._cfg;
+  const cfg = r.chartMode === 'cycle' ? jointCycle(r.joint) : jointFrames(r.joint);
+  r._cfgKey = key;
+  r._cfg = cfg;
+  return cfg;
+}
+
 function renderChart() {
   const r = S.run;
   const box = $('#run-chart');
   if (!box) return;
-  if (!r.frames || !r.angles) {
-    box.innerHTML = '<div class="empty" style="margin:12px">暂无曲线</div>';
-    r.chart = null;
-    return;
-  }
 
   // 正面视角没有「周期平均」曲线（额状面指标无法按支撑周期归一），只提供全程曲线
   if (S.view === 'frontal' && r.chartMode !== 'time') r.chartMode = 'time';
   const tools = $('.chart-tools');
   if (tools) tools.style.display = S.view === 'frontal' ? 'none' : '';
 
-  const mode = r.chartMode;
-  const cfg = mode === 'cycle' ? jointCycle(r.joint) : jointFrames(r.joint);
+  const cfg = chartCfg();
   if (!cfg || !cfg.series.length) {
     box.innerHTML = `<div class="empty" style="margin:12px">这个视角下没有「${jointList().find((j) => j.key === r.joint)?.name || ''}」的数据</div>`;
     r.chart = null;
     $('#chart-title').textContent = '—';
     $('#run-readout').innerHTML = '';
+    $('#run-legend').innerHTML = '';
     return;
   }
 
+  const isCycle = r.chartMode === 'cycle';
   $('#chart-title').textContent = cfg.title;
-  $$('.chart-tools .mini').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  $$('.chart-tools .mini').forEach((b) => b.classList.toggle('on', b.dataset.mode === r.chartMode));
 
   const width = Math.max(280, Math.round(box.clientWidth || 320));
-  const isCycle = mode === 'cycle';
-  const n = cfg.series[0].values.length;
-
   box.innerHTML = lineChart({
     width,
     height: 208,
-    series: cfg.series.map((s) => ({ label: s.label, color: s.color, values: s.values, width: 2 })),
+    series: cfg.series.map((x) => ({ label: x.label, color: x.color, values: x.values, width: 2 })),
     band: cfg.band ? { lo: cfg.band[0], hi: cfg.band[1] } : null,
     interactive: true,
     shades: isCycle ? [] : stanceShades(),
-    markers: isCycle ? [] : (r.result ? (r.result.contacts || []).map((c) => ({ at: clamp((c.tdT - r.t0) / r.durMs, 0, 1), color: c.side === 'left' ? C_L : C_R })) : []),
+    markers: isCycle ? [] : (r.result ? (r.result.contacts || []).map((c) => ({
+      at: clamp((c.tdT - r.t0) / r.durMs, 0, 1),
+      color: c.side === 'left' ? C_L : C_R,
+    })) : []),
     xLabels: isCycle ? ['0%', '25%', '50%', '75%', '100%'] : timeLabels(r.durMs),
     yUnit: cfg.unit,
     minRange: cfg.unit === '°' ? 10 : 4,
   });
 
-  const svg = box.querySelector('svg');
-  if (svg) r.chart = { geom: readGeom(svg) };
+  // 读数条
+  $('#run-readout').innerHTML = ['<span class="ro-time">0.00s</span>'].concat(
+    cfg.series.map((x, i) => `<span class="ro-item"><i style="background:${x.color}"></i>${esc(x.label)}
+      <b class="ro-v" data-s="${i}">—</b><em>${esc(cfg.unit)}</em></span>`),
+  ).join('');
 
-  buildReadout(cfg, isCycle, n);
-  $('#run-legend').innerHTML = cfg.series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join('')
+  $('#run-legend').innerHTML = cfg.series.map((x) => `<span><i style="background:${x.color}"></i>${x.label}</span>`).join('')
     + (cfg.band ? '<span><i class="band-swatch"></i>参考区间</span>' : '')
     + (isCycle ? '' : '<span><i class="td-swatch"></i>触地</span>')
     + (cfg.hint ? `<span class="legend-hint">${esc(cfg.hint)}</span>` : '');
 
-  attachChartEvents(svg, n, isCycle);
-  showCursor(isCycle ? 0 : r.idx);
-  updateReadout(isCycle ? 0 : r.idx);
+  const svg = box.querySelector('svg');
+  const readout = $('#run-readout');
+  r.chart = svg ? {
+    geom: readGeom(svg),
+    cfg,
+    isCycle,
+    n: cfg.series[0].values.length,
+    line: svg.querySelector('.cur-line'),
+    dots: Array.from(svg.querySelectorAll('.cur-dot')),
+    vals: Array.from(readout.querySelectorAll('.ro-v')),
+    timeEl: readout.querySelector('.ro-time'),
+  } : null;
+
+  attachChartEvents(svg);
+  setCursor(isCycle ? 0 : r.idx);
 }
 
-function buildReadout(cfg, isCycle, n) {
-  const items = [`<span class="ro-time" id="ro-time">0.00s</span>`].concat(
-    cfg.series.map((s, i) => `<span class="ro-item"><i style="background:${s.color}"></i>${esc(s.label)}
-      <b class="ro-v" data-s="${i}">—</b><em>${esc(cfg.unit)}</em></span>`),
-  );
-  $('#run-readout').innerHTML = items.join('');
-  const ro = $('#ro-time');
-  if (ro) ro.textContent = isCycle ? '0%' : '0.00s';
-}
+/** 游标 + 读数一起更新（每帧调用，全部走缓存引用） */
+function setCursor(idx) {
+  const c = S.run.chart;
+  if (!c) return;
+  const i = clamp(Math.round(idx), 0, c.n - 1);
+  const x = c.geom.xOf(i);
 
-function updateReadout(idx) {
-  const r = S.run;
-  if (!r.chart || !r.frames) return;
-  // 正面视角没有「周期平均」曲线（额状面指标无法按支撑周期归一），只提供全程曲线
-  if (S.view === 'frontal' && r.chartMode !== 'time') r.chartMode = 'time';
-  const tools = $('.chart-tools');
-  if (tools) tools.style.display = S.view === 'frontal' ? 'none' : '';
-
-  const mode = r.chartMode;
-  const cfg = mode === 'cycle' ? jointCycle(r.joint) : jointFrames(r.joint);
-  if (!cfg) return;
-  const i = clamp(idx, 0, cfg.series[0].values.length - 1);
-  const ro = $('#ro-time');
-  if (ro) {
-    ro.textContent = mode === 'cycle'
-      ? `${Math.round((i / (cfg.series[0].values.length - 1)) * 100)}%`
-      : `${(r.tMs / 1000).toFixed(2)}s`;
+  if (c.line) {
+    c.line.setAttribute('x1', x.toFixed(1));
+    c.line.setAttribute('x2', x.toFixed(1));
+    c.line.setAttribute('opacity', '0.9');
   }
-  $$('#run-readout .ro-v').forEach((el) => {
-    const s = cfg.series[Number(el.dataset.s)];
-    const v = s ? s.values[i] : NaN;
-    el.textContent = Number.isFinite(v) ? v.toFixed(cfg.decimals) : '—';
-  });
-}
-
-function showCursor(idx) {
-  const r = S.run;
-  if (!r.chart || !r.frames) return;
-  const svg = $('#run-chart svg');
-  if (!svg) return;
-  const g = r.chart.geom;
-  // 正面视角没有「周期平均」曲线（额状面指标无法按支撑周期归一），只提供全程曲线
-  if (S.view === 'frontal' && r.chartMode !== 'time') r.chartMode = 'time';
-  const tools = $('.chart-tools');
-  if (tools) tools.style.display = S.view === 'frontal' ? 'none' : '';
-
-  const mode = r.chartMode;
-  const cfg = mode === 'cycle' ? jointCycle(r.joint) : jointFrames(r.joint);
-  if (!cfg) return;
-  const n = cfg.series[0].values.length;
-  const i = clamp(Math.round(idx), 0, n - 1);
-  const x = g.xOf(i);
-  const line = svg.querySelector('.cur-line');
-  if (line) {
-    line.setAttribute('x1', x.toFixed(1));
-    line.setAttribute('x2', x.toFixed(1));
-    line.setAttribute('opacity', '0.9');
-  }
-  svg.querySelectorAll('.cur-dot').forEach((dot) => {
-    const s = cfg.series[Number(dot.dataset.s)];
-    const v = s ? s.values[i] : NaN;
+  c.dots.forEach((dot, k) => {
+    const sr = c.cfg.series[k];
+    const v = sr ? sr.values[i] : NaN;
     if (Number.isFinite(v)) {
       dot.setAttribute('cx', x.toFixed(1));
-      dot.setAttribute('cy', g.yOf(v).toFixed(1));
+      dot.setAttribute('cy', c.geom.yOf(v).toFixed(1));
       dot.setAttribute('opacity', '1');
     } else {
       dot.setAttribute('opacity', '0');
     }
   });
+
+  if (c.timeEl) {
+    if (c.isCycle) {
+      c.timeEl.textContent = `${Math.round((i / Math.max(1, c.n - 1)) * 100)}%`;
+    } else {
+      const fr = S.run.frames && S.run.frames[i];
+      const t = fr ? (fr.t - S.run.t0) / 1000 : 0;
+      c.timeEl.textContent = `${t.toFixed(2)}s`;
+    }
+  }
+  c.vals.forEach((el) => {
+    const sr = c.cfg.series[Number(el.dataset.s)];
+    const v = sr ? sr.values[i] : NaN;
+    el.textContent = Number.isFinite(v) ? v.toFixed(c.cfg.decimals) : '—';
+  });
 }
 
-function attachChartEvents(svg, n, isCycle) {
-  if (!svg) return;
-  const r = S.run;
+function attachChartEvents(svg) {
+  if (!svg || !S.run.chart) return;
+  const c = S.run.chart;
+
   const idxAt = (clientX) => {
     const rect = svg.getBoundingClientRect();
-    const g = r.chart.geom;
-    const vx = ((clientX - rect.left) / Math.max(1, rect.width)) * g.w;
-    const ratio = (vx - g.padl) / g.plotW;
-    return Math.round(clamp(ratio, 0, 1) * (g.n - 1));
+    const vx = ((clientX - rect.left) / Math.max(1, rect.width)) * c.geom.w;
+    return Math.round(clamp((vx - c.geom.padl) / c.geom.plotW, 0, 1) * (c.geom.n - 1));
   };
-  const tAt = (idx) => (idx / Math.max(1, n - 1)) * r.durMs;
+  const timeAt = (i) => {
+    const fr = S.run.frames && S.run.frames[i];
+    return fr ? fr.t - S.run.t0 : 0;
+  };
 
   let dragging = false;
-
-  const apply = (idx, seek) => {
-    showCursor(idx);
-    if (!isCycle) {
-      if (seek) {
-        seekTo(tAt(idx), true);
-      }
-      // 读数用对应帧
-      updateReadoutAt(idx, isCycle);
-    } else {
-      updateReadout(idx);
-    }
+  const apply = (i, seek) => {
+    setCursor(i);
+    if (seek && !c.isCycle) seekTo(timeAt(i), true);
   };
 
   svg.addEventListener('pointermove', (e) => {
-    hovering = true;
-    const idx = idxAt(e.clientX);
-    if (dragging) apply(idx, true);
-    else apply(idx, false);
+    if (e.pointerType === 'mouse') hovering = true;
+    const i = idxAt(e.clientX);
+    if (dragging) apply(i, true);
+    else apply(i, false);
   });
+
   svg.addEventListener('pointerdown', (e) => {
     dragging = true;
-    svg.setPointerCapture && svg.setPointerCapture(e.pointerId);
+    if (e.pointerType !== 'mouse') hovering = true;
+    try { svg.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     apply(idxAt(e.clientX), true);
   });
-  const end = () => { dragging = false; };
+
+  const end = (e) => {
+    const wasDrag = dragging;
+    dragging = false;
+    if (e && e.pointerType && e.pointerType !== 'mouse' && wasDrag) {
+      hovering = false;
+      setCursor(S.run.idx);
+    }
+  };
   svg.addEventListener('pointerup', end);
   svg.addEventListener('pointercancel', end);
   svg.addEventListener('pointerleave', () => {
+    if (dragging) return;
     hovering = false;
-    if (!isCycle) {
-      showCursor(r.idx);
-      updateReadout(r.idx);
-    }
-  });
-}
-
-function updateReadoutAt(idx, isCycle) {
-  const r = S.run;
-  if (!r.frames) return;
-  if (isCycle) { updateReadout(idx); return; }
-  const cfg = jointFrames(r.joint);
-  if (!cfg) return;
-  const ro = $('#ro-time');
-  if (ro) ro.textContent = `${((idx / Math.max(1, r.frames.length - 1)) * (r.durMs / 1000)).toFixed(2)}s`;
-  $$('#run-readout .ro-v').forEach((el) => {
-    const s = cfg.series[Number(el.dataset.s)];
-    const v = s ? s.values[idx] : NaN;
-    el.textContent = Number.isFinite(v) ? v.toFixed(cfg.decimals) : '—';
+    setCursor(S.run.idx);
   });
 }
 
