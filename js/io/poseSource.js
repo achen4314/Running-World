@@ -375,6 +375,9 @@ async function sampleByPlayback(videoEl, kitRef, { cv, cx, dur, stepFps, rate, o
     return { frames, stalled: true };
   }
 
+  // 探测期间已经播掉一小段，回到开头再采，避免丢掉起跑的前几帧
+  try { videoEl.currentTime = 0; } catch (e) { /* ignore */ }
+
   await new Promise((done) => {
     let stopped = false;
     const end = () => { if (!stopped) { stopped = true; done(); } };
@@ -438,31 +441,48 @@ async function sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps, onProgress,
       clearTimeout(tm);
       res();
     };
-    const tm = setTimeout(fin, 1200);
+    const tm = setTimeout(fin, 900);
     videoEl.addEventListener('seeked', fin);
     try { videoEl.currentTime = Math.max(0, Math.min(t, dur - 0.03)); } catch (e) { fin(); }
   });
 
   onProgress(0, 0);
-  let stuck = 0;
-  let lastCt = videoEl.currentTime;
+  let stuck = 0;      // 连续「定位后时间点不动」
+  let blank = 0;      // 连续「有画面但没人」
+  const budget = Date.now() + 45000;
+
   for (let i = 0; i < total; i++) {
     if (signal && signal.aborted) throw new Error('已取消');
+    if (Date.now() > budget) throw new Error('解析太慢了，换一段更短的视频（5–10 秒）试试');
+
     const want = Math.min(i * step, dur - 0.03);
+    const before = videoEl.currentTime;
     // eslint-disable-next-line no-await-in-loop
     await seek(want);
-    // 定位后时间点没动，说明浏览器根本不解码 → 继续跑只是空转
-    if (Math.abs(videoEl.currentTime - lastCt) < 0.004) stuck++;
-    else { stuck = 0; lastCt = videoEl.currentTime; }
-    if (stuck >= 5) {
-      throw new Error('这段视频取不到画面。请确认用系统相册能正常播放，或改用「拍摄视频」直接录一段');
+
+    if (Math.abs(videoEl.currentTime - before) < 0.004 && Math.abs(videoEl.currentTime - want) > 0.05) {
+      stuck++;
+    } else {
+      stuck = 0;
     }
+    if (stuck >= 4) {
+      throw new Error('这段视频取不到画面。先确认它在手机相册里能正常播放，或改用「拍摄视频」直接录一段');
+    }
+
     // eslint-disable-next-line no-await-in-loop
-    await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 80); });
+    await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 70); });
     cx.drawImage(videoEl, 0, 0, cv.width, cv.height);
     ts += 33;
     const lm = detectOn(cv, kitRef, ts);
-    if (lm) frames.push({ t: Math.round(i * step * 1000), lm });
+    if (lm) {
+      frames.push({ t: Math.round(i * step * 1000), lm });
+      blank = 0;
+    } else {
+      blank++;
+      if (blank >= 14 && frames.length === 0) {
+        throw new Error('画面里一直没识别到人。让人全身入镜、距离 4–6 米，再试一次');
+      }
+    }
     onProgress((i + 1) / total, frames.length);
   }
   return frames;

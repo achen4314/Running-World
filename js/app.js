@@ -210,6 +210,21 @@ function runDemo(key = 'faultySagittal') {
   loadRunFrames(frames, { label: preset.name, source: 'demo', fps: 30, mediaUrl: null, mediaKind: null });
 }
 
+/** 舞台比例跟随素材：竖屏视频就用竖的舞台，避免人物被压成一条 */
+function applyStageAspect(where, video) {
+  const stage = $(where === 'test' ? '#test-stage' : '#run-stage');
+  if (!stage) return;
+  if (video && video.videoWidth && video.videoHeight) {
+    const r = video.videoWidth / video.videoHeight;
+    stage.style.aspectRatio = String(Math.min(16 / 9, Math.max(0.6, r)));
+  } else {
+    stage.style.aspectRatio = '';
+  }
+}
+
+runVideo.addEventListener('loadedmetadata', () => applyStageAspect('run', runVideo));
+testVideo.addEventListener('loadedmetadata', () => applyStageAspect('test', testVideo));
+
 function ptrClear() {
   const r = S.run;
   if (r.mediaUrl && r.mediaUrl.startsWith('blob:') && r.mediaUrl !== runVideo.src) {
@@ -258,6 +273,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
     runVideo.pause();
     runVideo.removeAttribute('src');
     runVideo.load();
+    applyStageAspect('run', null);
   }
 
   const result = analyzeSession(norm, {
@@ -1189,6 +1205,7 @@ function loadTestFrames(frames, def, mediaUrl) {
     testVideo.classList.remove('visible');
     testVideo.removeAttribute('src');
     testVideo.load();
+    applyStageAspect('test', null);
   }
 
   const r = analyzeTest(norm, { type: def.id, view: def.view, heightCm: S.height });
