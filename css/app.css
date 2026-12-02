@@ -123,7 +123,7 @@ main {
 .pill { font-family: var(--mono); font-size: 10px; letter-spacing: .04em; padding: 3px 8px; border-radius: 999px; background: rgba(255,255,255,.92); color: #14171c; }
 .pill.ghost { background: rgba(255,255,255,.14); color: #cfd6df; }
 .stage-tip {
-  position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
+  position: absolute; top: 40px; left: 50%; transform: translateX(-50%);
   font-size: 10.5px; color: rgba(255,255,255,.62);
   background: rgba(0,0,0,.32); padding: 3px 10px; border-radius: 999px;
   white-space: nowrap; pointer-events: none; transition: opacity .3s;
@@ -330,6 +330,7 @@ main {
   .page[data-page="run"] > .actions { grid-column: 1 / -1; grid-row: 4; }
   .stage { aspect-ratio: 16 / 10; }
   .test-grid { grid-template-columns: repeat(4, 1fr); }
+  .src-grid { grid-template-columns: repeat(4, 1fr); }
   .tabbar { max-width: 460px; bottom: 18px; border-radius: 16px; border: 1px solid var(--line); height: 60px; box-shadow: 0 12px 40px -12px rgba(20,23,28,.3); overflow: hidden; }
   .sheet { border-radius: 18px; }
   .report { padding: 28px 30px 30px; }

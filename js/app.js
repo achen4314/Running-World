@@ -49,6 +49,7 @@ function go(page) {
   $$('#tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
   $('#appbar-title').textContent = PAGE_TITLE[page];
   if (location.hash !== `#${page}`) history.replaceState(null, '', `#${page}`);
+  if (page !== 'run' && page !== 'test') stopStream();
   if (page === 'report') renderReport();
   if (page === 'me') renderHistory();
   if (page === 'test') renderTestList();
@@ -443,34 +444,45 @@ async function ensureKit() {
 
 async function startCam() {
   try {
-    const { mod } = await ensureKit().catch(() => { throw new Error('模型加载失败，可改用「导入视频」或「示例数据」'); });
+    // 摄像头必须直接在用户点击里打开，不能等模型下载完
+    const mod = await import('./io/poseSource.js');
     const cam = await mod.startCamera($('#run-video'));
     S.stream = cam;
     $('#run-badge').textContent = '相机已开启';
-    toast('相机已开启，站到画面中央，点「开始录制」', 3200);
+    toast('相机已开启，站到画面中央', 2600);
     openSheet('拍摄视频', [
-      { label: '录制 10 秒并分析', desc: '侧面拍全身', onTap: () => recordCam('sagittal') },
-      { label: '录制 10 秒（正面）', desc: '看膝盖内扣', onTap: () => recordCam('frontal') },
-      { label: '关闭相机', desc: '', onTap: () => { cam.stop(); closeSheet(); } },
+      { label: '录 10 秒并分析', desc: '侧面拍全身', onTap: () => recordCam('sagittal') },
+      { label: '录 10 秒（正面）', desc: '看膝盖内扣', onTap: () => recordCam('frontal') },
+      { label: '关闭相机', desc: '', onTap: () => { stopStream(); closeSheet(); } },
     ]);
   } catch (e) {
-    toast(e.message || '无法打开相机', 3200);
+    toast(e.message || '无法打开相机，检查一下浏览器权限', 3600);
   }
+}
+
+function stopStream() {
+  if (S.stream) { try { S.stream.stop(); } catch (e) { /* ignore */ } }
+  S.stream = null;
 }
 
 async function recordCam(view) {
   closeSheet();
+  S.run.view = view;
   try {
+    toast('正在准备模型…', 1800);
     const { mod, kit } = await ensureKit();
-    S.run.view = view;
-    const rec = mod.recordFromVideo($('#run-video'), kit, { durationMs: 10000, onProgress: (p) => toast(`录制中 ${Math.round(p * 100)}%`, 900) });
+    const rec = mod.recordFromVideo($('#run-video'), kit, {
+      durationMs: 10000,
+      onProgress: (p) => toast(`录制中 ${Math.round(p * 100)}%`, 800),
+    });
     setTimeout(() => {
       rec.stop();
       if (rec.frames.length < 40) { toast('没识别到完整身体，检查光线和距离再试'); return; }
       loadRunFrames(rec.frames, { label: '拍摄视频', source: 'camera', fps: 30 });
+      stopStream();
     }, 10400);
   } catch (e) {
-    toast(e.message || '录制失败', 3200);
+    toast(e.message || '录制失败', 3600);
   }
 }
 
@@ -571,7 +583,7 @@ $$('#test-src-row .chip-btn').forEach((b) => b.addEventListener('click', async (
   if (kind === 'video') { $('#file-video').click(); return; }
   if (kind === 'camera') {
     try {
-      const { mod } = await ensureKit();
+      const mod = await import('./io/poseSource.js');
       const cam = await mod.startCamera($('#test-video'));
       S.stream = cam;
       const def = TESTS.find((t) => t.id === S.test.active);
@@ -582,6 +594,7 @@ $$('#test-src-row .chip-btn').forEach((b) => b.addEventListener('click', async (
         rec.stop();
         if (rec.frames.length < 30) { toast('没识别到身体，换个位置再试'); return; }
         loadTestFrames(rec.frames, def);
+        stopStream();
       }, (def.duration || 8) * 1000 + 400);
     } catch (e) { toast(e.message || '无法打开相机', 3000); }
   }

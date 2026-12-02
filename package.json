@@ -5,7 +5,9 @@
   "type": "module",
   "description": "拍一段跑步视频，看清落地方式、膝踝负担与需要调整的地方",
   "scripts": {
+    "start": "python3 -m http.server 5173",
     "serve": "python3 -m http.server 5173",
+    "test": "node tools/test-all.mjs",
     "check": "node tools/analyze.mjs --self-test"
   }
 }

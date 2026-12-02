@@ -10,7 +10,7 @@ import { clamp } from './geom.js';
 const D2R = Math.PI / 180;
 const THIGH = 0.5;
 const SHANK = 0.5;
-const FOOT_LEN = 0.26;
+const FOOT_LEN = 0.20;
 const ANKLE_GROUND = 0.06;
 
 const legRadius = (kneeFlexDeg) => Math.cos((kneeFlexDeg / 2) * D2R);
@@ -86,7 +86,7 @@ function legPose(hipY, ph, P) {
 
   const fa = footAngleCurve(ph, P) * D2R;
   const toe = { x: ankle.x + FOOT_LEN * Math.cos(fa), y: ankle.y + FOOT_LEN * Math.sin(fa) };
-  const heel = { x: ankle.x - 0.085 * Math.cos(fa), y: ankle.y - 0.085 * Math.sin(fa) };
+  const heel = { x: ankle.x - 0.07 * Math.cos(fa), y: ankle.y - 0.07 * Math.sin(fa) };
   return { knee, ankle, toe, heel, hip: { x: 0, y: hipY }, k, stance };
 }
 

@@ -4,6 +4,8 @@
 
 手机浏览器直接打开就能用，不需要安装 App，视频和骨骼数据都留在本机。
 
+**在线访问**：见本文末尾的「线上地址」一节。
+
 ---
 
 ## 怎么运行
@@ -92,6 +94,8 @@ npx serve .
 ## 技术说明
 
 - 姿态识别用浏览器内的 MediaPipe BlazePose（33 个关键点），与 freeMoCap 使用的姿态骨干同源
+- 模型与推理引擎已内置在 `vendor/mediapipe/`（约 19 MB），**首次打开不依赖任何外部 CDN**；
+  只有在本地资源缺失时才会回退到线上 CDN
 - 所有长度指标以「腿长」为单位做归一化，因此不受拍摄距离影响
 - 膝关节负荷（KLI / PFI / IMP）是**基于运动学的估算指数**，100 代表参考跑姿，用于同一个人不同跑姿之间的比较，不是测力台的实测值
 - 由视频估算关节受力，绝对数值会有误差，请当作趋势参考
@@ -144,3 +148,37 @@ runform/
 ## 免责声明
 
 本应用提供的是运动姿态参考，不是医疗诊断。关节或身体持续疼痛，请及时就医。
+
+
+---
+
+## 部署
+
+### 已上线地址
+
+见仓库首页或联系维护者获取。页面为纯静态，任意静态托管都能跑（GitHub Pages / 对象存储 / Nginx）。
+
+### GitHub Pages
+
+仓库 Settings → Pages → Source 选 **GitHub Actions**，推送 `main` 或 `hawkin` 后自动发布
+（工作流见 `.github/workflows/pages.yml`）。
+
+> 私有仓库无法使用 GitHub Pages，需要先在 Settings → General 把仓库改为 Public。
+
+### 自建服务器
+
+```bash
+# 任意静态服务器指向仓库根目录即可，无需构建
+python3 -m http.server 8080
+```
+
+注意两点：
+- 必须通过 **HTTP(S)** 访问，`file://` 下模块与摄像头都不可用
+- 服务器需要给 `.wasm` 返回 `Content-Type: application/wasm`（Nginx 默认已包含；旧版 Python 需手动加）
+
+### 上线前自检
+
+```bash
+node tools/test-all.mjs     # 跑姿 4 组 + 动作测试 7 项，53 项断言
+node tools/analyze.mjs --self-test
+```

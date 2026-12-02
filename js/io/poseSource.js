@@ -1,60 +1,74 @@
 // 姿态来源：MediaPipe BlazePose（浏览器内推理）+ 摄像头 / 视频文件
 import { estimateFps } from '../core/landmarks.js';
 
-const CDNS = [
-  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14',
-  'https://unpkg.com/@mediapipe/tasks-vision@0.10.14',
-];
-const MODELS = [
-  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task',
-  'https://cdn.jsdelivr.net/gh/google-ai-edge/mediapipe-samples@main/examples/pose_landmarker/js/pose_landmarker_full.task',
-];
+// 模型与推理引擎已内置在 vendor/ 下，断网也能用；
+// 若静态资源缺失再回退 CDN。
+const LOCAL_BASE = new URL('../../vendor/mediapipe/', import.meta.url).href;
+const CDN_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/';
+const LOCAL_MODEL = new URL('../../vendor/mediapipe/pose_landmarker.task', import.meta.url).href;
+const CDN_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 
 let kit = null;
+let loading = null;
 
-export const poseKitState = { ready: false, error: null, modelUrl: null };
+export const poseKitState = { ready: false, error: null, source: null };
+
+const trim = (s) => s.replace(/\/+$/, '');
+
+async function build(base, modelUrl) {
+  const mod = await import(/* @vite-ignore */ `${trim(base)}/vision_bundle.mjs`);
+  const { FilesetResolver, PoseLandmarker } = mod;
+  if (!PoseLandmarker) throw new Error('推理引擎缺少 PoseLandmarker');
+  const fileset = await FilesetResolver.forVisionTasks(`${trim(base)}/wasm`);
+  const opts = (delegate) => ({
+    baseOptions: { modelAssetPath: modelUrl, delegate },
+    runningMode: 'VIDEO',
+    numPoses: 1,
+    minPoseDetectionConfidence: 0.5,
+    minPosePresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5,
+  });
+  try {
+    return await PoseLandmarker.createFromOptions(fileset, opts('GPU'));
+  } catch (e) {
+    // 部分设备 / 无 GPU 环境下退回 CPU
+    return PoseLandmarker.createFromOptions(fileset, opts('CPU'));
+  }
+}
 
 /**
- * 延迟加载 MediaPipe；失败时给出可操作的中文提示，而不是白屏。
+ * 延迟加载姿态模型：先本地，失败再走 CDN。
+ * 两个都失败时给出可操作提示，而不是白屏。
  */
 export async function loadPoseKit(onStatus = () => {}) {
   if (kit) return kit;
+  if (loading) return loading;
   onStatus('正在加载姿态模型…');
-  let lastErr = null;
-  for (const base of CDNS) {
-    try {
-      const mod = await import(/* @vite-ignore */ `${base}/vision_bundle.mjs`).catch(() => import(/* @vite-ignore */ base));
-      const { FilesetResolver, PoseLandmarker } = mod;
-      if (!PoseLandmarker) throw new Error('模块缺少 PoseLandmarker');
-      const fileset = await FilesetResolver.forVisionTasks(`${base}/wasm`);
-      for (const model of MODELS) {
-        try {
-          const landmarker = await PoseLandmarker.createFromOptions(fileset, {
-            baseOptions: { modelAssetPath: model, delegate: 'GPU' },
-            runningMode: 'VIDEO',
-            numPoses: 1,
-            minPoseDetectionConfidence: 0.5,
-            minPosePresenceConfidence: 0.5,
-            minTrackingConfidence: 0.5,
-          });
-          kit = { landmarker, modelUrl: model };
-          poseKitState.ready = true;
-          poseKitState.modelUrl = model;
-          onStatus('姿态模型已就绪');
-          return kit;
-        } catch (e) {
-          lastErr = e;
-        }
+
+  loading = (async () => {
+    const attempts = [
+      { base: LOCAL_BASE, model: LOCAL_MODEL, tag: 'local' },
+      { base: CDN_BASE, model: CDN_MODEL, tag: 'cdn' },
+    ];
+    let lastErr = null;
+    for (const a of attempts) {
+      try {
+        const landmarker = await build(a.base, a.model);
+        kit = { landmarker, modelUrl: a.model };
+        poseKitState.ready = true;
+        poseKitState.source = a.tag;
+        onStatus(a.tag === 'local' ? '姿态模型已就绪' : '已切换到在线模型');
+        return kit;
+      } catch (e) {
+        lastErr = e;
       }
-    } catch (e) {
-      lastErr = e;
     }
-  }
-  poseKitState.error = String(lastErr && lastErr.message ? lastErr.message : lastErr);
-  throw new Error(
-    '无法加载姿态模型（可能因为网络无法访问 CDN）。\n' +
-    '可以改用「示例数据」或「导入动捕」模式，二者不需要下载模型。'
-  );
+    poseKitState.error = String(lastErr && lastErr.message ? lastErr.message : lastErr);
+    throw new Error('姿态模型没能加载。可以先试试「示例」或「导入文件」，这两项不需要模型。');
+  })();
+
+  loading.catch(() => { loading = null; });
+  return loading;
 }
 
 /** 摄像头：返回 stop() */
