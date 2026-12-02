@@ -4,7 +4,9 @@
 
 手机浏览器直接打开就能用，不需要安装 App，视频和骨骼数据都留在本机。
 
-**在线访问**：见本文末尾的「线上地址」一节。
+**在线访问**：<https://achen-running.app.workbuddy.host/?sharecode=4THRNVXZMM>
+
+手机扫码或直接打开即可，不需要安装。
 
 ---
 
@@ -156,7 +158,12 @@ runform/
 
 ### 已上线地址
 
-见仓库首页或联系维护者获取。页面为纯静态，任意静态托管都能跑（GitHub Pages / 对象存储 / Nginx）。
+**<https://achen-running.app.workbuddy.host/?sharecode=4THRNVXZMM>**
+
+页面为纯静态，任意静态托管都能跑（GitHub Pages / 对象存储 / Nginx）。
+
+> 设备排查：在网址后加 `&probe=1`，页面标题会显示 `PROBE OK local`（模型可加载）或
+> `PROBE FAIL …`（该设备/网络无法加载模型，此时仍可用「示例」与「导入文件」）。
 
 ### GitHub Pages
 

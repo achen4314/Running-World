@@ -835,6 +835,18 @@ $('#sheet-mask').addEventListener('click', closeSheet);
 
 // ---------------------------------------------------------------- 启动
 function init() {
+  // 设备自检：打开 ?probe=1 会尝试加载姿态模型并把结果写进标题，
+  // 方便确认某台设备能否正常使用（不写入任何数据）。
+  if (new URLSearchParams(location.search).get('probe') === '1') {
+    import('./io/poseSource.js').then(async (m) => {
+      try {
+        await m.loadPoseKit();
+        document.title = `PROBE OK ${m.poseKitState.source}`;
+      } catch (e) {
+        document.title = `PROBE FAIL ${m.poseKitState.error || e.message}`;
+      }
+    });
+  }
   renderSrcExtra();
   renderLive();
   renderTestList();
