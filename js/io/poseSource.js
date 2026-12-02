@@ -317,93 +317,235 @@ export function recordFromVideo(videoEl, kitRef, { durationMs = 10000, onProgres
  *  - 暂停状态下把 <video> 直接交给 detectForVideo 会拿到空帧，必须先 drawImage 到 canvas；
  *  - 后台标签页 rAF 会被挂起，所以必须有定时器兜底。
  */
-export async function analyzeVideoFile(file, videoEl, kitRef, { onProgress = () => {}, maxSeconds = 10, stepFps = 30, rate = 1.5 } = {}) {
-  const url = URL.createObjectURL(file);
-  videoEl.srcObject = null;
-  videoEl.src = url;
-  videoEl.muted = true;
-  videoEl.playsInline = true;
-  videoEl.loop = false;
-  videoEl.classList.add('visible');
-
-  await new Promise((res, rej) => {
-    videoEl.onloadedmetadata = res;
-    videoEl.onerror = () => rej(new Error('这个视频无法解码，换一段 mp4（H.264）试试'));
+/** 带超时的 Promise 包装 */
+function withTimeout(promise, ms, message) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
   });
-  for (let i = 0; i < 24 && !Number.isFinite(videoEl.duration); i++) {
-    // eslint-disable-next-line no-await-in-loop
-    await new Promise((r) => setTimeout(r, 50));
-  }
+}
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function inputSize(videoEl) {
   const vw = videoEl.videoWidth;
   const vh = videoEl.videoHeight;
-  if (!vw || !vh) throw new Error('视频尺寸异常，换一段试试');
-
   const scale = Math.min(1, 640 / Math.max(vw, vh));
   const cv = document.createElement('canvas');
   cv.width = Math.max(2, Math.round(vw * scale));
   cv.height = Math.max(2, Math.round(vh * scale));
-  const cx = cv.getContext('2d');
+  return { cv, cx: cv.getContext('2d') };
+}
 
-  const duration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
-  const dur = Math.min(duration, maxSeconds);
-  if (!dur || dur < 0.5) throw new Error('视频太短，至少需要 2 秒');
+/** 单帧推理：把 canvas 交给模型，成功则入队 */
+function detectOn(canvas, kitRef, ts) {
+  try {
+    const res = kitRef.landmarker.detectForVideo(canvas, ts);
+    const arr = res && res.landmarks && res.landmarks[0];
+    if (arr && arr.length >= 33) {
+      return arr.map((p) => ({ x: p.x, y: p.y, z: p.z || 0, v: p.visibility == null ? 1 : p.visibility }));
+    }
+  } catch (e) { /* 单帧失败忽略 */ }
+  return null;
+}
 
+/**
+ * 播放采样：画面一边播放一边按时间间隔取帧。
+ * 若 1.2 秒内画面没有前进（自动播放被拦、解码卡住），立即返回 stalled，改走定位采样。
+ */
+async function sampleByPlayback(videoEl, kitRef, { cv, cx, dur, stepFps, rate, onProgress, signal }) {
   const frames = [];
   const minGap = 1 / stepFps - 0.004;
   let lastT = -1;
   let ts = 1000;
+  let stalled = false;
 
   videoEl.currentTime = 0;
   try { videoEl.playbackRate = rate; } catch (e) { /* 某些浏览器不支持变速 */ }
+  try { await Promise.race([videoEl.play(), sleep(2500)]); } catch (e) { /* 交给下面的探测判断 */ }
 
-  // 自动播放可能被策略拦下（页面在后台、或没有用户手势）。
-  // 连续重试几次，仍失败就退回「逐帧定位」采样：慢一些，但不需要播放。
-  let played = false;
-  for (let attempt = 0; attempt < 3 && !played; attempt++) {
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      await videoEl.play();
-      played = true;
-    } catch (e) {
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((r) => setTimeout(r, 350));
-    }
-  }
-  if (!played) {
-    return sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps: Math.min(12, stepFps), onProgress });
+  // 探测：播放是否真的开始了
+  const probeStart = videoEl.currentTime;
+  await sleep(1200);
+  if (!(videoEl.currentTime > probeStart + 0.05) && frames.length === 0) {
+    try { videoEl.pause(); } catch (e) { /* ignore */ }
+    return { frames, stalled: true };
   }
 
   await new Promise((done) => {
     let stopped = false;
     const end = () => { if (!stopped) { stopped = true; done(); } };
     const watchdog = setTimeout(end, (dur / Math.min(rate, 1)) * 1000 + 9000);
+    let lastMove = performance.now();
+    let lastCt = videoEl.currentTime;
+
+    const schedule = () => {
+      let fired = false;
+      const go = () => { if (!fired) { fired = true; tick(); } };
+      requestAnimationFrame(go);
+      setTimeout(go, 100);
+    };
 
     const tick = () => {
       if (stopped) return;
+      if (signal && signal.aborted) { clearTimeout(watchdog); end(); return; }
       const t = videoEl.currentTime;
+
+      // 卡住判定：2.5 秒画面没有前进
+      if (Math.abs(t - lastCt) > 0.005) { lastCt = t; lastMove = performance.now(); }
+      else if (performance.now() - lastMove > 2500 && t < dur - 0.1) {
+        stalled = true;
+        clearTimeout(watchdog);
+        end();
+        return;
+      }
+
       if (t - lastT >= minGap) {
         lastT = t;
-        try {
-          cx.drawImage(videoEl, 0, 0, cv.width, cv.height);
-          ts += 33;
-          const res = kitRef.landmarker.detectForVideo(cv, ts);
-          const arr = res && res.landmarks && res.landmarks[0];
-          if (arr && arr.length >= 33) {
-            frames.push({
-              t: Math.round(t * 1000),
-              lm: arr.map((p) => ({ x: p.x, y: p.y, z: p.z || 0, v: p.visibility == null ? 1 : p.visibility })),
-            });
-          }
-        } catch (e) { /* 单帧失败忽略 */ }
-        onProgress(Math.min(1, t / dur), frames.length);
+        cx.drawImage(videoEl, 0, 0, cv.width, cv.height);
+        ts += 33;
+        const lm = detectOn(cv, kitRef, ts);
+        if (lm) frames.push({ t: Math.round(t * 1000), lm });
+        onProgress(Math.min(0.98, t / dur), frames.length);
       }
       if (videoEl.ended || t >= dur - 0.02) { clearTimeout(watchdog); end(); return; }
-      requestAnimationFrame(tick);
+      schedule();
     };
-    requestAnimationFrame(tick);
+    schedule();
   });
 
+  try { videoEl.pause(); } catch (e) { /* ignore */ }
+  videoEl.playbackRate = 1;
+  return { frames, stalled };
+}
+
+/** 兜底路径：逐个时间点定位取帧。不需要播放，但每个点都要重新解码，较慢。 */
+async function sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps, onProgress, signal }) {
+  const frames = [];
+  const step = 1 / Math.max(6, Math.min(stepFps, 20));
+  const total = Math.max(1, Math.floor(dur / step));
+  let ts = 5000;
+
+  const seek = (t) => new Promise((res) => {
+    let done = false;
+    const fin = () => {
+      if (done) return;
+      done = true;
+      videoEl.removeEventListener('seeked', fin);
+      clearTimeout(tm);
+      res();
+    };
+    const tm = setTimeout(fin, 1200);
+    videoEl.addEventListener('seeked', fin);
+    try { videoEl.currentTime = Math.max(0, Math.min(t, dur - 0.03)); } catch (e) { fin(); }
+  });
+
+  onProgress(0, 0);
+  let stuck = 0;
+  let lastCt = videoEl.currentTime;
+  for (let i = 0; i < total; i++) {
+    if (signal && signal.aborted) throw new Error('已取消');
+    const want = Math.min(i * step, dur - 0.03);
+    // eslint-disable-next-line no-await-in-loop
+    await seek(want);
+    // 定位后时间点没动，说明浏览器根本不解码 → 继续跑只是空转
+    if (Math.abs(videoEl.currentTime - lastCt) < 0.004) stuck++;
+    else { stuck = 0; lastCt = videoEl.currentTime; }
+    if (stuck >= 5) {
+      throw new Error('这段视频取不到画面。请确认用系统相册能正常播放，或改用「拍摄视频」直接录一段');
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 80); });
+    cx.drawImage(videoEl, 0, 0, cv.width, cv.height);
+    ts += 33;
+    const lm = detectOn(cv, kitRef, ts);
+    if (lm) frames.push({ t: Math.round(i * step * 1000), lm });
+    onProgress((i + 1) / total, frames.length);
+  }
+  return frames;
+}
+
+/**
+ * 视频文件解析。
+ *
+ * 手机上踩过的坑：
+ *  - 暂停状态把 <video> 直接交给推理会拿到空帧，必须先 drawImage 到 canvas；
+ *  - iOS 上 play() 可能既不 resolve 也不 reject，绝不能无限 await（这就是"卡在解析中"的原因）；
+ *  - 自动播放被政策拦下时，改成逐个时间点定位取帧同样能出结果。
+ */
+export async function analyzeVideoFile(file, videoEl, kitRef, opts = {}) {
+  const {
+    onProgress = () => {}, maxSeconds = 10, stepFps = 30, rate = 1.5, signal,
+  } = opts;
+
+  const deadline = Date.now() + 60000;
+  const guard = () => {
+    if (signal && signal.aborted) throw new Error('已取消');
+    if (Date.now() > deadline) throw new Error('解析超时了，换一段更短（5–10 秒）的视频试试');
+  };
+
+  const url = URL.createObjectURL(file);
+  videoEl.srcObject = null;
+  videoEl.muted = true;
+  videoEl.playsInline = true;
+  videoEl.loop = false;
+  videoEl.preload = 'auto';
+  videoEl.classList.add('visible');
+
+  // 先挂监听再设 src，避免事件早于监听；
+  // 同一文件重试时浏览器不会重发 loadedmetadata，所以再加一次 readyState 兜底。
+  await withTimeout(new Promise((res, rej) => {
+    let done = false;
+    const ok = () => { if (done) return; done = true; cleanup(); res(); };
+    const bad = () => { if (done) return; done = true; cleanup(); rej(new Error('这段视频无法解码，换一段手机直接拍的 mp4 试试')); };
+    const cleanup = () => {
+      videoEl.removeEventListener('loadedmetadata', ok);
+      videoEl.removeEventListener('loadeddata', ok);
+      videoEl.removeEventListener('error', bad);
+    };
+    videoEl.addEventListener('loadedmetadata', ok);
+    videoEl.addEventListener('loadeddata', ok);
+    videoEl.addEventListener('error', bad);
+    videoEl.src = url;
+    try { videoEl.load(); } catch (e) { /* ignore */ }
+    setTimeout(() => { if (videoEl.readyState >= 1 && videoEl.videoWidth) ok(); }, 80);
+  }), 15000, '视频读取超时，可能是格式不受支持，换一段试试');
+
+  for (let i = 0; i < 24 && !Number.isFinite(videoEl.duration); i++) {
+    // eslint-disable-next-line no-await-in-loop
+    await sleep(50);
+  }
+
+  if (!videoEl.videoWidth || !videoEl.videoHeight) throw new Error('视频尺寸异常，换一段试试');
+
+  const duration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+  const dur = Math.min(duration || maxSeconds, maxSeconds);
+  if (!dur || dur < 0.5) throw new Error('视频太短，至少需要 2 秒');
+
+  const { cv, cx } = inputSize(videoEl);
+
+  guard();
+  let frames = [];
+  let viaSeek = false;
+
+  const played = await sampleByPlayback(videoEl, kitRef, { cv, cx, dur, stepFps, rate, onProgress, signal });
+  frames = played.frames;
+
+  // 播放没跑起来，或只取到零星几帧 → 用定位采样补齐
+  if (played.stalled || frames.length < 5) {
+    guard();
+    viaSeek = true;
+    if (opts.onMode) opts.onMode('seek');
+    onProgress(0, frames.length);
+    const bySeek = await sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps, onProgress, signal });
+    // 两次结果取更完整的
+    if (bySeek.length > frames.length) frames = bySeek;
+  }
+
+  guard();
   try { videoEl.pause(); } catch (e) { /* ignore */ }
   videoEl.playbackRate = 1;
   onProgress(1, frames.length);
@@ -421,57 +563,7 @@ export async function analyzeVideoFile(file, videoEl, kitRef, { onProgress = () 
     videoDurationMs: Math.round(duration * 1000),
     sampledFps,
     delegate: kitRef.landmarker.__delegate || 'unknown',
-  };
-}
-
-/** 兜底路径：逐个时间点定位取帧。不需要播放，但每个定位点都要重新解码，较慢。 */
-async function sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps, onProgress }) {
-  const frames = [];
-  const step = 1 / stepFps;
-  const total = Math.max(1, Math.floor(dur / step));
-  let ts = 2000;
-
-  const seek = (t) => new Promise((res) => {
-    let done = false;
-    const fin = () => { if (done) return; done = true; videoEl.removeEventListener('seeked', fin); clearTimeout(tm); res(); };
-    const tm = setTimeout(fin, 700);
-    videoEl.addEventListener('seeked', fin);
-    try { videoEl.currentTime = Math.min(t, Math.max(0, dur - 0.03)); } catch (e) { fin(); }
-  });
-
-  onProgress(0, 0);
-  for (let i = 0; i < total; i++) {
-    const t = i * step;
-    // eslint-disable-next-line no-await-in-loop
-    await seek(t);
-    cx.drawImage(videoEl, 0, 0, cv.width, cv.height);
-    ts += 33;
-    try {
-      const res = kitRef.landmarker.detectForVideo(cv, ts);
-      const arr = res && res.landmarks && res.landmarks[0];
-      if (arr && arr.length >= 33) {
-        frames.push({
-          t: Math.round(t * 1000),
-          lm: arr.map((p) => ({ x: p.x, y: p.y, z: p.z || 0, v: p.visibility == null ? 1 : p.visibility })),
-        });
-      }
-    } catch (e) { /* 单帧失败忽略 */ }
-    onProgress((i + 1) / total, frames.length);
-  }
-
-  let sampledFps = 0;
-  if (frames.length > 2) {
-    const span = (frames[frames.length - 1].t - frames[0].t) / 1000;
-    if (span > 0.1) sampledFps = (frames.length - 1) / span;
-  }
-  return {
-    frames,
-    url: videoEl.src,
-    durationMs: Math.round(dur * 1000),
-    videoDurationMs: Math.round(dur * 1000),
-    sampledFps,
-    delegate: kitRef.landmarker.__delegate || 'unknown',
-    viaSeek: true,
+    viaSeek,
   };
 }
 

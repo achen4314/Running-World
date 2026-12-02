@@ -12,51 +12,53 @@ export function detectContacts(pre, side) {
   const h = pre.smooth[`footHeight_${side}`];
   const loc = pre.loc;
   const n = h.length;
-  const thEnter = 0.03;
-  const thExit = 0.045;
-  const minGap = Math.round((0.06 / (1 / pre.fps)) || 2);
-
-  const contacts = [];
-  let inside = false;
-  let start = -1;
-  for (let i = 0; i < n; i++) {
-    const v = h[i];
-    if (!Number.isFinite(v)) {
-      if (inside) {
-        contacts.push([start, i - 1]);
-        inside = false;
-      }
-      continue;
-    }
-    if (!inside && v < thEnter) {
-      inside = true;
-      start = i;
-    } else if (inside && v > thExit) {
-      contacts.push([start, i - 1]);
-      inside = false;
-    }
-  }
-  if (inside) contacts.push([start, n - 1]);
-
-  // 合并过短间隙
-  const merged = [];
-  for (const c of contacts) {
-    const last = merged[merged.length - 1];
-    if (last && c[0] - last[1] <= minGap) last[1] = c[1];
-    else merged.push([...c]);
-  }
-
+  const minGap = Math.max(1, Math.round((0.06 / (1 / pre.fps)) || 2));
   const dt = 1 / pre.fps;
-  return merged
-    .map(([a, b]) => ({
-      side,
-      tdIdx: a,
-      toIdx: b,
-      tdT: loc[a].t,
-      toT: loc[b].t,
-      durMs: (b - a) * dt * 1000,
-    }))
-    .filter((c) => c.durMs >= 70 && c.durMs <= 600);
+
+  const run = (thEnter, thExit) => {
+    const raw = [];
+    let inside = false;
+    let start = -1;
+    for (let i = 0; i < n; i++) {
+      const v = h[i];
+      if (!Number.isFinite(v)) {
+        if (inside) { raw.push([start, i - 1]); inside = false; }
+        continue;
+      }
+      if (!inside && v < thEnter) { inside = true; start = i; }
+      else if (inside && v > thExit) { raw.push([start, i - 1]); inside = false; }
+    }
+    if (inside) raw.push([start, n - 1]);
+
+    const merged = [];
+    for (const c of raw) {
+      const last = merged[merged.length - 1];
+      if (last && c[0] - last[1] <= minGap) last[1] = c[1];
+      else merged.push([...c]);
+    }
+    return merged
+      .map(([a, b]) => ({
+        side, tdIdx: a, toIdx: b, tdT: loc[a].t, toT: loc[b].t, durMs: (b - a) * dt * 1000,
+      }))
+      .filter((c) => c.durMs >= 70 && c.durMs <= 700);
+  };
+
+  // 默认阈值基于「脚离地高度」，适合镜头固定的常见场景
+  let out = run(0.03, 0.045);
+  if (out.length >= 2) return out;
+
+  // 镜头移动、拍摄距离远、脚部偶尔出画时，绝对阈值会失效。
+  // 改用该段信号自身的分位数定阈值，只要脚有周期性抬起落下就能分出来。
+  const vals = h.filter(Number.isFinite).slice().sort((a, b) => a - b);
+  if (vals.length < 10) return out;
+  const q = (p) => vals[Math.min(vals.length - 1, Math.max(0, Math.round((vals.length - 1) * p)))];
+  const lo = q(0.08);
+  const hi = q(0.72);
+  const span = hi - lo;
+  if (!(span > 0.008)) return out;
+
+  out = run(lo + span * 0.2, lo + span * 0.34);
+  return out;
 }
 
 /** 用同侧相邻触地构建步态周期（TD→下一 TD） */

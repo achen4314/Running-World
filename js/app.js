@@ -96,6 +96,16 @@ function showBusy(where, title, sub, pct) {
   const stage = box.closest('.stage');
   if (stage) stage.classList.add('busy');
 }
+let abortCtl = null;
+
+function setBusyCancel(where, on) {
+  const btn = $(where === 'test' ? '#test-busy-cancel' : '#run-busy-cancel');
+  if (btn) btn.hidden = !on;
+}
+
+$('#run-busy-cancel').addEventListener('click', () => { if (abortCtl) abortCtl.abort(); });
+$('#test-busy-cancel').addEventListener('click', () => { if (abortCtl) abortCtl.abort(); });
+
 function hideBusy(where) {
   const box = where === 'test' ? $('#test-busy') : $('#run-busy');
   if (!box) return;
@@ -213,7 +223,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   const r = S.run;
   const prevT = r.tMs;
 
-  const sameMedia = !!mediaUrl && r.mediaUrl === mediaUrl && runVideo.src === mediaUrl;
+  const sameMedia = !!mediaUrl && runVideo.src === mediaUrl;
   if (!sameMedia) ptrClear();
   r.frames = norm;
   r.fps = fps;
@@ -815,27 +825,47 @@ function renderSummary() {
   const box = $('#run-summary');
   if (!r) { box.innerHTML = ''; return; }
 
-  if (!r.quality.sufficient) {
+  const q = r.quality;
+  if (!q.sufficient) {
+    // 连一个完整周期都没切出来：仍然把能量到的量给出来，而不是只留一句"做不了"
+    const ang = S.run.angles || [];
+    const pick = (fn) => {
+      const arr = ang.map(fn).filter(Number.isFinite).sort((x, y) => x - y);
+      return arr.length ? arr[Math.floor(arr.length / 2)] : NaN;
+    };
+    const kneeAvg = pick((x) => ((x.sides.left.kneeFlex + x.sides.right.kneeFlex) / 2));
+    const trunkAvg = pick((x) => x.trunkLean);
+    const peakKnee = (() => {
+      const arr = ang.map((x) => Math.max(x.sides.left.kneeFlex, x.sides.right.kneeFlex)).filter(Number.isFinite);
+      return arr.length ? Math.max(...arr) : NaN;
+    })();
+
     box.innerHTML = `
       <div class="card">
-        <div class="card-head"><h3>这段素材还不够分析</h3><span class="sub">没有连续步态</span></div>
+        <div class="card-head"><h3>只测到片段，给不出完整评分</h3><span class="sub">周期不足</span></div>
         <div class="card-body">
+          <div class="quick-row" style="margin-bottom:10px">
+            <div class="quick"><span>识别帧数</span><b>${q.frames}</b><em>帧</em></div>
+            <div class="quick"><span>全身可见率</span><b>${Math.round(q.coverage * 100)}</b><em>%</em></div>
+            <div class="quick"><span>完整周期</span><b>${q.cycles}</b><em>个</em></div>
+          </div>
           <p class="p-main">
-            提取到 ${r.quality.frames} 帧、完整步态周期 ${r.quality.cycles} 个。步频、跨步、落地方式这些指标
-            需要至少 2 个连续周期才能算准，现在给不出可靠结论。
+            平均膝屈 ${f1(kneeAvg)}°、最大膝屈 ${f1(peakKnee)}°、躯干前倾 ${f1(trunkAvg)}°。
+            这些是逐帧平均值，能看出大概形态，但步频、触地时间、跨步这些要靠连续周期才能算，所以没有给评分。
           </p>
           <p class="p-sub">
-            常见原因：画面里人物不完整、视频被剪成多段、或者镜头在移动。
-            建议重拍一段：连续 5–10 秒、全身入镜、镜头固定、侧面或正面正对。
+            ${q.coverage < 0.3
+              ? '主要是人没有完整入镜：退后一点，让头顶到脚底都进画面。'
+              : '常见原因是片段太短、人或镜头在移动、或者跑动方向与镜头不平行。'}
+            建议重拍：连续 6–10 秒、全身入镜、镜头固定、侧面正对。
           </p>
-          <button class="btn block sm" id="btn-retry-video">重新选择视频</button>
+          <button class="btn block sm" style="margin-top:10px" id="btn-retry-video">重新选择视频</button>
         </div>
       </div>`;
     const b = $('#btn-retry-video');
     if (b) b.addEventListener('click', () => $('#file-video').click());
     return;
   }
-
   const load = r.load;
   const sevText = { 1: '轻微', 2: '中等', 3: '明显' };
   const issues = r.faults.slice(0, 4).map((ft) => `
@@ -855,7 +885,12 @@ function renderSummary() {
     ['垂直起伏', Number.isFinite(m.vertOscCm) ? `${f1(m.vertOscCm, 1)}` : '—', 'cm'],
   ];
 
+  const warnStrip = q.limited
+    ? `<div class="notice">只识别到 ${q.cycles} 个完整周期、可见率 ${Math.round(q.coverage * 100)}%，步频与对称性建议再多拍一段复核。</div>`
+    : '';
+
   box.innerHTML = `
+    ${warnStrip}
     <div class="verdict">
       <div>
         <div class="num" style="color:${r.score >= 80 ? 'var(--good)' : r.score >= 60 ? 'var(--warn)' : 'var(--bad)'}">${f1(r.score)}<small>/100</small></div>
@@ -967,17 +1002,26 @@ $('#file-video').addEventListener('change', async (e) => {
   S.pendingFor = 'run';
   const where = forTest ? 'test' : 'run';
   if (!forTest) S.run.busy = true;
+  abortCtl = new AbortController();
+  const signal = abortCtl.signal;
+  let parseMode = 'play';
   try {
     showBusy(where, '准备模型', '首次使用需要下载一次', 0);
     const { mod, kit } = await ensureKit(where);
-    showBusy(where, '正在解析视频', '请保持页面在前台，解析速度约为视频时长', 0);
+    showBusy(where, '正在解析视频', '保持页面在前台，约需视频时长的一半', 0);
+    setBusyCancel(where, true);
     const res = await mod.analyzeVideoFile(f, forTest ? testVideo : runVideo, kit, {
       maxSeconds: 10,
       stepFps: 30,
-      onProgress: (p) => showBusy(where, '正在解析视频', `${Math.round(p * 100)}% · 已取 ${Math.round(p * 10)} 秒`, p),
+      signal,
+      onMode: (mode) => { if (mode === 'seek') parseMode = 'seek'; },
+      onProgress: (p) => showBusy(where, '正在解析视频',
+        `${Math.round(p * 100)}%${parseMode === 'seek' ? ' · 备用方式' : ''} · 保持页面在前台`, p),
     });
+    setBusyCancel(where, false);
     hideBusy(where);
     S.run.busy = false;
+    abortCtl = null;
 
     if (res.frames.length < 15) {
       toast(res.frames.length === 0
@@ -1001,9 +1045,13 @@ $('#file-video').addEventListener('change', async (e) => {
       }
     }
   } catch (err) {
+    setBusyCancel(where, false);
     hideBusy(where);
     S.run.busy = false;
-    toast(err.message || '视频解析失败', 3600);
+    abortCtl = null;
+    const msg = String(err && err.message || '');
+    if (msg.includes('已取消')) toast('已取消', 1800);
+    else toast(msg || '视频解析失败', 4200);
     if (!forTest) setActiveSrc(S.run.source);
   }
 });
@@ -1461,7 +1509,8 @@ function init() {
     import('./io/poseSource.js').then(async (m) => {
       try {
         await m.loadPoseKit();
-        document.title = `PROBE OK ${m.poseKitState.source}/${m.poseKitState.delegate} ${m.poseKitState.ms || 0}ms`;
+        const st = window.__app && window.__app.run;
+        document.title = `PROBE OK ${m.poseKitState.source}/${m.poseKitState.delegate} ${m.poseKitState.ms || 0}ms n=${st && st.frames ? st.frames.length : 0} c=${st && st.result ? st.result.quality.cycles : 0} err=${(window.__err || []).length}`;
       } catch (e) {
         document.title = `PROBE FAIL ${m.poseKitState.error || e.message}`;
       }

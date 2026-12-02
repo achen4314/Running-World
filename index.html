@@ -116,6 +116,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
           <div class="busy-title" id="run-busy-title">正在加载姿态模型</div>
           <div class="busy-bar"><i id="run-busy-bar"></i></div>
           <div class="busy-sub" id="run-busy-sub">首次使用需要下载约 14MB，之后会缓存在本机</div>
+          <button class="busy-cancel" id="run-busy-cancel" hidden>取消</button>
         </div>
       </div>
     </div>
@@ -187,6 +188,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
             <div class="busy-title" id="test-busy-title">正在分析</div>
             <div class="busy-bar"><i id="test-busy-bar"></i></div>
             <div class="busy-sub" id="test-busy-sub"></div>
+            <button class="busy-cancel" id="test-busy-cancel" hidden>取消</button>
           </div>
         </div>
       </div>
