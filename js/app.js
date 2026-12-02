@@ -225,13 +225,6 @@ function applyStageAspect(where, video) {
 runVideo.addEventListener('loadedmetadata', () => applyStageAspect('run', runVideo));
 testVideo.addEventListener('loadedmetadata', () => applyStageAspect('test', testVideo));
 
-function ptrClear() {
-  const r = S.run;
-  if (r.mediaUrl && r.mediaUrl.startsWith('blob:') && r.mediaUrl !== runVideo.src) {
-    URL.revokeObjectURL(r.mediaUrl);
-  }
-}
-
 function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, mediaKind = null, keepTime = false }) {
   const norm = normalizeFrames(frames);
   if (norm.length < 15) { toast('数据太少，至少需要 15 帧'); hideBusy('run'); return; }
@@ -239,7 +232,6 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   const prevT = r.tMs;
 
   const sameMedia = !!mediaUrl && runVideo.src === mediaUrl;
-  if (!sameMedia) ptrClear();
   r.frames = norm;
   r.fps = fps;
   r.label = label || '';
@@ -260,11 +252,17 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   if (mediaUrl && sameMedia) {
     // 复用已在播放的同一个视频，只重新分析，不动播放器
   } else if (mediaUrl) {
+    // 换素材：先回收上一个 blob，再设新源（否则反复导入会一直占着内存）
+    const prev = runVideo.dataset.blobUrl;
+    if (prev && prev !== mediaUrl) {
+      try { URL.revokeObjectURL(prev); } catch (e) { /* ignore */ }
+    }
     runVideo.classList.remove('visible');
     runVideo.pause();
     runVideo.srcObject = null;
     runVideo.loop = false;
     runVideo.src = mediaUrl;
+    runVideo.dataset.blobUrl = mediaUrl;
     runVideo.muted = true;
     runVideo.playsInline = true;
     runVideo.classList.remove('visible');
@@ -938,6 +936,31 @@ function renderSummary() {
     </div>`;
 }
 
+/** 解析失败时给一张能直接操作的卡片，而不是只弹一句会消失的提示 */
+function renderParseError(message) {
+  const box = $('#run-summary');
+  if (!box) return;
+  box.innerHTML = `
+    <div class="card">
+      <div class="card-head"><h3>这段视频没能打开</h3><span class="sub">解析失败</span></div>
+      <div class="card-body">
+        <p class="p-main">${esc(message)}</p>
+        <p class="p-sub">
+          最稳的办法是用「拍摄视频」现场录 6–10 秒：镜头固定、全身入镜、侧面或正面对准。
+          如果一定要用已拍好的视频，iPhone 可以在「设置 → 相机 → 格式」里选「兼容性最佳」后重拍。
+        </p>
+        <div class="actions row" style="margin-top:12px;display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <button class="btn sm" id="err-retry">换个视频</button>
+          <button class="btn primary sm" id="err-camera">拍摄视频</button>
+        </div>
+      </div>
+    </div>`;
+  const a = $('#err-retry');
+  if (a) a.addEventListener('click', () => $('#file-video').click());
+  const b = $('#err-camera');
+  if (b) b.addEventListener('click', () => { setActiveSrc('camera'); startCam(); });
+}
+
 // ---------------------------------------------------------------- 摄入：相机 / 视频 / 文件
 async function ensureKit(where) {
   const mod = await import('./io/poseSource.js');
@@ -1066,9 +1089,15 @@ $('#file-video').addEventListener('change', async (e) => {
     S.run.busy = false;
     abortCtl = null;
     const msg = String(err && err.message || '');
-    if (msg.includes('已取消')) toast('已取消', 1800);
-    else toast(msg || '视频解析失败', 4200);
-    if (!forTest) setActiveSrc(S.run.source);
+    if (msg.includes('已取消')) {
+      toast('已取消', 1800);
+    } else if (forTest) {
+      toast(msg || '视频解析失败', 3600);
+    } else {
+      setActiveSrc(S.run.source);
+      renderParseError(msg || '换一段视频试试');
+      toast('没能打开这段视频', 2200);
+    }
   }
 });
 

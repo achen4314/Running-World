@@ -149,7 +149,20 @@ console.log('== 视频解析链路 ==');
   ok('帧时间递增', !!r.value && r.value.frames.every((f, i, a) => i === 0 || f.t >= a[i - 1].t), '');
 }
 
-// 4) 用户取消
+// 4) 元数据永远加载不出来（手机上"视频读取超时"的那条）
+{
+  const v = makeVideo({ play: 'pending', seek: 'blocked' });
+  v.addEventListener = function (type, fn) {
+    if (type === 'loadedmetadata' || type === 'loadeddata') return; // 永不触发
+    return Object.getPrototypeOf(this).addEventListener.call(this, type, fn);
+  };
+  v.readyState = 0;
+  const r = await timed(() => run(v, { metadataMs: 250 }));
+  ok('读不到元数据时给出可读错误', !!r.error && /打不开/.test(r.error.message), r.error ? r.error.message.slice(0, 20) : 'no error');
+  ok('读不到元数据时不会一直等', r.ms < 6000, `${(r.ms / 1000).toFixed(1)}s`);
+}
+
+// 5) 用户取消
 {
   const ac = new AbortController();
   setTimeout(() => ac.abort(), 300);

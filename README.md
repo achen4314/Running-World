@@ -124,7 +124,7 @@ python3 tools/convert_opencap.py -i Session1.trc --view sagittal -o my.json
 
 ```bash
 node tools/test-all.mjs            # 4 组跑姿 + 7 项动作测试
-node tools/video-pipeline-test.mjs # 视频解析链路（含"不卡死"的四种异常场景）
+node tools/video-pipeline-test.mjs # 视频解析链路（12 项，含"不卡死"的异常场景）
 ```
 
 ---

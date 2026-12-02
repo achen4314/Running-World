@@ -352,6 +352,43 @@ function detectOn(canvas, kitRef, ts) {
   return null;
 }
 
+/** 彻底清空 <video>：iOS 上媒体元素偶发进入不可恢复状态，重设前必须清干净 */
+function hardResetVideo(el) {
+  try { el.pause(); } catch (e) { /* ignore */ }
+  try { el.removeAttribute('src'); } catch (e) { /* ignore */ }
+  try { el.srcObject = null; } catch (e) { /* ignore */ }
+  try { el.load(); } catch (e) { /* ignore */ }
+}
+
+/** 设置视频源，同时回收上一个 blob URL（反复导入时不会越积越多） */
+function assignSource(el, url) {
+  const prev = el.dataset ? el.dataset.blobUrl : null;
+  hardResetVideo(el);
+  if (prev && prev !== url) {
+    try { URL.revokeObjectURL(prev); } catch (e) { /* ignore */ }
+  }
+  el.src = url;
+  if (el.dataset) el.dataset.blobUrl = url;
+}
+
+/** 等视频可读：先挂监听再设源，另加 readyState 兜底（同一文件重试不会等不到事件） */
+function waitReady(el, ms) {
+  return withTimeout(new Promise((res, rej) => {
+    let done = false;
+    const ok = () => { if (done) return; done = true; cleanup(); res(); };
+    const bad = () => { if (done) return; done = true; cleanup(); rej(new Error('decode')); };
+    const cleanup = () => {
+      el.removeEventListener('loadedmetadata', ok);
+      el.removeEventListener('loadeddata', ok);
+      el.removeEventListener('error', bad);
+    };
+    el.addEventListener('loadedmetadata', ok);
+    el.addEventListener('loadeddata', ok);
+    el.addEventListener('error', bad);
+    setTimeout(() => { if (el.readyState >= 1 && el.videoWidth) ok(); }, 60);
+  }), ms, 'timeout');
+}
+
 /**
  * 播放采样：画面一边播放一边按时间间隔取帧。
  * 若 1.2 秒内画面没有前进（自动播放被拦、解码卡住），立即返回 stalled，改走定位采样。
@@ -497,8 +534,24 @@ async function sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps, onProgress,
  *  - 自动播放被政策拦下时，改成逐个时间点定位取帧同样能出结果。
  */
 export async function analyzeVideoFile(file, videoEl, kitRef, opts = {}) {
+  try {
+    return await analyzeVideoFileInner(file, videoEl, kitRef, opts);
+  } catch (e) {
+    try { videoEl.pause(); } catch (err) { /* ignore */ }
+    const cur = videoEl.dataset ? videoEl.dataset.blobUrl : null;
+    if (cur) {
+      try { URL.revokeObjectURL(cur); } catch (err) { /* ignore */ }
+      try { delete videoEl.dataset.blobUrl; } catch (err) { /* ignore */ }
+    }
+    try { videoEl.classList.remove('visible'); } catch (err) { /* ignore */ }
+    throw e;
+  }
+}
+
+async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
   const {
     onProgress = () => {}, maxSeconds = 10, stepFps = 30, rate = 1.5, signal,
+    metadataMs = 7000,
   } = opts;
 
   const deadline = Date.now() + 60000;
@@ -508,31 +561,37 @@ export async function analyzeVideoFile(file, videoEl, kitRef, opts = {}) {
   };
 
   const url = URL.createObjectURL(file);
-  videoEl.srcObject = null;
+
   videoEl.muted = true;
   videoEl.playsInline = true;
   videoEl.loop = false;
   videoEl.preload = 'auto';
   videoEl.classList.add('visible');
 
-  // 先挂监听再设 src，避免事件早于监听；
-  // 同一文件重试时浏览器不会重发 loadedmetadata，所以再加一次 readyState 兜底。
-  await withTimeout(new Promise((res, rej) => {
-    let done = false;
-    const ok = () => { if (done) return; done = true; cleanup(); res(); };
-    const bad = () => { if (done) return; done = true; cleanup(); rej(new Error('这段视频无法解码，换一段手机直接拍的 mp4 试试')); };
-    const cleanup = () => {
-      videoEl.removeEventListener('loadedmetadata', ok);
-      videoEl.removeEventListener('loadeddata', ok);
-      videoEl.removeEventListener('error', bad);
-    };
-    videoEl.addEventListener('loadedmetadata', ok);
-    videoEl.addEventListener('loadeddata', ok);
-    videoEl.addEventListener('error', bad);
-    videoEl.src = url;
-    try { videoEl.load(); } catch (e) { /* ignore */ }
-    setTimeout(() => { if (videoEl.readyState >= 1 && videoEl.videoWidth) ok(); }, 80);
-  }), 15000, '视频读取超时，可能是格式不受支持，换一段试试');
+  // 读元数据：失败时整块重置再试。手机上反复导入同一批视频后，
+  // 媒体元素偶尔会进入「怎么设源都不响应」的状态，只能靠重置解开。
+  assignSource(videoEl, url);
+  let ready = false;
+  for (let attempt = 0; attempt < 3 && !ready; attempt++) {
+    if (signal && signal.aborted) {
+      try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
+      throw new Error('已取消');
+    }
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await waitReady(videoEl, attempt === 0 ? metadataMs : Math.max(1200, metadataMs - 1000));
+      ready = true;
+    } catch (e) {
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(120);
+      assignSource(videoEl, url);
+    }
+  }
+  if (!ready) {
+    try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
+    try { videoEl.classList.remove('visible'); } catch (e) { /* ignore */ }
+    throw new Error('这段视频在这台设备上打不开。点「拍摄视频」直接录最稳；也可以把手机相机格式改成「兼容性最佳」再拍一段');
+  }
 
   for (let i = 0; i < 24 && !Number.isFinite(videoEl.duration); i++) {
     // eslint-disable-next-line no-await-in-loop
