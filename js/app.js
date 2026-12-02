@@ -1438,6 +1438,23 @@ function registerSW() {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
+// ---------------------------------------------------------------- 键盘
+document.addEventListener('keydown', (e) => {
+  if (S.page !== 'run' || !S.run.frames) return;
+  const tag = e.target && e.target.tagName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    setPlay(!S.run.playing);
+  } else if (e.code === 'ArrowRight') {
+    e.preventDefault();
+    seekTo(S.run.tMs + 1000 / 30, true);
+  } else if (e.code === 'ArrowLeft') {
+    e.preventDefault();
+    seekTo(S.run.tMs - 1000 / 30, true);
+  }
+});
+
 // ---------------------------------------------------------------- 启动
 function init() {
   if (new URLSearchParams(location.search).get('probe') === '1') {
