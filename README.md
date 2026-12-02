@@ -4,9 +4,9 @@
 
 手机浏览器直接打开就能用，不需要安装 App，视频和骨骼数据都留在本机。
 
-**在线访问**：<https://achen-running.app.workbuddy.host/?sharecode=4THRNVXZMM>
+**在线访问**：<https://achen4314.github.io/Running-World/>
 
-手机扫码或直接打开即可，不需要安装。
+手机扫码或直接打开即可，不需要安装。（备用地址：<https://achen-running.app.workbuddy.host/?sharecode=4THRNVXZMM>）
 
 ---
 
@@ -158,7 +158,9 @@ runform/
 
 ### 已上线地址
 
-**<https://achen-running.app.workbuddy.host/?sharecode=4THRNVXZMM>**
+**<https://achen4314.github.io/Running-World/>**（GitHub Pages，公开可访问）
+
+备用：<https://achen-running.app.workbuddy.host/?sharecode=4THRNVXZMM>
 
 页面为纯静态，任意静态托管都能跑（GitHub Pages / 对象存储 / Nginx）。
 
@@ -167,10 +169,10 @@ runform/
 
 ### GitHub Pages
 
-仓库 Settings → Pages → Source 选 **GitHub Actions**，推送 `main` 或 `hawkin` 后自动发布
-（工作流见 `.github/workflows/pages.yml`）。
+已配置完成：Pages 从 `gh-pages` 分支根目录发布，推送 `main` / `hawkin` 时
+`.github/workflows/pages.yml` 会自动把内容同步过去。
 
-> 私有仓库无法使用 GitHub Pages，需要先在 Settings → General 把仓库改为 Public。
+> 私有仓库无法使用 GitHub Pages；若日后改回私有，线上地址会失效。
 
 ### 自建服务器
 
