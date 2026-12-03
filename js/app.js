@@ -42,7 +42,7 @@ const S = {
   page: 'run',
   height: 172,
   mass: null,
-  view: 'sagittal',
+  view: 'auto',
   preset: 'faultySagittal',
   run: {
     frames: null, angles: null, pre: null, result: null,
@@ -148,8 +148,11 @@ function renderSourceNote() {
   const jr = r.result && r.result.quality ? r.result.quality.jumpRate : 0;
   const track = cov == null ? ''
     : `<span class="track-chip ${cov < 55 ? 'warn' : ''}">可见 ${cov}%${jr > 0.004 ? ` · 修跳 ${(jr * 100).toFixed(1)}%` : ''}</span>`;
+  const viewFrom = r.viewAuto && r.view
+    ? `<span class="view-chip">自动判为${r.view === 'frontal' ? '正面' : '侧面'}</span>`
+    : '';
   el.innerHTML = `<span class="dot-ok"></span>当前：<b>${esc(kind)}</b>
-    <span class="src-meta-inline">${esc(r.label || '未命名')} · ${dur}s · ${n} 帧</span>${track}`;
+    <span class="src-meta-inline">${esc(r.label || '未命名')} · ${dur}s · ${n} 帧</span>${viewFrom}${track}`;
 }
 
 function renderFields() {
@@ -225,11 +228,12 @@ function openPresetSheet() {
 function runDemo(key = 'faultySagittal') {
   const preset = DEMO_PRESETS[key] || DEMO_PRESETS.faultySagittal;
   const { frames } = synthesizeGait({ ...preset.params, heightCm: S.height });
-  S.view = preset.params.view;
-  renderFields();
   S.run.source = 'demo';
   S.run.label = preset.name;
-  loadRunFrames(frames, { label: preset.name, source: 'demo', fps: 30, mediaUrl: null, mediaKind: null });
+  loadRunFrames(frames, {
+    label: preset.name, source: 'demo', fps: 30, mediaUrl: null, mediaKind: null,
+    viewOverride: preset.params.view,
+  });
 }
 
 /** 舞台比例跟随素材：竖屏视频就用竖的舞台，避免人物被压成一条 */
@@ -247,7 +251,7 @@ function applyStageAspect(where, video) {
 runVideo.addEventListener('loadedmetadata', () => applyStageAspect('run', runVideo));
 testVideo.addEventListener('loadedmetadata', () => applyStageAspect('test', testVideo));
 
-function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, mediaKind = null, keepTime = false, noSave = false }) {
+function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, mediaKind = null, keepTime = false, noSave = false, viewOverride = null }) {
   const raw = normalizeFrames(frames);
   if (raw.length < 15) { toast('数据太少，至少需要 15 帧'); hideBusy('run'); return; }
   // 先平滑再分析：同一份数据同时用于绘制与计算，画面和曲线不会各说各话。
@@ -302,13 +306,15 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   }
 
   const result = analyzeSession(norm, {
-    view: S.view, heightCm: S.height, bodyMassKg: S.mass, source, label, fps, smooth: false,
+    view: viewOverride || S.view, heightCm: S.height, bodyMassKg: S.mass, source, label, fps, smooth: false,
   });
   r.result = result;
+  r.view = result.view;
+  r.viewAuto = !viewOverride && S.view === 'auto';
   r.pre = preprocess(norm, { fps });
   r.angles = computeFrameAngles(r.pre);
 
-  $('#run-badge').textContent = `${SRC_LABEL[source] || source} · ${S.view === 'frontal' ? '正面' : '侧面'}`;
+  $('#run-badge').textContent = `${SRC_LABEL[source] || source} · ${S.run.view === 'frontal' ? '正面' : '侧面'}`;
   const tip = $('#run-tip');
   tip.style.opacity = '1';
   clearTimeout(hintTimer);
@@ -318,7 +324,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   renderStance();
   renderJoints();
   updateChips(r.angles && r.angles[0] ? {
-    knee: S.view === 'sagittal'
+    knee: S.run.view === 'sagittal'
       ? { left: r.angles[0].sides.left.kneeFlex, right: r.angles[0].sides.right.kneeFlex }
       : { left: r.angles[0].sides.left.valgus, right: r.angles[0].sides.right.valgus },
     hip: { left: r.angles[0].sides.left.hipFlex, right: r.angles[0].sides.right.hipFlex },
@@ -440,7 +446,7 @@ function drawRun() {
   }[joint];
 
   const useVideo = !!r.mediaUrl && videoReady(runVideo);
-  const sag = S.view === 'sagittal';
+  const sag = S.run.view === 'sagittal';
   const angles = a ? {
     knee: sag
       ? { left: a.sides.left.kneeFlex, right: a.sides.right.kneeFlex }
@@ -464,7 +470,7 @@ function drawRun() {
       : null,
     highlightStance: true,
     comVertical: true,
-    showOverstride: S.view === 'sagittal',
+    showOverstride: S.run.view === 'sagittal',
     overstrideLabel: r.result && Number.isFinite(r.result.metrics.overstridePct)
       ? `落点 ${r.result.metrics.overstridePct > 0 ? '+' : ''}${f1(r.result.metrics.overstridePct, 0)}%`
       : '',
@@ -592,7 +598,7 @@ const JOINTS_FRN = [
 ];
 
 function jointList() {
-  return S.view === 'frontal' ? JOINTS_FRN : JOINTS_SAG;
+  return S.run.view === 'frontal' ? JOINTS_FRN : JOINTS_SAG;
 }
 
 /** 支撑期时间条：一眼看出左右脚何时着地，点击可直接跳转 */
@@ -644,7 +650,7 @@ function jointFrames(key) {
   const ang = S.run.angles || [];
   if (!ang.length) return null;
   if (key === 'knee') {
-    if (S.view === 'frontal') {
+    if (S.run.view === 'frontal') {
       return {
         title: '膝内扣角', unit: '°', band: [0, 8], decimals: 1,
         series: [
@@ -699,7 +705,7 @@ function jointCycle(key) {
   const s = S.run.result && S.run.result.series;
   if (!s) return null;
   if (key === 'knee') {
-    const src = S.view === 'frontal' ? null : s.kneeFlex;
+    const src = S.run.view === 'frontal' ? null : s.kneeFlex;
     if (!src) return null;
     return {
       title: '膝关节屈曲角', unit: '°', band: [14, 50], decimals: 0,
@@ -776,7 +782,7 @@ let hovering = false;
 function chartCfg() {
   const r = S.run;
   if (!r.frames || !r.angles) return null;
-  const key = `${r.ver || 0}|${r.joint}|${S.view}|${r.chartMode}`;
+  const key = `${r.ver || 0}|${r.joint}|${S.run.view}|${r.chartMode}`;
   if (r._cfgKey === key) return r._cfg;
   const cfg = r.chartMode === 'cycle' ? jointCycle(r.joint) : jointFrames(r.joint);
   r._cfgKey = key;
@@ -790,9 +796,9 @@ function renderChart() {
   if (!box) return;
 
   // 正面视角没有「周期平均」曲线（额状面指标无法按支撑周期归一），只提供全程曲线
-  if (S.view === 'frontal' && r.chartMode !== 'time') r.chartMode = 'time';
+  if (S.run.view === 'frontal' && r.chartMode !== 'time') r.chartMode = 'time';
   const tools = $('.chart-tools');
-  if (tools) tools.style.display = S.view === 'frontal' ? 'none' : '';
+  if (tools) tools.style.display = S.run.view === 'frontal' ? 'none' : '';
 
   const cfg = chartCfg();
   if (!cfg || !cfg.series.length) {
@@ -1556,7 +1562,7 @@ function saveHistory() {
     id: String(Date.now()),
     at: Date.now(),
     label: r.label || '跑步分析',
-    view: S.view,
+    view: r.view || S.view,
     score: r.result.score,
     kli: r.result.load.kli,
     cadence: r.result.metrics.cadence,

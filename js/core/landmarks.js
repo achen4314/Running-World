@@ -292,6 +292,27 @@ export function preprocess(frames, opts = {}) {
   };
 }
 
+/**
+ * 判断拍摄视角：正面时髋/肩在画面里是「张开」的，侧面时几乎重合。
+ * 用腿长归一化后，这个比值与拍摄距离无关，可以稳定区分两者。
+ * 介于两者之间（斜 45°）时返回 null，交给调用方决定，不强行猜。
+ */
+export function detectView(pre) {
+  const hip = [];
+  const sh = [];
+  for (const l of pre.loc) {
+    const hw = Math.abs(l[LM.rHip].x - l[LM.lHip].x);
+    const sw = Math.abs(l[LM.rShoulder].x - l[LM.lShoulder].x);
+    if (Number.isFinite(hw)) hip.push(hw);
+    if (Number.isFinite(sw)) sh.push(sw);
+  }
+  const w = Math.max(median(hip) || 0, median(sh) || 0);
+  let view = null;
+  if (w > 0.24) view = 'frontal';
+  else if (w < 0.13) view = 'sagittal';
+  return { view, width: w };
+}
+
 export function estimateFps(frames) {
   const dts = [];
   for (let i = 1; i < frames.length; i++) {
