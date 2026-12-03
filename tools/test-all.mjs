@@ -209,5 +209,17 @@ console.log('\n== 两次对比 ==');
   ok('正面记录仍可对比评分', fb.result.score > fa.result.score, `${fa.result.score.toFixed(0)} → ${fb.result.score.toFixed(0)}`);
 }
 
+console.log('\n== 视角自动识别 ==');
+for (const key of ['faultySagittal', 'optimalSagittal', 'faultyFrontal', 'optimalFrontal']) {
+  const preset = DEMO_PRESETS[key];
+  const { frames } = synthesizeGait({ ...preset.params, heightCm: 172 });
+  const r = analyzeSession(normalizeFrames(frames), { view: 'auto', heightCm: 172, source: 'demo' });
+  ok(`${preset.name} 判为${preset.params.view === 'frontal' ? '正面' : '侧面'}`,
+    r.quality.detectedView === preset.params.view,
+    `${r.quality.detectedView} ${r.quality.detectedYawDeg}°`);
+  ok('自动模式下分析视角与判定一致', r.view === r.quality.detectedView);
+  ok('判定角度可读', Number.isFinite(r.quality.detectedYawDeg), `${r.quality.detectedYawDeg}°`);
+}
+
 console.log(`\n== 结果：${pass} 通过，${fail} 失败 ==`);
 process.exit(fail ? 1 : 0);

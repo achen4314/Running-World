@@ -33,13 +33,24 @@ function toast(msg, ms = 2600) {
 
 const HISTORY_KEY = 'achen.running.v1';
 const SETTINGS_KEY = 'achen.settings.v1';
+const VIEW_RESET_KEY = 'achen.view.reset.v2';
 
 function loadSettings() {
   try {
     const o = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
     if (Number.isFinite(o.height) && o.height >= 120 && o.height <= 220) S.height = o.height;
     if (Number.isFinite(o.mass) && o.mass > 0) S.mass = o.mass;
-    if (['auto', 'sagittal', 'frontal'].includes(o.view)) S.view = o.view;
+
+    // 老版本里「视角」是一个会一直记住的手动选项：曾经选过侧面的人，
+    // 之后导入正面视频也全被当成侧面。升级到带自动识别的一版时先回到自动，
+    // 让机器重新判一次；之后用户再手动选，就照常记住。
+    const migrated = localStorage.getItem(VIEW_RESET_KEY);
+    if (!migrated) {
+      S.view = 'auto';
+      localStorage.setItem(VIEW_RESET_KEY, '1');
+    } else if (['auto', 'sagittal', 'frontal'].includes(o.view)) {
+      S.view = o.view;
+    }
   } catch (e) { /* ignore */ }
 }
 function saveSettings() {
@@ -198,7 +209,62 @@ function renderFields() {
   h.value = String(S.height);
   m.value = S.mass == null ? '' : String(S.mass);
   v.value = S.view;
+  renderViewSwitch();
 }
+
+/** 自动判定文案：不管用户选了什么，都把「机器怎么看」摆出来 */
+function detectedLabel(q) {
+  if (!q) return '';
+  const deg = Number.isFinite(q.detectedYawDeg) ? ` ${q.detectedYawDeg}°` : '';
+  if (q.detectedView === 'oblique') return `斜向${deg}`;
+  return `${viewText(q.detectedView)}${deg ? `（${q.detectedYawDeg}°）` : ''}`;
+}
+
+function renderViewSwitch() {
+  const box = $('#run-view-switch');
+  if (!box) return;
+  $$('.vs-seg button', box).forEach((b) => b.classList.toggle('on', b.dataset.view === S.view));
+  const hint = $('#run-view-hint');
+  if (!hint) return;
+  const q = S.run.result && S.run.result.quality;
+  const detected = q ? detectedLabel(q) : '';
+  const mismatch = !!q && S.view !== 'auto' && q.detectedView && q.detectedView !== S.view;
+  if (!q) {
+    hint.textContent = '自动识别中…';
+    hint.classList.remove('warn');
+    return;
+  }
+  hint.textContent = S.view === 'auto'
+    ? `自动判定：${detected}`
+    : mismatch
+      ? `手动；自动判为${detected}`
+      : `手动 · ${detected}`;
+  hint.classList.toggle('warn', !!mismatch);
+  hint.title = mismatch ? '自动判定与手动选择不一致，可以点上面的按钮切换' : '';
+}
+
+/** 一键切换视角并就地重算，不用重新导入视频 */
+function setRunView(v) {
+  if (!['auto', 'sagittal', 'frontal'].includes(v) || v === S.view) return;
+  S.view = v;
+  saveSettings();
+  renderFields();
+  // 示例数据自带视角：切到正面/侧面时换一组对应示例，硬把侧视数据当正面算没有意义
+  if (S.run.source === 'demo' && (v === 'frontal' || v === 'sagittal')) {
+    const tier = String(S.preset).startsWith('faulty') ? 'faulty' : 'optimal';
+    const key = `${tier}${v === 'frontal' ? 'Frontal' : 'Sagittal'}`;
+    if (DEMO_PRESETS[key] && DEMO_PRESETS[key].params.view !== S.run.view) {
+      S.preset = key;
+      runDemo(key);
+      return;
+    }
+  }
+  reanalyze();
+}
+
+$$('#run-view-switch .vs-seg button').forEach((b) => {
+  b.addEventListener('click', () => setRunView(b.dataset.view));
+});
 
 $('#in-height').addEventListener('change', (e) => {
   S.height = clamp(Number(e.target.value) || 172, 120, 220);
@@ -216,6 +282,7 @@ $('#in-mass').addEventListener('change', (e) => {
 $('#in-view').addEventListener('change', (e) => {
   S.view = e.target.value;
   saveSettings();
+  renderViewSwitch();
   reanalyze();
 });
 
@@ -355,6 +422,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   r.angles = computeFrameAngles(r.pre);
 
   $('#run-badge').textContent = `${SRC_LABEL[source] || source} · ${viewBadge(S.run)}`;
+  renderViewSwitch();
   const tip = $('#run-tip');
   tip.style.opacity = '1';
   clearTimeout(hintTimer);
@@ -2306,6 +2374,13 @@ function init() {
   renderFields();
   renderTestList();
   renderHistory();
+  // 记住了「正面/侧面」的话，首屏示例也换成同视角的那一组，
+  // 否则会出现「按钮写着正面、画面却是侧面」的错位
+  if (S.view !== 'auto') {
+    const tier = String(S.preset).startsWith('faulty') ? 'faulty' : 'optimal';
+    const key = `${tier}${S.view === 'frontal' ? 'Frontal' : 'Sagittal'}`;
+    if (DEMO_PRESETS[key]) S.preset = key;
+  }
   runDemo(S.preset);
 
   // 示例对比可以直接用链接分享/自测：?cmp=faultySagittal,optimalSagittal

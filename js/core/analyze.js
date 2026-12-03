@@ -88,6 +88,9 @@ export function analyzeSession(frames, opts = {}) {
       viewWidth: viewInfo.width,
       viewAuto: autoView,
       viewGuess: viewInfo.view,
+      // 不管用户最终选了什么，都保留「自动判定」的原始结论，界面才能提示两者是否不一致
+      detectedView: viewInfo.view,
+      detectedYawDeg: viewInfo.yawDeg,
       oblique: view === 'oblique',
       viewYawDeg: yawDeg,
       warnings: [],

@@ -104,6 +104,14 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
   </div>
 
   <div class="stage-card">
+    <div class="view-switch" id="run-view-switch">
+      <div class="vs-seg" role="group" aria-label="拍摄视角">
+        <button data-view="auto" class="on">自动</button>
+        <button data-view="frontal">正面</button>
+        <button data-view="sagittal">侧面</button>
+      </div>
+      <span class="vs-hint" id="run-view-hint"></span>
+    </div>
     <div class="stage" id="run-stage">
       <video id="run-video" playsinline muted loop></video>
       <canvas id="run-canvas"></canvas>
