@@ -171,6 +171,11 @@ export function smoothFrames(frames, opts = {}) {
 export function preprocess(frames, opts = {}) {
   const { fps = 30 } = opts;
   const n = frames.length;
+  // 斜向机位下，水平方向被 cos(夹角) 压缩：把 x 拉伸回去，
+  // 矢状面角度与跨步距离才接近真实值。正面/侧面不需要校正（xk = 1）。
+  const xk = Number.isFinite(opts.xScale) && opts.xScale > 0 ? opts.xScale : 1;
+  const seg = (a, b) => Math.hypot((b.x - a.x) * xk, b.y - a.y);
+
   // 段长在投影后会缩短（正视看矢状动作时尤其明显），
   // 因此用「最大观测段长」而不是中位数估计腿长。
   const segSum = [];
@@ -181,7 +186,7 @@ export function preprocess(frames, opts = {}) {
       const kn = f.lm[idx.knee];
       const an = f.lm[idx.ankle];
       if (hp.v < 0.3 || kn.v < 0.3 || an.v < 0.3) continue;
-      const v = dist(hp, kn) + dist(kn, an);
+      const v = seg(hp, kn) + seg(kn, an);
       if (Number.isFinite(v)) segSum.push(v);
     }
   }
@@ -190,7 +195,7 @@ export function preprocess(frames, opts = {}) {
     // 退化情况：用髋-踝直线距离估计
     const d = [];
     for (const f of frames) {
-      d.push(dist(f.lm[LM.lHip], f.lm[LM.lAnkle]), dist(f.lm[LM.rHip], f.lm[LM.rAnkle]));
+      d.push(seg(f.lm[LM.lHip], f.lm[LM.lAnkle]), seg(f.lm[LM.rHip], f.lm[LM.rAnkle]));
     }
     legLenPx = median(d) || 1;
   }
@@ -206,7 +211,7 @@ export function preprocess(frames, opts = {}) {
       y: (f.lm[LM.lShoulder].y + f.lm[LM.rShoulder].y) / 2,
     };
     const conv = (p) => ({
-      x: (p.x - hipMid.x) / legLenPx,
+      x: ((p.x - hipMid.x) * xk) / legLenPx,
       y: -(p.y - hipMid.y) / legLenPx,
     });
     const out = { t: f.t };
@@ -295,8 +300,13 @@ export function preprocess(frames, opts = {}) {
 /**
  * 判断拍摄视角：正面时髋/肩在画面里是「张开」的，侧面时几乎重合。
  * 用腿长归一化后，这个比值与拍摄距离无关，可以稳定区分两者。
- * 介于两者之间（斜 45°）时返回 null，交给调用方决定，不强行猜。
+ *
+ * 投影宽度 ∝ cos(镜头与正面的夹角)：正面 0° 最宽、纯侧面 90° 最窄。
+ * 因此不只看两个宽度阈值，而是反推出角度——斜 45° 这种中间地带也能给出
+ * 「斜向 + 约 XX°」，让分析层决定要不要做投影校正，而不是默默当成侧面。
  */
+const FRONTAL_WIDTH = 0.3; // 正对镜头时髋(或肩)的投影宽 ≈ 0.30 腿长（经验值）
+
 export function detectView(pre) {
   const hip = [];
   const sh = [];
@@ -307,10 +317,12 @@ export function detectView(pre) {
     if (Number.isFinite(sw)) sh.push(sw);
   }
   const w = Math.max(median(hip) || 0, median(sh) || 0);
-  let view = null;
-  if (w > 0.24) view = 'frontal';
-  else if (w < 0.13) view = 'sagittal';
-  return { view, width: w };
+  const yawDeg = Math.round((Math.acos(clamp(w / FRONTAL_WIDTH, 0, 1)) * 180) / Math.PI);
+  let view;
+  if (yawDeg <= 26) view = 'frontal';
+  else if (yawDeg >= 64) view = 'sagittal';
+  else view = 'oblique';
+  return { view, width: w, yawDeg };
 }
 
 export function estimateFps(frames) {

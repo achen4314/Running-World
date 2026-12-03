@@ -156,6 +156,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 
   <div class="actions">
     <button class="btn primary block" id="run-to-report">生成我的报告</button>
+    <button class="btn block" id="run-share">生成分享卡片</button>
   </div>
 </section>
 
@@ -223,6 +224,61 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
   <div id="report-body"></div>
 </section>
 
+<!-- ================= 两次对比 ================= -->
+<section class="page" data-page="compare">
+  <div class="detail-head">
+    <button class="icon-btn" id="cmp-back" aria-label="返回">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <div>
+      <h2>两次对比</h2>
+      <p id="cmp-sub">同一相位，左右同屏</p>
+    </div>
+  </div>
+
+  <div class="cmp-pick">
+    <button class="cmp-slot" id="cmp-slot-a" data-side="a"></button>
+    <span class="cmp-vs">VS</span>
+    <button class="cmp-slot" id="cmp-slot-b" data-side="b"></button>
+  </div>
+
+  <div class="cmp-stages">
+    <div class="cmp-stage">
+      <canvas id="cmp-canvas-a"></canvas>
+      <div class="cmp-tag" id="cmp-tag-a"></div>
+    </div>
+    <div class="cmp-stage">
+      <canvas id="cmp-canvas-b"></canvas>
+      <div class="cmp-tag" id="cmp-tag-b"></div>
+    </div>
+  </div>
+
+  <div class="cmp-phase">
+    <input type="range" id="cmp-phase" min="0" max="100" value="0" step="1" aria-label="步态相位" />
+    <button class="cmp-play" id="cmp-play" aria-label="播放一个步态周期">播放</button>
+  </div>
+  <div class="cmp-phase-meta"><span>0% 触地</span><span id="cmp-phase-txt">0%</span><span>100% 再次触地</span></div>
+
+  <div class="card chart-card">
+    <div class="card-head">
+      <h3 id="cmp-chart-title">膝关节屈曲角</h3>
+      <div class="chart-tools">
+        <button class="mini on" data-cj="knee">膝</button>
+        <button class="mini" data-cj="hip">髋</button>
+        <button class="mini" data-cj="ankle">踝</button>
+      </div>
+    </div>
+    <div class="chart-wrap"><div id="cmp-chart"></div></div>
+    <div class="legend" id="cmp-legend"></div>
+  </div>
+
+  <div id="cmp-diff"></div>
+
+  <div class="actions">
+    <button class="btn block" id="cmp-to-report">回到报告</button>
+  </div>
+</section>
+
 <!-- ================= 记录 ================= -->
 <section class="page" data-page="me">
   <div class="page-head">
@@ -265,6 +321,19 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 </div>
 
 <div class="toast" id="toast"></div>
+
+<div class="share-view" id="share-view" hidden>
+  <div class="share-panel">
+    <img id="share-img" alt="分享卡片预览" />
+    <div class="share-actions">
+      <button class="btn sm" id="share-close">关闭</button>
+      <button class="btn primary sm" id="share-save">保存图片</button>
+      <button class="btn sm" id="share-share">分享</button>
+    </div>
+    <p class="share-hint">手机上也可以长按图片保存</p>
+  </div>
+</div>
+
 <input type="file" id="file-video" class="file-input" accept="video/*" />
 <input type="file" id="file-pose" class="file-input" accept=".json,.csv" />
 

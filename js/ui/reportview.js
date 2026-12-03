@@ -5,6 +5,17 @@ import { lineChart } from './charts.js';
 const f = (v, d = 0) => (Number.isFinite(v) ? v.toFixed(d) : '—');
 const lv = (s) => (s >= 85 ? 'good' : s >= 60 ? 'warn' : 'bad');
 const lvText = (s) => (s >= 85 ? '正常' : s >= 60 ? '留意' : '需改善');
+const METRIC_LV = { good: '正常', warn: '留意', bad: '偏差' };
+
+/** 报告里也要说清是什么机位，斜向还要带上角度 */
+function viewLabel(run) {
+  if (!run) return '';
+  if (run.view === 'oblique') {
+    const yaw = run.quality && run.quality.viewYawDeg;
+    return `斜 ${Number.isFinite(yaw) ? yaw : 45}°`;
+  }
+  return run.view === 'frontal' ? '正面' : '侧面';
+}
 
 /** 把跑步指标翻译成普通人的说法 */
 export function jointStates(run) {
@@ -177,7 +188,8 @@ function compareBlock(prev, run) {
         }).join('')}
       </tbody>
     </table>
-    <p class="cmp-note">同一机位、同一速度下的对比才有意义；换了拍摄条件，数值波动可能来自拍摄而不是动作。</p>`;
+    <p class="cmp-note">同一机位、同一速度下的对比才有意义；换了拍摄条件，数值波动可能来自拍摄而不是动作。</p>
+    <button class="link-btn" id="btn-cmp-report" style="margin:0 0 12px;padding:0">看骨骼与曲线并排对比 →</button>`;
 }
 
 export function reportHTML(ctx) {
@@ -192,7 +204,7 @@ export function reportHTML(ctx) {
   const testList = Object.values(tests || {});
   const sides = has ? perSideRows(run) : [];
   const q = run ? run.quality : null;
-  const kneeCurve = has && run.series && run.series.kneeFlex
+  const kneeCurve = has && run.view !== 'frontal' && run.series && run.series.kneeFlex
     ? lineChart({
       width: Math.max(280, Math.round(ctx.chartWidth || 620)),
       height: 176,
@@ -218,7 +230,7 @@ export function reportHTML(ctx) {
   return `
   <div class="report" id="report-print">
     <div class="report-title">${has ? '跑步姿态与关节负荷报告' : '运动状态报告'}</div>
-    <div class="report-meta">${dateStr} · 身高 ${height} cm · ${has ? `${run.quality.cycles} 个完整步态周期` : '暂无跑步数据'}${demoTag}</div>
+    <div class="report-meta">${dateStr} · 身高 ${height} cm · ${has ? `${viewLabel(run)} · ${run.quality.cycles} 个完整步态周期` : '暂无跑步数据'}${demoTag}</div>
 
     <div class="lead">${overallLine(score)}</div>
 
@@ -275,9 +287,24 @@ export function reportHTML(ctx) {
 
     ${testList.length ? `<h3>动作测试结果</h3>
       ${testList.map((t) => `
-        <div class="advice">
-          <div class="h"><b>${t.name}</b><em>${t.score.toFixed(0)} 分 · ${t.levelText}</em></div>
-          <p>${t.summary}</p>
+        <div class="tblock">
+          <div class="advice">
+            <div class="h"><b>${t.name}</b><em>${t.score.toFixed(0)} 分 · ${t.levelText}</em></div>
+            <p>${t.summary}</p>
+          </div>
+          ${t.metrics && t.metrics.length ? `
+          <table class="cmp metric-table">
+            <thead><tr><th>指标</th><th>本次</th><th>参考</th><th>评价</th></tr></thead>
+            <tbody>
+              ${t.metrics.map((mt) => `<tr>
+                <td>${mt.label}</td>
+                <td class="num">${f(mt.value, 1)} <span class="mu">${mt.unit || ''}</span></td>
+                <td class="num ref">${mt.ref || '—'}</td>
+                <td class="num ${mt.level === 'good' ? 'down' : mt.level === 'warn' ? 'flat' : 'up'}">${METRIC_LV[mt.level] || '—'}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+          <p class="cmp-note">${t.cause ? `<b>可能的原因：</b>${t.cause}` : ''}</p>` : ''}
         </div>`).join('')}` : ''}
 
     ${compareBlock(ctx.prev, run)}
@@ -296,7 +323,8 @@ export function reportHTML(ctx) {
     </div>
 
     <div class="report-actions">
-      <button class="btn primary sm" id="btn-print">存为 PDF / 打印</button>
+      <button class="btn primary sm" id="btn-share-card">分享卡片</button>
+      <button class="btn sm" id="btn-print">存为 PDF / 打印</button>
       <button class="btn sm" id="btn-md">导出文字版</button>
     </div>
   </div>`;
@@ -309,6 +337,7 @@ export function reportMarkdown(ctx) {
   L.push('');
   L.push(`- 日期：${dateStr}`);
   L.push(`- 身高：${height} cm`);
+  if (run) L.push(`- 视角：${viewLabel(run)}${run.quality.oblique ? '（已做投影校正）' : ''}`);
   L.push('');
   L.push(`> ${overallLine(run ? run.score : NaN)}`);
   L.push('');
@@ -361,8 +390,19 @@ export function reportMarkdown(ctx) {
   const testList = Object.values(tests || {});
   if (testList.length) {
     L.push('## 动作测试结果');
-    testList.forEach((t) => L.push(`- ${t.name}：${t.score.toFixed(0)} 分（${t.levelText}）—— ${t.summary}`));
-    L.push('');
+    testList.forEach((t) => {
+      L.push(`### ${t.name}（${t.score.toFixed(0)} 分 · ${t.levelText}）`);
+      L.push(t.summary);
+      if (t.metrics && t.metrics.length) {
+        L.push('');
+        L.push('| 指标 | 本次 | 参考 | 评价 |');
+        L.push('| --- | --- | --- | --- |');
+        t.metrics.forEach((mt) => L.push(`| ${mt.label} | ${f(mt.value, 1)} ${mt.unit || ''} | ${mt.ref || '—'} | ${METRIC_LV[mt.level] || '—'} |`));
+        L.push('');
+        if (t.cause) L.push(`原因：${t.cause}`);
+      }
+      L.push('');
+    });
   }
   if (run) {
     const q = run.quality;

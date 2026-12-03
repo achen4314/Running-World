@@ -8,6 +8,8 @@ import { TEST_DEMOS } from './core/demoTest.js';
 import { lineChart, readGeom } from './ui/charts.js';
 import { createRenderer } from './ui/skeleton.js';
 import { reportHTML, reportMarkdown } from './ui/reportview.js';
+import { hydrate, fromRun, chartFor, diffBlock, frameIndexAt, stanceAt as cmpStanceAt, bodyFit, dateOf, stampOf } from './ui/compare.js';
+import { buildShareCard } from './ui/sharecard.js';
 import { parsePoseFile, downloadFile, timestampName, sniffVideoCodec, codecAdvice } from './io/poseIO.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -68,6 +70,7 @@ const S = {
     chart: null,
   },
   test: { active: null, frames: null, result: null, idx: 0, tMs: 0, playing: true, fit: null, mediaUrl: null, source: 'demo' },
+  cmp: { a: null, b: null, joint: 'knee', phase: 0, playing: false, raf: 0, last: 0, ret: 'me' },
   done: {},
   pendingFor: 'run',
   stream: null,
@@ -77,9 +80,11 @@ const runVideo = $('#run-video');
 const testVideo = $('#test-video');
 const runRenderer = createRenderer($('#run-canvas'));
 const testRenderer = createRenderer($('#test-canvas'));
+const cmpRendererA = createRenderer($('#cmp-canvas-a'));
+const cmpRendererB = createRenderer($('#cmp-canvas-b'));
 
 // ---------------------------------------------------------------- 路由
-const PAGE_TITLE = { run: '跑步', test: '测试', report: '报告', me: '记录' };
+const PAGE_TITLE = { run: '跑步', test: '测试', report: '报告', me: '记录', compare: '对比' };
 function go(page, opts = {}) {
   if (!PAGE_TITLE[page]) page = 'run';
   S.page = page;
@@ -88,9 +93,13 @@ function go(page, opts = {}) {
   $('#appbar-title').textContent = PAGE_TITLE[page];
   if (!opts.silent && location.hash !== `#${page}`) history.replaceState(null, '', `#${page}`);
   if (page !== 'run' && page !== 'test') pauseRun();
+  if (page !== 'compare') cmpStop();
+  const sv = $('#share-view');
+  if (sv && !sv.hidden) sv.hidden = true;
   if (page === 'report') renderReport();
   if (page === 'me') renderHistory();
   if (page === 'test') renderTestList();
+  if (page === 'compare') renderCompare();
   if (page === 'run') {
     lastRunTick = performance.now();
     if (S.run.frames) requestAnimationFrame(() => renderChart());
@@ -140,6 +149,18 @@ function hideBusy(where) {
 
 // ---------------------------------------------------------------- 数据来源 UI
 const SRC_LABEL = { demo: '示例', camera: '拍摄', video: '视频', import: '文件' };
+const VIEW_LABEL = { frontal: '正面', sagittal: '侧面', oblique: '斜 45°' };
+const viewText = (v) => VIEW_LABEL[v] || '侧面';
+
+/** 斜向视角在界面上要带上角度，避免用户以为还是标准侧面 */
+function viewBadge(run) {
+  const v = run && run.view;
+  if (v === 'oblique') {
+    const yaw = run.result && run.result.quality ? run.result.quality.viewYawDeg : null;
+    return Number.isFinite(yaw) ? `斜 ${yaw}°` : '斜向';
+  }
+  return viewText(v);
+}
 
 function setActiveSrc(kind) {
   $$('.src').forEach((b) => b.classList.toggle('active', b.dataset.src === kind));
@@ -164,7 +185,7 @@ function renderSourceNote() {
   const track = cov == null ? ''
     : `<span class="track-chip ${cov < 55 ? 'warn' : ''}">可见 ${cov}%${jr > 0.004 ? ` · 修跳 ${(jr * 100).toFixed(1)}%` : ''}</span>`;
   const viewFrom = r.viewAuto && r.view
-    ? `<span class="view-chip">自动判为${r.view === 'frontal' ? '正面' : '侧面'}</span>`
+    ? `<span class="view-chip">自动判为${viewBadge(r)}</span>`
     : '';
   el.innerHTML = `<span class="dot-ok"></span>当前：<b>${esc(kind)}</b>
     <span class="src-meta-inline">${esc(r.label || '未命名')} · ${dur}s · ${n} 帧</span>${viewFrom}${track}`;
@@ -222,6 +243,7 @@ $('#btn-shot-tip').addEventListener('click', () => {
   openSheet('怎么拍才看得准', [
     { label: '侧面：看跨步、落地、上身角度', desc: '镜头垂直跑动方向', onTap: closeSheet },
     { label: '正面：看膝盖内扣、骨盆水平', desc: '镜头正对跑者', onTap: closeSheet },
+    { label: '斜 45° 也能算：会自动识别并做校正', desc: '但绝对值不如正侧面准', onTap: closeSheet },
     { label: '全身入镜，头顶到脚底留点余量', desc: '距离 4–6 米', onTap: closeSheet },
     { label: '手机别手持，靠墙或放地上', desc: '镜头晃动会让触地判错', onTap: closeSheet },
     { label: '连续跑 6–10 秒，别中途停下', desc: '至少要看得到 2 个完整步态', onTap: closeSheet },
@@ -332,7 +354,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   r.pre = preprocess(norm, { fps });
   r.angles = computeFrameAngles(r.pre);
 
-  $('#run-badge').textContent = `${SRC_LABEL[source] || source} · ${S.run.view === 'frontal' ? '正面' : '侧面'}`;
+  $('#run-badge').textContent = `${SRC_LABEL[source] || source} · ${viewBadge(S.run)}`;
   const tip = $('#run-tip');
   tip.style.opacity = '1';
   clearTimeout(hintTimer);
@@ -343,7 +365,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   renderStance();
   renderJoints();
   updateChips(r.angles && r.angles[0] ? {
-    knee: S.run.view === 'sagittal'
+    knee: S.run.view !== 'frontal'
       ? { left: r.angles[0].sides.left.kneeFlex, right: r.angles[0].sides.right.kneeFlex }
       : { left: r.angles[0].sides.left.valgus, right: r.angles[0].sides.right.valgus },
     hip: { left: r.angles[0].sides.left.hipFlex, right: r.angles[0].sides.right.hipFlex },
@@ -351,8 +373,9 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
     trunk: r.angles[0].trunkLean,
   } : null, 'left');
   renderChart();
-  renderSummary();
+  // 先存历史：saveHistory 会顺手拿到「上一次」，结论里的「和上次并排对比」才有东西可点
   if (!keepTime && !noSave) saveHistory();
+  renderSummary();
   if (S.page === 'report') renderReport();
 
   setPlay(true);
@@ -378,23 +401,8 @@ function idxFromT(t) {
 }
 
 function fitOf(frames) {
-  let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
-  const hipX = [];
-  for (const fr of frames) {
-    for (const p of fr.lm) {
-      if (!Number.isFinite(p.x) || (p.v ?? 1) < 0.25) continue;
-      x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x);
-      y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y);
-    }
-    const hx = (fr.lm[LM.lHip].x + fr.lm[LM.rHip].x) / 2;
-    if (Number.isFinite(hx)) hipX.push(hx);
-  }
-  if (x1 <= x0 || y1 <= y0) return { x0: 0, y0: 0, x1: 1, y1: 1 };
-  const py = Math.max((y1 - y0) * 0.06, 0.02);
-  hipX.sort((a, b) => a - b);
-  const cx = hipX.length ? hipX[Math.floor(hipX.length / 2)] : (x0 + x1) / 2;
-  const halfW = Math.max(x1 - cx, cx - x0, (y1 - y0) * 0.62) + 0.03;
-  return { x0: cx - halfW, y0: y0 - py, x1: cx + halfW, y1: y1 + py };
+  // 取景逻辑与对比页共用一份，避免两处骨骼大小不一致
+  return bodyFit(frames);
 }
 
 // ---------------------------------------------------------------- 播放
@@ -466,7 +474,7 @@ function drawRun() {
   }[joint];
 
   const useVideo = !!r.mediaUrl && videoReady(runVideo);
-  const sag = S.run.view === 'sagittal';
+  const sag = S.run.view !== 'frontal';
   const angles = a ? {
     knee: sag
       ? { left: a.sides.left.kneeFlex, right: a.sides.right.kneeFlex }
@@ -490,7 +498,8 @@ function drawRun() {
       : null,
     highlightStance: true,
     comVertical: true,
-    showOverstride: S.run.view === 'sagittal',
+    approx: S.run.view === 'oblique',
+    showOverstride: S.run.view !== 'frontal',
     overstrideLabel: r.result && Number.isFinite(r.result.metrics.overstridePct)
       ? `落点 ${r.result.metrics.overstridePct > 0 ? '+' : ''}${f1(r.result.metrics.overstridePct, 0)}%`
       : '',
@@ -791,7 +800,7 @@ function updateChips(angles, side) {
     else if (c.key === 'pelvis') v = S.run.angles && S.run.angles[clamp(S.run.idx, 0, S.run.angles.length - 1)]
       ? S.run.angles[clamp(S.run.idx, 0, S.run.angles.length - 1)].pelvicTilt : NaN;
     else if (angles[c.key]) v = angles[c.key][side];
-    const txt = Number.isFinite(v) ? `${Math.round(v)}°` : '';
+    const txt = Number.isFinite(v) ? `${S.run.view === 'oblique' ? '≈' : ''}${Math.round(v)}°` : '';
     if (c.b.textContent !== txt) c.b.textContent = txt;
   }
 }
@@ -1044,9 +1053,12 @@ function renderSummary() {
   const warnStrip = q.limited
     ? `<div class="notice">只识别到 ${q.cycles} 个完整周期、可见率 ${Math.round(q.coverage * 100)}%，步频与对称性建议再多拍一段复核。</div>`
     : '';
+  const obliqueStrip = q.oblique
+    ? `<div class="notice">相机大约在 ${Number.isFinite(q.viewYawDeg) ? `${q.viewYawDeg}°` : '45°'} 的斜向：跨步与膝角已按夹角做投影校正，看趋势没问题；想要更准的绝对值，补拍一段标准侧面即可。</div>`
+    : '';
 
   box.innerHTML = `
-    ${warnStrip}
+    ${warnStrip}${obliqueStrip}
     <div class="verdict">
       <div>
         <div class="num" style="color:${r.score >= 80 ? 'var(--good)' : r.score >= 60 ? 'var(--warn)' : 'var(--bad)'}">${f1(r.score)}<small>/100</small></div>
@@ -1055,6 +1067,7 @@ function renderSummary() {
       <div>
         <h4>${esc(r.summary.headline)}</h4>
         <p>${r.faults.length ? `共发现 ${r.faults.length} 处可以调整的习惯，其中 ${r.faults.filter((x) => x.severity === 3).length} 处比较明显。` : '动作整体协调，没有发现明显问题。'}</p>
+        ${S.run.prev ? `<button class="link-btn" id="btn-cmp-prev" style="margin:6px 0 0;padding:0">和上次并排对比 →</button>` : ''}
       </div>
     </div>
 
@@ -1076,6 +1089,16 @@ function renderSummary() {
       <div class="card-head"><h3>需要调整的地方</h3><span class="sub">按严重程度排序</span></div>
       <div class="card-body">${issues || '<p class="p-sub">没有发现明显问题，保持现在的节奏。</p>'}</div>
     </div>`;
+
+  const cmpBtn = $('#btn-cmp-prev');
+  if (cmpBtn) {
+    cmpBtn.addEventListener('click', () => {
+      const cur = fromRun(S.run, S.height);
+      const prev = S.run.prev ? hydrate(S.run.prev) : null;
+      if (!cur || !prev) { toast('上次记录的数据不足，去「记录」里选两次试试'); return; }
+      openCompare(prev, cur, 'run');
+    });
+  }
 }
 
 function dismissOnboard() {
@@ -1306,6 +1329,7 @@ $('#file-video').addEventListener('change', async (e) => {
     }
 
     saveHistory();
+    renderSummary();
     if (res.sampledFps && res.sampledFps < 12) {
       toast(`设备解析较慢（约 ${Math.round(res.sampledFps)} 帧/秒），步频与触地时间可能有偏差`, 4600);
     } else if (result.quality.cycles === 0) {
@@ -1625,12 +1649,293 @@ function renderReport() {
     downloadFile(timestampName('achen-running-report', 'md'), reportMarkdown(ctx), 'text/markdown');
     toast('已导出文字版');
   });
+  const share = $('#btn-share-card');
+  if (share) share.addEventListener('click', openShareCard);
+  const cmp = $('#btn-cmp-report');
+  if (cmp) {
+    cmp.addEventListener('click', () => {
+      const prev = hydrate(ctx.prev);
+      const cur = fromRun(S.run, S.height);
+      if (!prev || !cur) { toast('记录数据不足，去「记录」里选两次试试'); return; }
+      openCompare(prev, cur, 'report');
+    });
+  }
 }
 
 $('#btn-quick-report').addEventListener('click', () => go('report'));
 $('#run-to-report').addEventListener('click', () => {
   if (!S.run.result) { toast('先做一次跑步分析'); return; }
   go('report');
+});
+
+// ---------------------------------------------------------------- 两次对比
+function demoSide(key) {
+  const preset = DEMO_PRESETS[key] || DEMO_PRESETS.faultySagittal;
+  const { frames } = synthesizeGait({ ...preset.params, heightCm: S.height });
+  const norm = smoothFrames(normalizeFrames(frames)).frames;
+  const result = analyzeSession(norm, {
+    view: preset.params.view, heightCm: S.height, source: 'demo', smooth: false,
+  });
+  return {
+    rec: {
+      id: `demo:${key}`, at: Date.now(), label: preset.name,
+      view: preset.params.view, score: result.score, height: S.height,
+    },
+    frames: norm,
+    result,
+    fit: bodyFit(norm),
+  };
+}
+
+function openCompare(a, b, ret = 'me') {
+  const c = S.cmp;
+  c.a = a || null;
+  c.b = b || null;
+  c.phase = 0;
+  c.playing = false;
+  c.ret = ret === 'compare' ? 'me' : ret;
+  go('compare');
+}
+
+function defaultCompare() {
+  const list = loadHistory();
+  if (list.length >= 2) {
+    const a = hydrate(list[1]);
+    const b = hydrate(list[0]);
+    if (a && b) { openCompare(a, b, 'me'); return; }
+  }
+  openCompare(demoSide('faultySagittal'), demoSide('optimalSagittal'), 'me');
+  if (list.length < 2) toast('记录还不够两次，先用示例看对比', 2800);
+  else toast('这两条记录缺少关键点数据，先用示例演示；新做的分析都带数据', 3600);
+}
+
+function pickCompareSide(which) {
+  // 旧版本只存了分数、没存关键点，这类记录无法并排画骨骼，直接不出现在列表里
+  const usable = loadHistory().filter((r) => Array.isArray(r.frames) && r.frames.length >= 15);
+  const rows = usable.map((r) => ({
+    label: `${dateOf(r.at)} · ${r.label || '分析'}`,
+    desc: `${f1(r.score)} 分`,
+    onTap: () => {
+      const side = hydrate(r);
+      if (!side) { closeSheet(); toast('这条记录的数据不足'); return; }
+      applyCompareSide(which, side);
+    },
+  }));
+  if (!usable.length) {
+    rows.push({ label: '还没有带关键点的记录', desc: '先做一次分析', onTap: closeSheet });
+  }
+  rows.push({ label: '示例 · 典型错误跑姿', desc: '对比用', onTap: () => applyCompareSide(which, demoSide('faultySagittal')) });
+  rows.push({ label: '示例 · 优化后跑姿', desc: '对比用', onTap: () => applyCompareSide(which, demoSide('optimalSagittal')) });
+  openSheet(which === 'a' ? '选择 A（之前）' : '选择 B（之后）', rows);
+}
+
+function applyCompareSide(which, side) {
+  const c = S.cmp;
+  const other = which === 'a' ? c.b : c.a;
+  if (other && side.rec.id === other.rec.id) {
+    closeSheet();
+    toast('两边不能选同一次分析');
+    return;
+  }
+  if (which === 'a') c.a = side; else c.b = side;
+  closeSheet();
+  renderCompare();
+}
+
+function cmpStop() {
+  const c = S.cmp;
+  if (c.raf) cancelAnimationFrame(c.raf);
+  c.raf = 0;
+  c.playing = false;
+  const btn = $('#cmp-play');
+  if (btn) btn.textContent = '播放';
+}
+
+function drawCompareSide(side, renderer) {
+  const i = frameIndexAt(side, S.cmp.phase);
+  const fr = side.frames[i];
+  if (!fr) return;
+  const st = cmpStanceAt(side, i);
+  const ps = (side.result.load && side.result.load.perSide) || {};
+  renderer.draw(fr, {
+    fit: side.fit,
+    stanceSide: st ? st.side : null,
+    sideLoad: { left: ps.left && ps.left.kli, right: ps.right && ps.right.kli },
+    comVertical: true,
+    highlightStance: false,
+  });
+}
+
+function drawCompare() {
+  const c = S.cmp;
+  if (!c.a || !c.b) return;
+  drawCompareSide(c.a, cmpRendererA);
+  drawCompareSide(c.b, cmpRendererB);
+  const txt = $('#cmp-phase-txt');
+  if (txt) txt.textContent = `${Math.round(c.phase)}%`;
+}
+
+function renderCompare() {
+  const c = S.cmp;
+  const slot = (s, tag) => {
+    if (!s) return '<b>选择一次分析</b><span class="d">从记录里选，或先用示例</span><span class="pick">选择</span>';
+    const isCur = s.rec.id === '__current';
+    const isDemo = String(s.rec.id).startsWith('demo:');
+    return `<b>${tag} · ${esc(stampOf(s.rec.at))}</b>
+      <span class="d">${esc(s.rec.label || '分析')}${isCur ? ' · 本次' : isDemo ? ' · 示例' : ''}</span>
+      <span class="d">${f1(s.result.score)} 分 · 膝负荷 ${f1(s.result.load.kli)}</span>
+      <span class="pick">更换</span>`;
+  };
+  $('#cmp-slot-a').innerHTML = slot(c.a, 'A');
+  $('#cmp-slot-b').innerHTML = slot(c.b, 'B');
+
+  if (!c.a || !c.b) {
+    $('#cmp-sub').textContent = '同一相位，左右同屏';
+    $('#cmp-chart-title').textContent = '膝关节屈曲角';
+    $('#cmp-chart').innerHTML = '<div class="empty" style="margin:12px">先选两次记录，或直接用示例看效果</div>';
+    $('#cmp-legend').innerHTML = '';
+    $('#cmp-diff').innerHTML = '';
+    $('#cmp-tag-a').textContent = '';
+    $('#cmp-tag-b').textContent = '';
+    return;
+  }
+
+  const viewTag = (s) => `${viewText(s.result.view)}${s.result.view === 'oblique' && Number.isFinite(s.result.quality.viewYawDeg) ? ` ${s.result.quality.viewYawDeg}°` : ''}`;
+  $('#cmp-sub').textContent = `${stampOf(c.a.rec.at)} → ${stampOf(c.b.rec.at)} · 同一相位看骨骼与曲线`;
+  $('#cmp-tag-a').innerHTML = `<b>A</b>${esc(viewTag(c.a))}`;
+  $('#cmp-tag-b').innerHTML = `<b>B</b>${esc(viewTag(c.b))}`;
+
+  const box = $('#cmp-chart');
+  const ch = chartFor(c.a, c.b, c.joint, Math.max(280, Math.round(box.clientWidth || 320)));
+  $('#cmp-chart-title').textContent = ch.title;
+  box.innerHTML = ch.empty ? `<div class="empty" style="margin:12px">${esc(ch.empty)}</div>` : ch.svg;
+  $('#cmp-legend').innerHTML = ch.empty ? '' : `
+    <span><i style="background:#8e96a3"></i>A · ${dateOf(c.a.rec.at)}</span>
+    <span><i style="background:#2f6df0"></i>B · ${dateOf(c.b.rec.at)}</span>
+    ${c.joint === 'knee' ? '<span><i class="band-swatch"></i>参考区间</span>' : ''}
+    <span class="legend-hint">双侧中位数曲线</span>`;
+  $$('.chart-tools [data-cj]').forEach((b) => b.classList.toggle('on', b.dataset.cj === c.joint));
+
+  $('#cmp-diff').innerHTML = diffBlock(c.a, c.b);
+
+  drawCompare();
+  // 切页时 ResizeObserver 会在首帧之后才把画布尺寸从 1×1 改过来（并清空），
+  // 所以这里补两次重绘：一次紧跟布局，一次等尺寸稳定。
+  const redraw = () => {
+    cmpRendererA.resize();
+    cmpRendererB.resize();
+    drawCompare();
+  };
+  requestAnimationFrame(redraw);
+  setTimeout(redraw, 160);
+}
+
+['a', 'b'].forEach((w) => {
+  const el = $(`#cmp-slot-${w}`);
+  if (el) el.addEventListener('click', () => pickCompareSide(w));
+});
+$('#cmp-back').addEventListener('click', () => go(S.cmp.ret || 'me'));
+$('#cmp-to-report').addEventListener('click', () => go('report'));
+$('#cmp-play').addEventListener('click', () => {
+  const c = S.cmp;
+  if (!c.a || !c.b) { toast('先选两次记录'); return; }
+  if (c.playing) { cmpStop(); return; }
+  c.playing = true;
+  c.last = performance.now();
+  $('#cmp-play').textContent = '暂停';
+  const tick = (now) => {
+    if (!c.playing || S.page !== 'compare') { c.raf = 0; return; }
+    const dt = Math.min(90, now - c.last);
+    c.last = now;
+    c.phase = (c.phase + (dt / 1000) * 66.7) % 100; // 1.5 秒一个步态周期
+    const sl = $('#cmp-phase');
+    if (sl) sl.value = String(Math.round(c.phase));
+    drawCompare();
+    c.raf = requestAnimationFrame(tick);
+  };
+  c.raf = requestAnimationFrame(tick);
+});
+$('#cmp-phase').addEventListener('input', (e) => {
+  cmpStop();
+  S.cmp.phase = Number(e.target.value) || 0;
+  drawCompare();
+});
+$$('.chart-tools [data-cj]').forEach((b) => b.addEventListener('click', () => {
+  S.cmp.joint = b.dataset.cj;
+  renderCompare();
+}));
+
+// ---------------------------------------------------------------- 分享卡片
+let shareBlob = null;
+let shareUrl = null;
+
+function canvasToBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('导出图片失败'))), 'image/png');
+  });
+}
+
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    a.remove();
+  }, 900);
+}
+
+async function openShareCard() {
+  const r = S.run.result;
+  if (!r || !r.quality.sufficient) {
+    toast('先做一次能算分的跑步分析');
+    return;
+  }
+  try {
+    const canvas = buildShareCard({
+      result: r,
+      frames: S.run.frames,
+      fit: S.run.fit,
+      dateStr: new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }),
+    });
+    shareBlob = await canvasToBlob(canvas);
+    if (shareUrl) URL.revokeObjectURL(shareUrl);
+    shareUrl = URL.createObjectURL(shareBlob);
+    $('#share-img').src = shareUrl;
+    $('#share-view').hidden = false;
+    let canShare = false;
+    try {
+      const file = new File([shareBlob], 'achen-running.png', { type: 'image/png' });
+      canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+    } catch (e) { canShare = false; }
+    $('#share-share').hidden = !canShare;
+  } catch (e) {
+    toast('生成图片失败，可以先用「存为 PDF」', 3200);
+  }
+}
+
+$('#run-share').addEventListener('click', openShareCard);
+$('#share-close').addEventListener('click', () => { $('#share-view').hidden = true; });
+$('#share-view').addEventListener('click', (e) => {
+  if (e.target === $('#share-view')) $('#share-view').hidden = true;
+});
+$('#share-save').addEventListener('click', () => {
+  if (!shareBlob) return;
+  saveBlob(shareBlob, timestampName('achen-running-card', 'png'));
+  toast('已保存到相册/下载');
+});
+$('#share-share').addEventListener('click', async () => {
+  if (!shareBlob) return;
+  try {
+    const file = new File([shareBlob], 'achen-running.png', { type: 'image/png' });
+    await navigator.share({ files: [file], title: '我的跑姿分析' });
+  } catch (e) {
+    if (e && e.name !== 'AbortError') toast('分享失败，已改为保存图片');
+    if (!e || e.name !== 'AbortError') saveBlob(shareBlob, timestampName('achen-running-card', 'png'));
+  }
 });
 
 // ---------------------------------------------------------------- 历史
@@ -1695,13 +2000,30 @@ function renderHistoryTrend(list) {
   </div>`;
 }
 
+function compareEntry(list) {
+  const enough = list.length >= 2;
+  return `<div class="card">
+    <div class="card-head"><h3>两次对比</h3><span class="sub">骨骼 + 曲线同屏</span></div>
+    <div class="card-body">
+      <p class="p-sub" style="margin-top:0">改动作前后各测一次，同一相位并排看：评分、膝负荷、触地角、左右差异，直接看出有没有用。</p>
+      <button class="btn primary block sm" style="margin-top:10px" id="btn-open-cmp">${enough ? '选两次记录对比' : '用示例看对比'}</button>
+    </div>
+  </div>`;
+}
+
+function wireCompareEntry() {
+  const b = $('#btn-open-cmp');
+  if (b) b.addEventListener('click', defaultCompare);
+}
+
 function renderHistory() {
   const list = loadHistory();
   if (!list.length) {
-    $('#history-body').innerHTML = '<div class="empty">还没有记录。做完一次跑步分析会自动保存。</div>';
+    $('#history-body').innerHTML = compareEntry(list) + '<div class="empty">还没有记录。做完一次跑步分析会自动保存。</div>';
+    wireCompareEntry();
     return;
   }
-  $('#history-body').innerHTML = renderHistoryTrend(list) + list.map((h, i) => {
+  $('#history-body').innerHTML = compareEntry(list) + renderHistoryTrend(list) + list.map((h, i) => {
     const prev = list[i + 1];
     const d = prev && Number.isFinite(prev.score) && Number.isFinite(h.score) ? h.score - prev.score : NaN;
     const delta = Number.isFinite(d) && Math.abs(d) > 0.5
@@ -1717,6 +2039,7 @@ function renderHistory() {
       <button class="btn sm" data-load="${h.id}">查看</button>
     </div>`;
   }).join('');
+  wireCompareEntry();
   $$('#history-body [data-load]').forEach((b) => b.addEventListener('click', () => {
     const rec = loadHistory().find((x) => x.id === b.dataset.load);
     if (!rec) return;
@@ -1725,7 +2048,8 @@ function renderHistory() {
       lm: f.lm.map(([x, y]) => ({ x: x == null ? NaN : x, y: y == null ? NaN : y, z: 0, v: x == null ? 0 : 1 })),
     }));
     S.height = rec.height || 172;
-    S.view = rec.view;
+    // 斜向是自动判出来的结果，不是用户设置；载入时回到「自动」，让判定重新跑一遍
+    S.view = rec.view === 'oblique' ? 'auto' : rec.view;
     renderFields();
     setActiveSrc('import');
     const idx = loadHistory().findIndex((x) => x.id === rec.id);
@@ -1840,8 +2164,17 @@ function init() {
   renderTestList();
   renderHistory();
   runDemo(S.preset);
+
+  // 示例对比可以直接用链接分享/自测：?cmp=faultySagittal,optimalSagittal
+  const cmpParam = new URLSearchParams(location.search).get('cmp');
+  if (cmpParam) {
+    const [ka, kb] = cmpParam.split(',');
+    openCompare(demoSide(ka || 'faultySagittal'), demoSide(kb || 'optimalSagittal'), 'me');
+  }
+
   const p = location.hash.slice(1);
   if (p) go(p, { silent: true });
+  if (location.hash === '#compare' && (!S.cmp.a || !S.cmp.b)) defaultCompare();
 
   registerSW();
   trackModel();
@@ -1853,9 +2186,12 @@ function init() {
   window.addEventListener('resize', () => {
     runRenderer.resize();
     testRenderer.resize();
+    cmpRendererA.resize();
+    cmpRendererB.resize();
     clearTimeout(rt);
     rt = setTimeout(() => {
       if (S.run.frames) renderChart();
+      if (S.page === 'compare') drawCompare();
     }, 180);
   });
 }

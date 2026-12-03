@@ -23,9 +23,31 @@ export function analyzeSession(frames, opts = {}) {
   // 调用方若已自行平滑（例如需要同一份数据同时用于绘制），传 smooth:false 避免重复滤波。
   const smoothed = opts.smooth === false ? { frames, jumps: 0, rate: 0 } : smoothFrames(frames);
   const useFrames = smoothed.frames;
-  const pre = preprocess(useFrames, { fps: opts.fps });
-  const viewInfo = detectView(pre);
-  const view = autoView ? (viewInfo.view || 'sagittal') : (opts.view || 'sagittal');
+
+  // 先做一遍原始预处理，用来判断机位：斜 45° 时既不能当正面，也不该硬当侧面。
+  const preRaw = preprocess(useFrames, { fps: opts.fps });
+  const viewInfo = detectView(preRaw);
+
+  let view;
+  let yawDeg;
+  if (opts.view === 'oblique') {
+    // 显式指定斜向（例如重新载入一条斜向记录）：角度仍以画面反推为准
+    view = 'oblique';
+    yawDeg = viewInfo.view === 'oblique' ? viewInfo.yawDeg : 45;
+  } else if (autoView) {
+    view = viewInfo.view;
+    yawDeg = view === 'frontal' ? 0 : view === 'oblique' ? viewInfo.yawDeg : 90;
+  } else {
+    view = opts.view || 'sagittal';
+    yawDeg = view === 'frontal' ? 0 : 90;
+  }
+
+  // 斜向机位：水平方向被 cos(夹角) 压缩，按 1/cos 拉伸回去再算角度。
+  // 夹角越大校正越激进（噪声也被放大），所以上限 1.6（约 51°）。
+  const xScale = view === 'oblique' && viewInfo.view === 'oblique'
+    ? clamp(1 / Math.max(0.55, Math.cos((yawDeg * Math.PI) / 180)), 1, 1.6)
+    : 1;
+  const pre = xScale > 1.001 ? preprocess(useFrames, { fps: opts.fps, xScale }) : preRaw;
   const angles = computeFrameAngles(pre);
   const legLenCm = heightCm * LEG_LEN_RATIO;
 
@@ -66,6 +88,8 @@ export function analyzeSession(frames, opts = {}) {
       viewWidth: viewInfo.width,
       viewAuto: autoView,
       viewGuess: viewInfo.view,
+      oblique: view === 'oblique',
+      viewYawDeg: yawDeg,
       warnings: [],
     },
     metrics: {},
@@ -79,7 +103,10 @@ export function analyzeSession(frames, opts = {}) {
 
   if (coverage < 0.4) result.quality.warnings.push('关键点可见率偏低（<40%），请确保全身入镜且光线充足。');
   if (allCycles.length < 2) result.quality.warnings.push('检测到的完整步态周期少于 2 个，步频与对称性等指标不可靠。');
-  if (view === 'sagittal') result.quality.warnings.push('侧面视角无法评估膝内扣，需补拍正面视角。');
+  if (view === 'oblique') {
+    result.quality.warnings.push(`斜向拍摄（约 ${yawDeg}°）：跨步与膝角已按夹角做投影校正，趋势可用，绝对值仍可能有偏差。`);
+    result.quality.warnings.push('斜向视角无法可靠评估膝内扣与骨盆下沉，建议补拍正面。');
+  } else if (view === 'sagittal') result.quality.warnings.push('侧面视角无法评估膝内扣，需补拍正面视角。');
   else result.quality.warnings.push('正面视角无法评估跨步与触地角，需补拍侧面视角。');
 
   // ---- 逐侧指标 ----
@@ -238,14 +265,17 @@ export function analyzeSession(frames, opts = {}) {
     metrics.valgusDeg = NaN;
     metrics.pelvicDropDeg = NaN;
   }
+  metrics.viewYawDeg = yawDeg; // 0 = 正面、90 = 侧面，中间即斜向
 
   // ---- 步态曲线 ----
   result.series = buildSeries(pre, angles, cycles);
 
   // ---- 负荷 ----
-  const load = estimateLoad(metrics, { view, bodyMassKg: bodyMassKg || undefined });
+  // 斜向已做过投影校正，指标按矢状面处理；但它不是真正的正面，不计入膝内扣。
+  const sagittalLike = view === 'frontal' ? 'frontal' : 'sagittal';
+  const load = estimateLoad(metrics, { view: sagittalLike, bodyMassKg: bodyMassKg || undefined });
   load.ideal = idealLoad();
-  load.perSide = estimatePerSide(metrics, { view });
+  load.perSide = estimatePerSide(metrics, { view: sagittalLike });
   load.perSideRelative = {};
   for (const s of SIDES) {
     if (!load.perSide[s]) continue;
@@ -257,7 +287,7 @@ export function analyzeSession(frames, opts = {}) {
   result.load = load;
 
   // ---- 问题与方案 ----
-  result.faults = detectFaults(metrics, { view });
+  result.faults = detectFaults(metrics, { view: sagittalLike });
   result.plan = buildPlan(result.faults, metrics);
   result.score = overallScore(metrics, load, result.faults);
 

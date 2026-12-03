@@ -276,12 +276,14 @@ export function createRenderer(canvas) {
     if (opts.angles) {
       ctx.font = '10.5px ui-monospace, Menlo, monospace';
       ctx.textAlign = 'left';
+      // 斜向拍摄的数字是反投影后的估计值，加「≈」避免和画面上看到的夹角对不上
+      const ap = opts.approx ? '≈' : '';
       for (const side of ['left', 'right']) {
         const k = lm[side === 'left' ? LM.lKnee : LM.rKnee];
         const val = opts.angles.knee ? opts.angles.knee[side] : opts.angles[side];
         if (!k || !Number.isFinite(k.x) || !Number.isFinite(val)) continue;
         const q = map(k);
-        const t = `${val.toFixed(0)}°`;
+        const t = `${ap}${val.toFixed(0)}°`;
         const tw = ctx.measureText(t).width;
         badge(ctx, q.x + 12, q.y - 20, tw + 10, 15, 'rgba(12,15,20,.72)');
         ctx.fillStyle = '#fff';
@@ -289,7 +291,7 @@ export function createRenderer(canvas) {
       }
       if (Number.isFinite(opts.angles.trunk)) {
         const q = map(lm[LM.lShoulder]);
-        const txt = `躯干 ${opts.angles.trunk.toFixed(0)}°`;
+        const txt = `躯干 ${opts.approx ? '≈' : ''}${opts.angles.trunk.toFixed(0)}°`;
         const tw = ctx.measureText(txt).width;
         badge(ctx, q.x - tw - 16, q.y + 8, tw + 10, 15, 'rgba(12,15,20,.72)');
         ctx.fillStyle = '#fff';
