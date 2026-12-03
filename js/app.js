@@ -1,6 +1,6 @@
 // Achen Running · 应用主控
 import { analyzeSession } from './core/analyze.js';
-import { preprocess, normalizeFrames, LM } from './core/landmarks.js';
+import { preprocess, normalizeFrames, smoothFrames, LM } from './core/landmarks.js';
 import { computeFrameAngles, REFERENCE, bandScore } from './core/kinematics.js';
 import { synthesizeGait, DEMO_PRESETS } from './core/demoGait.js';
 import { analyzeTest, TESTS } from './core/tests.js';
@@ -144,8 +144,12 @@ function renderSourceNote() {
   const n = r.frames ? r.frames.length : 0;
   const dur = (r.durMs / 1000).toFixed(1);
   const kind = r.source === 'camera' ? '拍摄视频' : r.source === 'video' ? '导入视频' : '导入文件';
+  const cov = r.result && r.result.quality ? Math.round(r.result.quality.coverage * 100) : null;
+  const jr = r.result && r.result.quality ? r.result.quality.jumpRate : 0;
+  const track = cov == null ? ''
+    : `<span class="track-chip ${cov < 55 ? 'warn' : ''}">可见 ${cov}%${jr > 0.004 ? ` · 修跳 ${(jr * 100).toFixed(1)}%` : ''}</span>`;
   el.innerHTML = `<span class="dot-ok"></span>当前：<b>${esc(kind)}</b>
-    <span class="src-meta-inline">${esc(r.label || '未命名')} · ${dur}s · ${n} 帧</span>`;
+    <span class="src-meta-inline">${esc(r.label || '未命名')} · ${dur}s · ${n} 帧</span>${track}`;
 }
 
 function renderFields() {
@@ -193,6 +197,17 @@ $$('.src').forEach((btn) => {
   });
 });
 
+$('#btn-shot-tip').addEventListener('click', () => {
+  openSheet('怎么拍才看得准', [
+    { label: '侧面：看跨步、落地、上身角度', desc: '镜头垂直跑动方向', onTap: closeSheet },
+    { label: '正面：看膝盖内扣、骨盆水平', desc: '镜头正对跑者', onTap: closeSheet },
+    { label: '全身入镜，头顶到脚底留点余量', desc: '距离 4–6 米', onTap: closeSheet },
+    { label: '手机别手持，靠墙或放地上', desc: '镜头晃动会让触地判错', onTap: closeSheet },
+    { label: '连续跑 6–10 秒，别中途停下', desc: '至少要看得到 2 个完整步态', onTap: closeSheet },
+    { label: '光线均匀，别逆光；别穿太宽松的裤子', desc: '影响关键点识别', onTap: closeSheet },
+  ]);
+});
+
 function openPresetSheet() {
   openSheet('选择示例', Object.values(DEMO_PRESETS).map((p) => ({
     label: p.name,
@@ -232,11 +247,16 @@ function applyStageAspect(where, video) {
 runVideo.addEventListener('loadedmetadata', () => applyStageAspect('run', runVideo));
 testVideo.addEventListener('loadedmetadata', () => applyStageAspect('test', testVideo));
 
-function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, mediaKind = null, keepTime = false }) {
-  const norm = normalizeFrames(frames);
-  if (norm.length < 15) { toast('数据太少，至少需要 15 帧'); hideBusy('run'); return; }
+function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, mediaKind = null, keepTime = false, noSave = false }) {
+  const raw = normalizeFrames(frames);
+  if (raw.length < 15) { toast('数据太少，至少需要 15 帧'); hideBusy('run'); return; }
+  // 先平滑再分析：同一份数据同时用于绘制与计算，画面和曲线不会各说各话。
+  // 这里用「跳变修复 + 中值 3」，它保形；EMA 会把触地瞬间的膝角从 8° 削到 24°，不能用于指标。
+  const sm = smoothFrames(raw);
+  const norm = sm.frames;
   const r = S.run;
   const prevT = r.tMs;
+  r.track = { jumps: sm.jumps, jumpRate: sm.rate };
 
   const sameMedia = !!mediaUrl && runVideo.src === mediaUrl;
   r.frames = norm;
@@ -282,7 +302,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   }
 
   const result = analyzeSession(norm, {
-    view: S.view, heightCm: S.height, bodyMassKg: S.mass, source, label, fps,
+    view: S.view, heightCm: S.height, bodyMassKg: S.mass, source, label, fps, smooth: false,
   });
   r.result = result;
   r.pre = preprocess(norm, { fps });
@@ -295,10 +315,19 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   hintTimer = setTimeout(() => { if (tip) tip.style.opacity = '0'; }, 5200);
 
   renderSourceNote();
+  renderStance();
   renderJoints();
+  updateChips(r.angles && r.angles[0] ? {
+    knee: S.view === 'sagittal'
+      ? { left: r.angles[0].sides.left.kneeFlex, right: r.angles[0].sides.right.kneeFlex }
+      : { left: r.angles[0].sides.left.valgus, right: r.angles[0].sides.right.valgus },
+    hip: { left: r.angles[0].sides.left.hipFlex, right: r.angles[0].sides.right.hipFlex },
+    ankle: { left: r.angles[0].sides.left.ankleDorsi, right: r.angles[0].sides.right.ankleDorsi },
+    trunk: r.angles[0].trunkLean,
+  } : null, 'left');
   renderChart();
   renderSummary();
-  if (!keepTime) saveHistory();
+  if (!keepTime && !noSave) saveHistory();
   if (S.page === 'report') renderReport();
 
   setPlay(true);
@@ -411,12 +440,24 @@ function drawRun() {
   }[joint];
 
   const useVideo = !!r.mediaUrl && videoReady(runVideo);
+  const sag = S.view === 'sagittal';
+  const angles = a ? {
+    knee: sag
+      ? { left: a.sides.left.kneeFlex, right: a.sides.right.kneeFlex }
+      : { left: a.sides.left.valgus, right: a.sides.right.valgus },
+    hip: { left: a.sides.left.hipFlex, right: a.sides.right.hipFlex },
+    ankle: { left: a.sides.left.ankleDorsi, right: a.sides.right.ankleDorsi },
+    trunk: a.trunkLean,
+  } : null;
+  const arcFocus = sag && ['knee', 'hip', 'ankle'].includes(joint) ? joint : null;
 
   r.lastMap = runRenderer.draw(fr, {
     video: useVideo ? runVideo : null,
     fit: r.fit,
     groundY: r.pre ? Math.max(r.pre.ground.left, r.pre.ground.right) + 0.012 : null,
-    angles: a ? { left: a.sides.left.kneeFlex, right: a.sides.right.kneeFlex, trunk: a.trunkLean } : null,
+    angles,
+    arcs: angles,
+    arcFocus,
     stanceSide: st ? st.side : null,
     sideLoad: r.result && r.result.load && r.result.load.perSide
       ? { left: r.result.load.perSide.left && r.result.load.perSide.left.kli, right: r.result.load.perSide.right && r.result.load.perSide.right.kli }
@@ -476,6 +517,26 @@ function seekTo(tMs, pause = true) {
   drawRun();
 }
 
+let fsOn = false;
+function toggleFullscreen() {
+  const stage = $('#run-stage');
+  if (!stage) return;
+  fsOn = !fsOn;
+  stage.classList.toggle('fs', fsOn);
+  document.body.style.overflow = fsOn ? 'hidden' : '';
+  const btn = $('#run-fs');
+  if (btn) {
+    btn.innerHTML = fsOn
+      ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>'
+      : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>';
+    btn.setAttribute('aria-label', fsOn ? '退出放大' : '放大画面');
+  }
+  lastRunTick = performance.now();
+  setTimeout(() => { runRenderer.resize(); drawRun(); }, 60);
+}
+$('#run-fs').addEventListener('click', toggleFullscreen);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && fsOn) toggleFullscreen(); });
+
 $('#run-play').addEventListener('click', () => {
   if (!S.run.frames) return;
   setPlay(!S.run.playing);
@@ -488,6 +549,7 @@ $('#run-scrub').addEventListener('input', (e) => {
 // 点击画布上的关节
 $('#run-canvas').addEventListener('click', (e) => {
   const r = S.run;
+  if (fsOn) { setPlay(!r.playing); return; } // 放大模式下点画面就是播放/暂停
   if (!r.frames || !r.lastMap) return;
   const rect = e.currentTarget.getBoundingClientRect();
   const px = e.clientX - rect.left;
@@ -533,12 +595,44 @@ function jointList() {
   return S.view === 'frontal' ? JOINTS_FRN : JOINTS_SAG;
 }
 
+/** 支撑期时间条：一眼看出左右脚何时着地，点击可直接跳转 */
+function renderStance() {
+  const box = $('#run-stance');
+  if (!box) return;
+  const r = S.run;
+  const cs = r.result && r.result.contacts ? r.result.contacts : [];
+  if (!cs.length || !r.durMs) { box.hidden = true; return; }
+  box.hidden = false;
+  for (const side of ['left', 'right']) {
+    const lane = box.querySelector(`.lane[data-side="${side}"]`);
+    if (!lane) continue;
+    lane.innerHTML = cs
+      .filter((c) => c.side === side)
+      .map((c) => {
+        const a = clamp((c.tdT - r.t0) / r.durMs, 0, 1);
+        const b = clamp((c.toT - r.t0) / r.durMs, 0, 1);
+        return `<i style="left:${(a * 100).toFixed(2)}%;width:${Math.max(0.4, (b - a) * 100).toFixed(2)}%"></i>`;
+      })
+      .join('');
+  }
+}
+
+$('#run-stance').addEventListener('click', (e) => {
+  const r = S.run;
+  if (!r.frames) return;
+  const rect = e.currentTarget.getBoundingClientRect();
+  const ratio = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+  seekTo(ratio * r.durMs, true);
+});
+
 function renderJoints() {
   const list = jointList();
   if (!list.some((j) => j.key === S.run.joint)) S.run.joint = list[0].key;
   $('#run-joints').innerHTML = list.map((j) => `
-    <button class="chip ${S.run.joint === j.key ? 'on' : ''}" data-joint="${j.key}">${j.name}</button>`).join('');
-  $$('#run-joints .chip').forEach((c) => c.addEventListener('click', () => {
+    <button class="chip ${S.run.joint === j.key ? 'on' : ''}" data-joint="${j.key}">${j.name}<b class="chip-v"></b></button>`).join('');
+  const chips = $$('#run-joints .chip');
+  S.run.chipEls = chips.map((el) => ({ key: el.dataset.joint, b: el.querySelector('.chip-v') }));
+  chips.forEach((c) => c.addEventListener('click', () => {
     S.run.joint = c.dataset.joint;
     renderJoints();
     renderChart();
@@ -659,6 +753,21 @@ function timeLabels(durMs) {
   const out = [];
   for (let i = 0; i < n; i++) out.push(`${((sec * i) / (n - 1)).toFixed(1)}s`);
   return out;
+}
+
+/** 把当前帧的角度写到关节按钮上 */
+function updateChips(angles, side) {
+  const els = S.run.chipEls;
+  if (!els || !angles) return;
+  for (const c of els) {
+    let v = NaN;
+    if (c.key === 'trunk') v = angles.trunk;
+    else if (c.key === 'pelvis') v = S.run.angles && S.run.angles[clamp(S.run.idx, 0, S.run.angles.length - 1)]
+      ? S.run.angles[clamp(S.run.idx, 0, S.run.angles.length - 1)].pelvicTilt : NaN;
+    else if (angles[c.key]) v = angles[c.key][side];
+    const txt = Number.isFinite(v) ? `${Math.round(v)}°` : '';
+    if (c.b.textContent !== txt) c.b.textContent = txt;
+  }
 }
 
 let hovering = false;
@@ -1393,6 +1502,7 @@ function buildCtx() {
   const now = new Date();
   return {
     run: S.run.result,
+    prev: S.run.prev || null,
     tests: S.done,
     height: S.height,
     dateStr: `${now.getFullYear()}/${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
@@ -1401,6 +1511,9 @@ function buildCtx() {
 
 function renderReport() {
   const ctx = buildCtx();
+  // 报告里的曲线按实际容器宽度渲染，窄屏上文字才不会被缩到看不清
+  const rw = $('#report-body') ? $('#report-body').clientWidth : 0;
+  ctx.chartWidth = rw > 0 ? Math.max(280, Math.round(rw) - 36) : 620;
   const hasAny = ctx.run || Object.keys(ctx.tests).length;
   $('#report-sub').textContent = hasAny ? '根据你的跑步与测试数据生成' : '先做一次分析吧';
   $('#report-body').innerHTML = reportHTML(ctx);
@@ -1437,6 +1550,8 @@ function saveHistory() {
   if (r.source === 'demo') return;
   if (!r.result.quality.sufficient) return;
   const list = loadHistory();
+  const prev = list[0] || null;
+  S.run.prev = prev;
   list.unshift({
     id: String(Date.now()),
     at: Date.now(),
@@ -1481,7 +1596,8 @@ function renderHistory() {
     S.view = rec.view;
     renderFields();
     setActiveSrc('import');
-    loadRunFrames(frames, { label: rec.label, source: 'import', fps: 30, mediaUrl: null, mediaKind: null });
+    S.run.prev = null;
+    loadRunFrames(frames, { label: rec.label, source: 'import', fps: 30, mediaUrl: null, mediaKind: null, noSave: true });
     go('run');
     toast('已载入历史记录');
   }));

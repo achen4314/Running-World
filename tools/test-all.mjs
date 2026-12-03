@@ -6,8 +6,11 @@
 import { analyzeSession } from '../js/core/analyze.js';
 import { synthesizeGait, DEMO_PRESETS } from '../js/core/demoGait.js';
 import { analyzeTest, TESTS } from '../js/core/tests.js';
+import { detectContacts } from '../js/core/gait.js';
 import { TEST_DEMOS } from '../js/core/demoTest.js';
-import { normalizeFrames } from '../js/core/landmarks.js';
+import { normalizeFrames, smoothFrames, preprocess } from '../js/core/landmarks.js';
+import { computeFrameAngles } from '../js/core/kinematics.js';
+import { dist } from '../js/core/geom.js';
 
 let pass = 0;
 let fail = 0;
@@ -57,6 +60,55 @@ for (const t of TESTS) {
     const reps = r.metrics.find((m) => m.key === 'reps');
     ok('动作计数 > 0', reps && reps.value > 0, `${reps?.value} 次`);
   }
+}
+
+console.log('\n== 关键点平滑 ==');
+{
+  const { frames } = synthesizeGait(DEMO_PRESETS.faultySagittal.params);
+  const raw = normalizeFrames(frames);
+
+  const kneeAtTD = (fr) => {
+    const pre = preprocess(fr, { fps: 30 });
+    const ang = computeFrameAngles(pre);
+    const cs = detectContacts(pre, 'left');
+    return { n: cs.length, td: cs.map((c) => c.tdIdx), knee: cs.map((c) => ang[c.tdIdx].sides.left.kneeFlex) };
+  };
+
+  const base = smoothFrames(raw);
+  ok('平滑不改变帧数', base.frames.length === raw.length, `${base.frames.length}`);
+
+  // 保形：触地时刻与触地膝角不能被滤波器带偏
+  const a0 = kneeAtTD(raw);
+  const a1 = kneeAtTD(base.frames);
+  ok('触地次数不变', a1.n === a0.n, `${a0.n} → ${a1.n}`);
+  const maxShift = Math.max(...a0.td.map((v, i) => Math.abs(v - (a1.td[i] ?? v))));
+  ok('触地时刻不漂移', maxShift <= 1, `最大位移 ${maxShift} 帧`);
+  const maxKneeDiff = Math.max(...a0.knee.map((v, i) => Math.abs(v - (a1.knee[i] ?? v))));
+  ok('触地膝角不失真', maxKneeDiff <= 4, `最大差 ${maxKneeDiff.toFixed(1)}°`);
+
+  // 跳变修复
+  const bad = raw.map((f) => ({ t: f.t, lm: f.lm.map((p) => ({ ...p })) }));
+  const mid = Math.floor(bad.length / 2);
+  bad[mid].lm[25] = { x: raw[mid].lm[25].x + 0.22, y: raw[mid].lm[25].y - 0.18, z: 0, v: 0.9 };
+  const fixed = smoothFrames(bad);
+  ok('检出跳变', fixed.jumps >= 1, `jumps=${fixed.jumps}`);
+  ok('跳变点被拉回合理位置', dist(fixed.frames[mid].lm[25], raw[mid].lm[25]) < 0.08,
+    `${dist(fixed.frames[mid].lm[25], raw[mid].lm[25]).toFixed(3)}`);
+
+  // 绘制用的轻 EMA 才是负责"降抖"的那一层
+  const step = (fr) => {
+    const a = computeFrameAngles(preprocess(fr, { fps: 30 }));
+    let m = 0;
+    for (let i = 1; i < a.length; i++) m = Math.max(m, Math.abs(a[i].sides.left.kneeFlex - a[i - 1].sides.left.kneeFlex));
+    return m;
+  };
+  const show = smoothFrames(raw, { ema: 0.5 }).frames;
+  ok('绘制层平滑能压住单帧跳变', step(show) < step(raw) * 0.85, `${step(raw).toFixed(1)}° → ${step(show).toFixed(1)}°`);
+
+  // 平滑后仍应通过同一套分析
+  const r = analyzeSession(base.frames, { view: 'sagittal', heightCm: 172, source: 'demo' });
+  ok('平滑后仍能切出周期', r.quality.cycles >= 2, `${r.quality.cycles}`);
+  ok('平滑后负荷仍高于参考', r.load.kli > r.load.ideal.kli + 10, `+${(r.load.kli - r.load.ideal.kli).toFixed(0)}%`);
 }
 
 console.log(`\n== 结果：${pass} 通过，${fail} 失败 ==`);

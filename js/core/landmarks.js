@@ -69,6 +69,101 @@ export function normalizeFrames(raw) {
 }
 
 /**
+ * 关键点平滑 + 跳变修复
+ *
+ * 两件事分开做，因为它们的代价不一样：
+ *  1) 跳变修复：某一帧把膝盖认到别处 → 用前后均值替换。只有明显错误才动，安全。
+ *  2) 时间滤波：
+ *     - 分析用「中值 3」：能去掉单帧毛刺，又不会削掉触地瞬间那种尖锐的峰谷，
+ *       触地时刻与触地膝角都跟原始数据对得上（EMA 会把 8° 削成 24°，不能用于指标）。
+ *     - 绘制用「中值 3 + 轻 EMA」：骨架更稳，看起来不抖。
+ */
+export function smoothFrames(frames, opts = {}) {
+  const n = frames.length;
+  const emaAlpha = opts.ema == null ? 0 : opts.ema; // 0 = 不做 EMA（分析用）
+  if (n < 3) return { frames, jumps: 0, rate: 0 };
+
+  // 用腿长做尺度参考，阈值不随拍摄距离变化
+  const seg = [];
+  for (const f of frames) {
+    for (const s of SIDES) {
+      const idx = SIDE_IDX[s];
+      const hp = f.lm[idx.hip];
+      const kn = f.lm[idx.knee];
+      const an = f.lm[idx.ankle];
+      if (!hp || !kn || !an || hp.v < 0.3 || kn.v < 0.3 || an.v < 0.3) continue;
+      const v = dist(hp, kn) + dist(kn, an);
+      if (Number.isFinite(v) && v > 0) seg.push(v);
+    }
+  }
+  const legLen = percentile(seg, 0.9) || 0.2;
+  const tol = legLen * (opts.jumpTol || 0.45);
+
+  const work = frames.map((f) => ({ t: f.t, lm: f.lm.map((p) => ({ x: p.x, y: p.y, z: p.z, v: p.v })) }));
+
+  // ---- 1) 跳变修复 ----
+  let jumps = 0;
+  for (let i = 1; i < n - 1; i++) {
+    for (let k = 0; k < LM_COUNT; k++) {
+      const cur = frames[i].lm[k];
+      const prev = frames[i - 1].lm[k];
+      const next = frames[i + 1].lm[k];
+      if (!cur || !prev || !next) continue;
+      if (![cur.x, prev.x, next.x, cur.y, prev.y, next.y].every(Number.isFinite)) continue;
+      const dPrev = dist(cur, prev);
+      const dNext = dist(cur, next);
+      const dPN = dist(prev, next);
+      if (dPrev > tol && dNext > tol && dPN < tol * 0.8) {
+        work[i].lm[k] = {
+          x: (prev.x + next.x) / 2,
+          y: (prev.y + next.y) / 2,
+          z: cur.z || 0,
+          v: Math.min(cur.v == null ? 1 : cur.v, 0.35),
+        };
+        jumps++;
+      }
+    }
+  }
+
+  // ---- 2) 中值 3（保形） ----
+  const med = work.map((f) => ({ t: f.t, lm: f.lm.map((p) => ({ ...p })) }));
+  for (let i = 1; i < n - 1; i++) {
+    for (let k = 0; k < LM_COUNT; k++) {
+      const a = work[i - 1].lm[k];
+      const b = work[i].lm[k];
+      const c = work[i + 1].lm[k];
+      if (!a || !b || !c) continue;
+      if (![a.x, b.x, c.x].every(Number.isFinite)) continue;
+      const xs = [a.x, b.x, c.x].sort((p, q) => p - q);
+      const ys = [a.y, b.y, c.y].sort((p, q) => p - q);
+      med[i].lm[k] = { x: xs[1], y: ys[1], z: b.z, v: b.v };
+    }
+  }
+
+  // ---- 3) 可选轻 EMA（只给绘制用，不加相位补偿也不影响指标） ----
+  if (!emaAlpha) {
+    return { frames: med, jumps, rate: n ? jumps / (n * LM_COUNT) : 0 };
+  }
+  const out = med.map((f) => ({ t: f.t, lm: f.lm.map((p) => ({ ...p })) }));
+  for (let i = 1; i < n; i++) {
+    for (let k = 0; k < LM_COUNT; k++) {
+      const cur = med[i].lm[k];
+      const prev = out[i - 1].lm[k];
+      if (!cur || !prev) continue;
+      if (!Number.isFinite(cur.x) || !Number.isFinite(prev.x)) continue;
+      if ((cur.v ?? 1) < 0.25) continue;
+      out[i].lm[k] = {
+        x: prev.x * (1 - emaAlpha) + cur.x * emaAlpha,
+        y: prev.y * (1 - emaAlpha) + cur.y * emaAlpha,
+        z: cur.z,
+        v: cur.v,
+      };
+    }
+  }
+  return { frames: out, jumps, rate: n ? jumps / (n * LM_COUNT) : 0 };
+}
+
+/**
  * 预处理：尺度归一化 + 坐标系翻转 + 地面参考
  * 输出坐标单位 = 「腿长」（thigh + shank），原点在髋中点正下方地面，y 向上。
  * 这样角度与长度指标都不受相机距离影响。

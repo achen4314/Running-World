@@ -46,7 +46,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
   <div class="card source-card">
     <div class="card-head">
       <h3>数据来源</h3>
-      <span class="sub" id="run-src-hint">示例可直接体验</span>
+      <button class="link-btn" id="btn-shot-tip" style="margin-left:0">怎么拍</button>
     </div>
 
     <div class="src-grid">
@@ -111,6 +111,9 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
         <span class="pill ghost" id="run-phase">—</span>
       </div>
       <div class="stage-tip" id="run-tip">点画面上任意关节，下方曲线会跟着切换</div>
+      <button class="stage-fs" id="run-fs" aria-label="放大画面">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+      </button>
       <div class="stage-busy" id="run-busy" hidden>
         <div class="busy-inner">
           <div class="busy-title" id="run-busy-title">正在加载姿态模型</div>
@@ -126,6 +129,11 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
       </button>
       <input type="range" id="run-scrub" min="0" max="1000" value="0" step="1" />
       <span class="time" id="run-time">0.00s</span>
+    </div>
+    <div class="stance" id="run-stance" hidden>
+      <div class="lane" data-side="left"></div>
+      <div class="lane" data-side="right"></div>
+      <i class="play-head" id="stance-head"></i>
     </div>
     <div class="chips" id="run-joints"></div>
   </div>

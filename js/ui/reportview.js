@@ -1,6 +1,6 @@
 // 普氏报告：面向普通用户的结果呈现
-import { REFERENCE } from '../core/kinematics.js';
-import { bandScore } from '../core/kinematics.js';
+import { REFERENCE, bandScore } from '../core/kinematics.js';
+import { lineChart } from './charts.js';
 
 const f = (v, d = 0) => (Number.isFinite(v) ? v.toFixed(d) : '—');
 const lv = (s) => (s >= 85 ? 'good' : s >= 60 ? 'warn' : 'bad');
@@ -124,6 +124,62 @@ export function overallLine(score) {
   return '落地与支撑方式让膝关节承受了明显偏高的负荷，建议先改前两项，别急着加跑量。';
 }
 
+/** 左右腿逐项对照：这些指标同源同误差，差值是相对指标，比绝对值更可信 */
+function perSideRows(run) {
+  const ps = run && run.perSide ? run.perSide : null;
+  if (!ps || !ps.left || !ps.right) return [];
+  const frontal = run.view === 'frontal';
+  const defs = frontal
+    ? [
+      ['膝内扣', 'valgusDeg', '°', 1],
+      ['触地时间', 'contactTimeMs', 'ms', 0],
+      ['支撑期峰值膝屈', 'kneeFlexPeakStance', '°', 0],
+    ]
+    : [
+      ['落地前置', 'overstridePct', '% 腿长', 1],
+      ['触地膝角', 'kneeFlexTD', '°', 1],
+      ['支撑期峰值膝屈', 'kneeFlexPeakStance', '°', 1],
+      ['触地时间', 'contactTimeMs', 'ms', 0],
+      ['足部倾角', 'footStrikeAngle', '°', 1],
+    ];
+  return defs.map(([label, key, unit, d]) => {
+    const a = ps.left[key];
+    const b = ps.right[key];
+    const diff = Number.isFinite(a) && Number.isFinite(b) ? a - b : NaN;
+    return { label, unit, d, left: a, right: b, diff };
+  }).filter((r) => Number.isFinite(r.left) || Number.isFinite(r.right));
+}
+
+function compareBlock(prev, run) {
+  if (!prev || !run) return '';
+  const rows = [
+    ['跑姿评分', prev.score, run.score, 0, 'higher'],
+    ['膝负荷指数', prev.kli, run.load.kli, 0, 'lower'],
+    ['步频', prev.cadence, run.metrics.cadence, 0, 'range'],
+    ['待调整项', prev.faults, run.faults.length, 0, 'lower'],
+  ].filter(([, a, b]) => Number.isFinite(a) && Number.isFinite(b));
+  if (!rows.length) return '';
+  const when = new Date(prev.at).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
+  return `<h3>和上次比（${when}）</h3>
+    <table class="cmp">
+      <thead><tr><th>项目</th><th>上次</th><th>这次</th><th>变化</th></tr></thead>
+      <tbody>
+        ${rows.map(([label, a, b, , dir]) => {
+          const d = b - a;
+          let cls = 'flat';
+          if (Math.abs(d) > 0.01) {
+            if (dir === 'higher') cls = d > 0 ? 'down' : 'up';
+            else if (dir === 'lower') cls = d > 0 ? 'up' : 'down';
+            else cls = 'flat';
+          }
+          return `<tr><td>${label}</td><td class="num">${f(a, 0)}</td><td class="num">${f(b, 0)}</td>
+            <td class="num ${cls}">${d > 0 ? '+' : ''}${f(d, 0)}</td></tr>`;
+        }).join('')}
+      </tbody>
+    </table>
+    <p class="cmp-note">同一机位、同一速度下的对比才有意义；换了拍摄条件，数值波动可能来自拍摄而不是动作。</p>`;
+}
+
 export function reportHTML(ctx) {
   const { run, tests, height, dateStr } = ctx;
   const has = !!run;
@@ -134,6 +190,21 @@ export function reportHTML(ctx) {
   const causes = plainCauses(run);
   const adv = advices(run);
   const testList = Object.values(tests || {});
+  const sides = has ? perSideRows(run) : [];
+  const q = run ? run.quality : null;
+  const kneeCurve = has && run.series && run.series.kneeFlex
+    ? lineChart({
+      width: Math.max(280, Math.round(ctx.chartWidth || 620)),
+      height: 176,
+      series: [
+        { label: '左', color: '#2f6df0', values: run.series.kneeFlex.left },
+        { label: '右', color: '#8a5cf0', values: run.series.kneeFlex.right },
+      ].filter((x) => x.values && x.values.length),
+      band: { lo: REFERENCE.kneeFlexTD.good[0], hi: REFERENCE.kneeFlexPeakStance.good[1] },
+      xLabels: ['0%', '25%', '50%', '75%', '100%'],
+      yUnit: '膝关节屈曲角 °',
+    })
+    : '';
 
   const m = run ? run.metrics : {};
   const perf = has ? [
@@ -171,6 +242,24 @@ export function reportHTML(ctx) {
         </div>`).join('')}
     </div>` : ''}
 
+    ${kneeCurve ? `<h3>一个步态周期里的膝角变化</h3>
+      <div class="report-chart">${kneeCurve}</div>
+      <p class="chart-cap">横轴是一个完整步态周期（0% 为触地）。绿色区间是常见参考范围，两条线分别是左右腿。</p>` : ''}
+
+    ${sides.length ? `<h3>左右腿对照</h3>
+      <table class="cmp">
+        <thead><tr><th>项目</th><th>左</th><th>右</th><th>差值</th></tr></thead>
+        <tbody>
+          ${sides.map((r) => `<tr>
+            <td>${r.label}</td>
+            <td class="num">${f(r.left, r.d)}${r.unit ? ` ${r.unit}` : ''}</td>
+            <td class="num">${f(r.right, r.d)}${r.unit ? ` ${r.unit}` : ''}</td>
+            <td class="num ${Math.abs(r.diff) > (r.unit === 'ms' ? 25 : 6) ? 'up' : 'flat'}">${r.diff > 0 ? '+' : ''}${f(r.diff, r.d)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+      <p class="cmp-note">两侧由同一段视频估算，误差同源，看差值比看绝对值更可靠。</p>` : ''}
+
     ${risks.length ? `<h3>需要留意的风险点</h3>
       ${risks.map((r) => `<div class="risk"><b>${r[0]}</b><span>${r[1]}</span></div>`).join('')}` : ''}
 
@@ -191,8 +280,15 @@ export function reportHTML(ctx) {
           <p>${t.summary}</p>
         </div>`).join('')}` : ''}
 
+    ${compareBlock(ctx.prev, run)}
+
     <h3>建议节奏</h3>
     <p>先改一到两件事，别同时改步频和落地方式——不然不知道是哪一项起了作用。周跑量增幅控制在 10% 以内，两周后用同样的机位、同样的速度再拍一次对比。</p>
+
+    ${q ? `<p class="cmp-note" style="margin-top:14px">
+      数据可信度：${q.frames} 帧 · 完整周期 ${q.cycles} 个 · 全身可见率 ${Math.round(q.coverage * 100)}%${q.jumpRate > 0.003 ? ` · 修正跳变 ${(q.jumpRate * 100).toFixed(1)}%` : ''}。
+      ${q.limited ? '样本偏少，结论仅供趋势参考。' : ''}
+    </p>` : ''}
 
     <div class="report-foot">
       本报告基于手机视频的关节点估计生成，用于了解自己的动作习惯与负荷趋势，不作为疾病诊断依据。
@@ -228,6 +324,22 @@ export function reportMarkdown(ctx) {
     L.push(`- 负荷指数：膝 ${f(run.load.kli, 0)} / 髌股 ${f(run.load.pfi, 0)} / 冲击 ${f(run.load.imp, 0)}（100 为参考值）`);
     L.push('');
   }
+  const sides = run ? perSideRows(run) : [];
+  if (sides.length) {
+    L.push('## 左右腿对照');
+    L.push('| 项目 | 左 | 右 | 差值 |');
+    L.push('| --- | --- | --- | --- |');
+    sides.forEach((r) => L.push(`| ${r.label} | ${f(r.left, r.d)} ${r.unit} | ${f(r.right, r.d)} ${r.unit} | ${r.diff > 0 ? '+' : ''}${f(r.diff, r.d)} |`));
+    L.push('');
+  }
+  if (ctx.prev && run) {
+    L.push('## 和上次比');
+    L.push(`- 评分 ${f(ctx.prev.score, 0)} → ${f(run.score, 0)}`);
+    L.push(`- 膝负荷 ${f(ctx.prev.kli, 0)} → ${f(run.load.kli, 0)}`);
+    L.push(`- 步频 ${f(ctx.prev.cadence, 0)} → ${f(run.metrics.cadence, 0)}`);
+    L.push('');
+  }
+
   const risks = plainRisks(run);
   if (risks.length) {
     L.push('## 需要留意的风险点');
@@ -252,7 +364,11 @@ export function reportMarkdown(ctx) {
     testList.forEach((t) => L.push(`- ${t.name}：${t.score.toFixed(0)} 分（${t.levelText}）—— ${t.summary}`));
     L.push('');
   }
-  L.push('---');
+  if (run) {
+    const q = run.quality;
+    L.push('---');
+    L.push(`数据可信度：${q.frames} 帧 · 完整周期 ${q.cycles} 个 · 全身可见率 ${Math.round(q.coverage * 100)}%`);
+  }
   L.push('本报告用于了解动作习惯与负荷趋势，不作为疾病诊断依据。');
   return L.join('\n');
 }

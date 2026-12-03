@@ -1,6 +1,6 @@
 // 分析管线：帧 → 指标 → 负荷 → 问题 → 方案
 import { median, mean, stdev, clamp, sampleAt } from './geom.js';
-import { preprocess, SIDES, SIDE_IDX, LM } from './landmarks.js';
+import { preprocess, SIDES, SIDE_IDX, LM, smoothFrames } from './landmarks.js';
 import { computeFrameAngles } from './kinematics.js';
 import { detectContacts, buildCycles, resampleCycle, CYCLE_POINTS } from './gait.js';
 import { estimateLoad, estimatePerSide, idealLoad } from './loadModel.js';
@@ -17,7 +17,11 @@ export function analyzeSession(frames, opts = {}) {
     label = '',
   } = opts;
 
-  const pre = preprocess(frames, { fps: opts.fps });
+  // 默认在分析前做一次关键点平滑 + 跳变修复；
+  // 调用方若已自行平滑（例如需要同一份数据同时用于绘制），传 smooth:false 避免重复滤波。
+  const smoothed = opts.smooth === false ? { frames, jumps: 0, rate: 0 } : smoothFrames(frames);
+  const useFrames = smoothed.frames;
+  const pre = preprocess(useFrames, { fps: opts.fps });
   const angles = computeFrameAngles(pre);
   const legLenCm = heightCm * LEG_LEN_RATIO;
 
@@ -54,6 +58,7 @@ export function analyzeSession(frames, opts = {}) {
       cyclesRight: cycles.right.length,
       sufficient: allCycles.length >= 1 && coverage > 0.3,
       limited: !(allCycles.length >= 2 && coverage > 0.45),
+      jumpRate: smoothed.rate,
       warnings: [],
     },
     metrics: {},

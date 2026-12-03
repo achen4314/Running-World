@@ -186,7 +186,8 @@ export function lineChart(opts) {
     g += `<rect class="hit" x="${pad.l}" y="${pad.t}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:ew-resize"/>`;
   }
 
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" style="height:${H}px;width:100%"
+  const sizeStyle = opts.autoHeight ? 'width:100%;height:auto' : `height:${H}px;width:100%`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" style="${sizeStyle}"
     data-w="${W}" data-h="${H}" data-padl="${pad.l}" data-padr="${pad.r}" data-padt="${pad.t}" data-padb="${pad.b}"
     data-lo="${lo}" data-hi="${hi}" data-n="${n}">${g}</svg>`;
 }

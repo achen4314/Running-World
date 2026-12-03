@@ -9,6 +9,36 @@ const COL = {
   grid: 'rgba(255,255,255,.06)',
 };
 
+/** 圆角小底板，让文字在任何背景上都读得清 */
+function badge(ctx, x, y, w, h, fill) {
+  const r = 4;
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** 在顶点 B 处画 A-B-C 的夹角弧线 */
+function drawArc(ctx, A, B, C, radius, color) {
+  const a1 = Math.atan2(A.y - B.y, A.x - B.x);
+  const a2 = Math.atan2(C.y - B.y, C.x - B.x);
+  let diff = a2 - a1;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.globalAlpha = 0.9;
+  ctx.beginPath();
+  ctx.arc(B.x, B.y, radius, a1, a1 + diff, diff < 0);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
 const loadColor = (kli) => (kli == null ? COL.bone : kli > 125 ? COL.bad : kli > 108 ? COL.warn : COL.good);
 
 export function createRenderer(canvas) {
@@ -143,8 +173,10 @@ export function createRenderer(canvas) {
       }
     }
 
-    // 骨骼
+    // 骨骼：先画一层深色描边，再画亮色本体。
+    // 视频背景可能是白墙、天空或浅色地面，纯亮色线条会直接糊掉。
     ctx.lineCap = 'round';
+    const drawn = [];
     for (const [a, b] of EDGES) {
       const pa = lm[a];
       const pb = lm[b];
@@ -153,15 +185,27 @@ export function createRenderer(canvas) {
       const isRight = a % 2 === 0 && a >= 23;
       const isStanceLeg = stanceSide && ((stanceSide === 'left' && isLeft) || (stanceSide === 'right' && isRight));
       const vis = Math.min(pa.v ?? 1, pb.v ?? 1);
-      const highlight = isStanceLeg && opts.highlightStance;
-      ctx.strokeStyle = highlight ? sideColor[stanceSide] : `rgba(232,236,241,${0.3 + 0.6 * vis})`;
-      ctx.lineWidth = highlight ? 4.4 : 3;
-      const A = map(pa);
-      const B = map(pb);
+      drawn.push({ A: map(pa), B: map(pb), vis, highlight: isStanceLeg && opts.highlightStance });
+    }
+
+    for (const d of drawn) {
+      ctx.strokeStyle = `rgba(9,11,15,${0.22 + 0.28 * d.vis})`;
+      ctx.lineWidth = (d.highlight ? 6 : 5) + 1.4;
       ctx.beginPath();
-      ctx.moveTo(A.x, A.y);
-      ctx.lineTo(B.x, B.y);
+      ctx.moveTo(d.A.x, d.A.y);
+      ctx.lineTo(d.B.x, d.B.y);
       ctx.stroke();
+    }
+    for (const d of drawn) {
+      const base = d.highlight ? sideColor[stanceSide] : '#eef2f7';
+      ctx.globalAlpha = 0.45 + 0.55 * d.vis;
+      ctx.strokeStyle = base;
+      ctx.lineWidth = d.highlight ? 4.2 : 2.8;
+      ctx.beginPath();
+      ctx.moveTo(d.A.x, d.A.y);
+      ctx.lineTo(d.B.x, d.B.y);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
     }
 
     // 关节
@@ -171,29 +215,60 @@ export function createRenderer(canvas) {
       const p = lm[i];
       if (!p || !Number.isFinite(p.x)) continue;
       const q = map(p);
+      const vis = p.v ?? 1;
       const isKnee = i === LM.lKnee || i === LM.rKnee;
       const isStanceKnee = isKnee && ((i === LM.lKnee && stanceSide === 'left') || (i === LM.rKnee && stanceSide === 'right'));
-      ctx.fillStyle = isStanceKnee ? sideColor[stanceSide] : `rgba(255,255,255,${0.4 + 0.5 * (p.v ?? 1)})`;
+      const rad = isKnee ? 4.4 : 2.9;
+      // 深色底盘：保证在亮背景上也看得见
+      ctx.fillStyle = 'rgba(9,11,15,.42)';
       ctx.beginPath();
-      ctx.arc(q.x, q.y, isKnee ? 4.6 : 3, 0, Math.PI * 2);
+      ctx.arc(q.x, q.y, rad + 1.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = isStanceKnee ? sideColor[stanceSide] : `rgba(255,255,255,${0.55 + 0.45 * vis})`;
+      ctx.beginPath();
+      ctx.arc(q.x, q.y, rad, 0, Math.PI * 2);
       ctx.fill();
       if (isStanceKnee) {
-        ctx.strokeStyle = 'rgba(255,255,255,.5)';
+        ctx.strokeStyle = 'rgba(255,255,255,.55)';
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.arc(q.x, q.y, 9, 0, Math.PI * 2);
+        ctx.arc(q.x, q.y, rad + 5, 0, Math.PI * 2);
         ctx.stroke();
       }
       if (opts.focus === i) {
         ctx.strokeStyle = 'rgba(127,178,255,.95)';
         ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.arc(q.x, q.y, 12, 0, Math.PI * 2);
+        ctx.arc(q.x, q.y, rad + 9, 0, Math.PI * 2);
         ctx.stroke();
         ctx.fillStyle = 'rgba(127,178,255,.18)';
         ctx.beginPath();
-        ctx.arc(q.x, q.y, 12, 0, Math.PI * 2);
+        ctx.arc(q.x, q.y, rad + 9, 0, Math.PI * 2);
         ctx.fill();
+      }
+    }
+
+    // 角度弧线：在关节处画出「两段肢体之间的夹角」，比只写一个数字直观
+    if (opts.arcs && opts.arcFocus) {
+      const tri = {
+        knee: ['hip', 'knee', 'ankle'],
+        hip: ['shoulder', 'hip', 'knee'],
+        ankle: ['knee', 'ankle', 'toe'],
+      }[opts.arcFocus];
+      if (tri) {
+        for (const side of ['left', 'right']) {
+          const idx = side === 'left'
+            ? { shoulder: LM.lShoulder, hip: LM.lHip, knee: LM.lKnee, ankle: LM.lAnkle, toe: LM.lToe }
+            : { shoulder: LM.rShoulder, hip: LM.rHip, knee: LM.rKnee, ankle: LM.rAnkle, toe: LM.rToe };
+          const A = lm[idx[tri[0]]];
+          const B = lm[idx[tri[1]]];
+          const C = lm[idx[tri[2]]];
+          if (!A || !B || !C) continue;
+          if (![A.x, B.x, C.x].every(Number.isFinite)) continue;
+          const value = opts.arcs[side] ? opts.arcs[side][opts.arcFocus] : NaN;
+          if (!Number.isFinite(value)) continue;
+          drawArc(ctx, map(A), map(B), map(C), 30, side === 'left' ? '#7fb2ff' : '#c8a8ff');
+        }
       }
     }
 
@@ -203,24 +278,22 @@ export function createRenderer(canvas) {
       ctx.textAlign = 'left';
       for (const side of ['left', 'right']) {
         const k = lm[side === 'left' ? LM.lKnee : LM.rKnee];
-        const val = opts.angles[side];
+        const val = opts.angles.knee ? opts.angles.knee[side] : opts.angles[side];
         if (!k || !Number.isFinite(k.x) || !Number.isFinite(val)) continue;
         const q = map(k);
         const t = `${val.toFixed(0)}°`;
         const tw = ctx.measureText(t).width;
-        ctx.fillStyle = 'rgba(0,0,0,.55)';
-        ctx.fillRect(q.x + 9, q.y - 17, tw + 8, 14);
+        badge(ctx, q.x + 12, q.y - 20, tw + 10, 15, 'rgba(12,15,20,.72)');
         ctx.fillStyle = '#fff';
-        ctx.fillText(t, q.x + 13, q.y - 6);
+        ctx.fillText(t, q.x + 17, q.y - 9);
       }
       if (Number.isFinite(opts.angles.trunk)) {
         const q = map(lm[LM.lShoulder]);
         const txt = `躯干 ${opts.angles.trunk.toFixed(0)}°`;
         const tw = ctx.measureText(txt).width;
-        ctx.fillStyle = 'rgba(0,0,0,.55)';
-        ctx.fillRect(q.x - tw - 14, q.y + 6, tw + 8, 14);
+        badge(ctx, q.x - tw - 16, q.y + 8, tw + 10, 15, 'rgba(12,15,20,.72)');
         ctx.fillStyle = '#fff';
-        ctx.fillText(txt, q.x - tw - 10, q.y + 17);
+        ctx.fillText(txt, q.x - tw - 11, q.y + 19);
       }
     }
 
