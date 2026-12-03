@@ -375,17 +375,27 @@ function assignSource(el, url) {
 function waitReady(el, ms) {
   return withTimeout(new Promise((res, rej) => {
     let done = false;
+    let poll = 0;
     const ok = () => { if (done) return; done = true; cleanup(); res(); };
     const bad = () => { if (done) return; done = true; cleanup(); rej(new Error('decode')); };
     const cleanup = () => {
       el.removeEventListener('loadedmetadata', ok);
       el.removeEventListener('loadeddata', ok);
+      el.removeEventListener('canplay', ok);
+      el.removeEventListener('canplaythrough', ok);
       el.removeEventListener('error', bad);
+      if (poll) clearInterval(poll);
     };
     el.addEventListener('loadedmetadata', ok);
     el.addEventListener('loadeddata', ok);
+    el.addEventListener('canplay', ok);
+    el.addEventListener('canplaythrough', ok);
     el.addEventListener('error', bad);
-    setTimeout(() => { if (el.readyState >= 1 && el.videoWidth) ok(); }, 60);
+    // 部分 WebView（微信/QQ）在 blob 源上不派发 loadedmetadata，只更新 readyState。
+    // 轮询比「只查一次」稳，也不会多花时间。
+    poll = setInterval(() => {
+      if (el.readyState >= 1 && el.videoWidth) ok();
+    }, 120);
   }), ms, 'timeout');
 }
 
@@ -554,6 +564,7 @@ async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
   const {
     onProgress = () => {}, maxSeconds = 10, stepFps = 30, rate = 1.5, signal,
     metadataMs = 7000,
+    attempts = 3,
   } = opts;
 
   const deadline = Date.now() + 60000;
@@ -568,13 +579,18 @@ async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
   videoEl.playsInline = true;
   videoEl.loop = false;
   videoEl.preload = 'auto';
+  // 老 WebView 认这两个私有属性；不设的话内联播放可能被系统接管成全屏
+  const setAttr = (k, v) => { try { videoEl.setAttribute(k, v); } catch (e) { /* 测试桩没有 setAttribute */ } };
+  setAttr('playsinline', '');
+  setAttr('webkit-playsinline', 'true');
+  setAttr('x5-playsinline', 'true');
   videoEl.classList.add('visible');
 
   // 读元数据：失败时整块重置再试。手机上反复导入同一批视频后，
   // 媒体元素偶尔会进入「怎么设源都不响应」的状态，只能靠重置解开。
   assignSource(videoEl, url);
   let ready = false;
-  for (let attempt = 0; attempt < 3 && !ready; attempt++) {
+  for (let attempt = 0; attempt < attempts && !ready; attempt++) {
     if (signal && signal.aborted) {
       try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
       throw new Error('已取消');
@@ -592,7 +608,19 @@ async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
   if (!ready) {
     try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
     try { videoEl.classList.remove('visible'); } catch (e) { /* ignore */ }
-    throw new Error('这段视频在这台设备上打不开。点「拍摄视频」直接录最稳；也可以把手机相机格式改成「兼容性最佳」再拍一段');
+    const me = videoEl.error;
+    const err = new Error('这段视频在这台设备上打不开。点「拍摄视频」直接录最稳；也可以把手机相机格式改成「兼容性最佳」再拍一段');
+    err.code = 'MEDIA_OPEN_FAILED';
+    // 把「为什么打不开」带出去：错误码、当前状态、时长、尺寸。
+    // 只有一句「打不开」用户没法反馈，我们也无从判断是编码、iCloud 还是浏览器限制。
+    err.detail = {
+      mediaError: me ? `${me.code}${me.message ? ` ${me.message}` : ''}` : '',
+      readyState: videoEl.readyState,
+      networkState: videoEl.networkState,
+      duration: Number.isFinite(videoEl.duration) ? videoEl.duration : null,
+      size: videoEl.videoWidth ? `${videoEl.videoWidth}x${videoEl.videoHeight}` : '',
+    };
+    throw err;
   }
 
   for (let i = 0; i < 24 && !Number.isFinite(videoEl.duration); i++) {

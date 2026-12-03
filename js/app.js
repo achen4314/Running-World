@@ -1140,31 +1140,167 @@ function renderEnvTip() {
   main.insertBefore(el, main.firstChild);
 }
 
+/**
+ * 把「打不开」翻译成具体原因 + 下一步。
+ * 视频打不开有四五种完全不同的原因，笼统说一句「换一段」等于没说。
+ */
+function parseDiagnosis(message, codecInfo, detail, file) {
+  const codecs = (codecInfo && codecInfo.codecs) || [];
+  const brands = (codecInfo && codecInfo.brands) || [];
+  const hevc = codecs.includes('hvc1') || codecs.includes('hev1');
+  const prores = codecs.includes('ap4h') || brands.includes('ap4h');
+  const meNum = Number(String((detail && detail.mediaError) || '').split(' ')[0]) || 0;
+  const meName = {
+    1: 'MEDIA_ERR_ABORTED',
+    2: 'MEDIA_ERR_NETWORK',
+    3: 'MEDIA_ERR_DECODE',
+    4: 'MEDIA_ERR_SRC_NOT_SUPPORTED',
+  }[meNum] || '';
+
+  let cause = '';
+  let how = '';
+  if (hevc && IN_APP) {
+    cause = `这是 HEVC（iPhone 的「高效」格式），${IN_WECHAT ? '微信' : '应用'}内置浏览器基本放不了。`;
+    how = `点右上角「⋯」→「在浏览器打开」，用 Safari 打开同一个链接，再选一次这段视频；不想折腾就用「拍摄视频」直接录。`;
+  } else if (hevc) {
+    cause = '这是 HEVC（iPhone 的「高效」格式），部分安卓和电脑浏览器不支持。';
+    how = '优先用 Safari 打开；或把手机相机格式改成「兼容性最佳」后重拍；也可以直接「拍摄视频」。';
+  } else if (prores) {
+    cause = '这是 ProRes 格式（相机里的 Apple ProRes），体积大、手机浏览器基本解不了。';
+    how = '在相册里分享/导出时选「兼容性最佳」转成 H.264，或直接用「拍摄视频」。';
+  } else if (meNum === 3) {
+    cause = '浏览器能认出这段视频，但解码失败了——常见于文件没下载完整，或在 iCloud 里还没落到本机。';
+    how = '先在相册里把这段视频完整播放一遍（确保已下载），再回来选一次；或改用「拍摄视频」。';
+  } else if (meNum === 4) {
+    cause = '浏览器明确表示不支持这段视频的编码。';
+    how = '换 Safari 打开，或把视频转成 H.264；最稳的还是「拍摄视频」。';
+  } else if (/没识别到人/.test(message)) {
+    cause = '视频能打开、也取到了画面，但画面里没有稳定的完整身体。';
+    how = '让人全身入镜、距离 4–6 米、光线均匀；如果人很小或逆光，换一段再试。';
+  } else if (/取不到画面/.test(message)) {
+    cause = '视频能读出时长，但取不到画面——多半是解码被浏览器限制，或页面切到了后台。';
+    how = '保持页面在前台重试；还不行就换 Safari，或改用「拍摄视频」。';
+  } else if (/超时|太慢/.test(message)) {
+    cause = '解码速度跟不上：视频太长、分辨率太高，或设备在省电模式。';
+    how = '换一段 5–10 秒的片段；关闭省电模式；或直接用「拍摄视频」。';
+  }
+
+  const meta = [
+    codecs[0] || (file && file.type) || '',
+    detail && detail.size,
+    detail && Number.isFinite(detail.duration) ? `${detail.duration.toFixed(1)}s` : '',
+    detail && Number.isFinite(detail.readyState) ? `readyState ${detail.readyState}` : '',
+    meName ? `${meName}(${meNum})` : '',
+  ].filter(Boolean).join(' · ');
+
+  return { cause, how, meta, meNum, codec: codecs[0] || '', isHevc: hevc };
+}
+
 /** 解析失败时给一张能直接操作的卡片，而不是只弹一句会消失的提示 */
-function renderParseError(message, codecInfo) {
+function renderParseError(message, codecInfo, extra = {}) {
   const box = $('#run-summary');
   if (!box) return;
+  const { detail, file } = extra;
+  const d = parseDiagnosis(message, codecInfo, detail, file);
+
+  // 微信 + iPhone 高效视频：这不是「再试一次」能解决的，直接给两条能走通的路
+  if (IN_WECHAT && d.isHevc) {
+    box.innerHTML = `
+      <div class="card">
+        <div class="card-head"><h3>微信里打不开这段视频</h3><span class="sub">HEVC 编码</span></div>
+        <div class="card-body">
+          <p class="p-main"><b>原因：</b>iPhone 默认用 HEVC（「高效」）录制，微信内置浏览器解不了这个编码，所以读不出时长和画面。换一段同类视频结果也一样。</p>
+          <div class="path">
+            <div class="path-h"><b>A · 换 Safari</b><em>最稳</em></div>
+            <ol class="ob-list">
+              <li>点右上角 <b>⋯</b> → <b>在浏览器打开</b></li>
+              <li>在 Safari 里重新点「导入视频」，选同一段</li>
+            </ol>
+            <button class="btn primary block sm" id="err-copy-link">复制链接去 Safari</button>
+          </div>
+          <div class="path">
+            <div class="path-h"><b>B · 留在微信里</b><em>不用切应用</em></div>
+            <ol class="ob-list">
+              <li>把视频发给「文件传输助手」，微信会转成兼容格式（别点「原视频」）</li>
+              <li>长按这条视频 → <b>保存到相册</b></li>
+              <li>回来点下面按钮，选相册里这个新副本</li>
+            </ol>
+            <button class="btn block sm" id="err-retry2">我已经转好了，重新选视频</button>
+          </div>
+          <p class="p-sub">以后想省事：iPhone「设置 → 相机 → 格式」选「兼容性最佳」，或用 App 里的「拍摄视频」。</p>
+          ${d.meta ? `<p class="diag">技术信息：${esc(d.meta)}</p>` : ''}
+          <button class="link-btn" id="err-copy" style="margin:10px 0 0;padding:0">复制诊断信息</button>
+        </div>
+      </div>`;
+    const cl = $('#err-copy-link');
+    if (cl) cl.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(location.origin + location.pathname);
+        toast('链接已复制，粘贴到 Safari 地址栏即可', 3600);
+      } catch (e) {
+        toast('复制失败，请手动在 Safari 输入 achen4314.github.io/Running-World', 4200);
+      }
+    });
+    const re = $('#err-retry2');
+    if (re) re.addEventListener('click', () => $('#file-video').click());
+    const cp = $('#err-copy');
+    if (cp) cp.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText([
+          '微信内置浏览器 + HEVC',
+          d.meta,
+          file ? `${file.name} ${(file.size / 1048576).toFixed(1)}MB` : '',
+          navigator.userAgent,
+          location.href,
+        ].filter(Boolean).join('\n'));
+        toast('诊断信息已复制');
+      } catch (e) { toast('复制失败，可以截图这张卡片'); }
+    });
+    return;
+  }
+
+  const diagText = [
+    d.cause || message,
+    d.meta,
+    file ? `${file.name} ${file.size ? `${(file.size / 1048576).toFixed(1)}MB` : ''}` : '',
+    navigator.userAgent,
+    location.href,
+  ].filter(Boolean).join('\n');
+
   box.innerHTML = `
     <div class="card">
       <div class="card-head"><h3>这段视频没能打开</h3><span class="sub">解析失败</span></div>
       <div class="card-body">
         ${IN_APP ? `<p class="env-line">你正在${IN_WECHAT ? '微信' : '应用'}内置浏览器里打开，它对视频解析限制较多。点右上角「⋯」→「在浏览器打开」，用 Safari / Chrome 会正常很多。</p>` : ''}
+        ${d.cause ? `<p class="env-line"><b style="display:inline">原因：</b>${esc(d.cause)}</p>` : ''}
         ${codecInfo && codecAdvice(codecInfo) ? `<p class="env-line">${esc(codecAdvice(codecInfo))}</p>` : ''}
         <p class="p-main">${esc(message)}</p>
+        ${d.how ? `<p class="p-main" style="margin-top:8px"><b>怎么办：</b>${esc(d.how)}</p>` : ''}
         <p class="p-sub">
-          最稳的办法是用「拍摄视频」现场录 6–10 秒：镜头固定、全身入镜、侧面或正面对准。
-          如果一定要用已拍好的视频，iPhone 可以在「设置 → 相机 → 格式」里选「兼容性最佳」后重拍。
+          最稳的办法始终是用「拍摄视频」现场录 6–10 秒：镜头固定、全身入镜、侧面或正面对准。
+          已拍好的视频受编码和浏览器限制，能不能打开要看设备。
         </p>
+        ${d.meta ? `<p class="diag">技术信息：${esc(d.meta)}</p>` : ''}
         <div class="actions row" style="margin-top:12px;display:grid;grid-template-columns:1fr 1fr;gap:8px">
           <button class="btn sm" id="err-retry">换个视频</button>
           <button class="btn primary sm" id="err-camera">拍摄视频</button>
         </div>
+        <button class="link-btn" id="err-copy" style="margin:10px 0 0;padding:0">复制诊断信息</button>
       </div>
     </div>`;
   const a = $('#err-retry');
   if (a) a.addEventListener('click', () => $('#file-video').click());
   const b = $('#err-camera');
   if (b) b.addEventListener('click', () => { setActiveSrc('camera'); startCam(); });
+  const c = $('#err-copy');
+  if (c) c.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(diagText);
+      toast('诊断信息已复制，可以直接发给开发者');
+    } catch (e) {
+      toast('复制失败，可以截图这张卡片');
+    }
+  });
 }
 
 // ---------------------------------------------------------------- 摄入：相机 / 视频 / 文件
@@ -1252,7 +1388,8 @@ $('#file-video').addEventListener('change', async (e) => {
   let parseMode = 'play';
   let codecInfo = null;
   try {
-    sniffVideoCodec(f).then((info) => { codecInfo = info; }).catch(() => {});
+    // 先看文件头：失败时才知道是 HEVC / ProRes / H.264，才能给对建议
+    codecInfo = await sniffVideoCodec(f).catch(() => null);
     showBusy(where, '准备模型', '首次使用需要下载一次', 0);
     const { mod, kit } = await ensureKit(where);
 
@@ -1264,6 +1401,9 @@ $('#file-video').addEventListener('change', async (e) => {
         stepFps: 30,
         signal,
         startSec,
+        // 内置浏览器（尤其微信）解 HEVC 是必失败，别让它干等 21 秒
+        metadataMs: IN_APP ? 4200 : 7000,
+        attempts: IN_APP ? 2 : 3,
         onMode: (mode) => { if (mode === 'seek') parseMode = 'seek'; },
         onProgress: (p) => showBusy(where, '正在解析视频',
           `${Math.round(p * 100)}%${parseMode === 'seek' ? ' · 备用方式' : ''} · 保持页面在前台`, p),
@@ -1349,7 +1489,10 @@ $('#file-video').addEventListener('change', async (e) => {
       toast(msg || '视频解析失败', 3600);
     } else {
       setActiveSrc(S.run.source);
-      renderParseError(msg || '换一段视频试试', codecInfo);
+      renderParseError(msg || '换一段视频试试', codecInfo, {
+        detail: err && err.detail,
+        file: f,
+      });
       toast('没能打开这段视频', 2200);
     }
   }
