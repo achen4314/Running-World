@@ -64,7 +64,15 @@ for (const t of TESTS) {
 
 console.log('\n== 关键点平滑 ==');
 {
+  // 示例生成器带随机抖动，这里固定随机数种子，避免断言在边界上抖动
+  const realRandom = Math.random;
+  let seed = 20261203;
+  Math.random = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
   const { frames } = synthesizeGait(DEMO_PRESETS.faultySagittal.params);
+  Math.random = realRandom;
   const raw = normalizeFrames(frames);
 
   const kneeAtTD = (fr) => {

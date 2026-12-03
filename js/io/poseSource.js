@@ -393,14 +393,15 @@ function waitReady(el, ms) {
  * 播放采样：画面一边播放一边按时间间隔取帧。
  * 若 1.2 秒内画面没有前进（自动播放被拦、解码卡住），立即返回 stalled，改走定位采样。
  */
-async function sampleByPlayback(videoEl, kitRef, { cv, cx, dur, stepFps, rate, onProgress, signal }) {
+async function sampleByPlayback(videoEl, kitRef, { cv, cx, startSec, dur, stepFps, rate, onProgress, signal }) {
   const frames = [];
   const minGap = 1 / stepFps - 0.004;
   let lastT = -1;
   let ts = 1000;
   let stalled = false;
 
-  videoEl.currentTime = 0;
+  const endT = startSec + dur;
+  try { videoEl.currentTime = startSec; } catch (e) { /* ignore */ }
   try { videoEl.playbackRate = rate; } catch (e) { /* 某些浏览器不支持变速 */ }
   try { await Promise.race([videoEl.play(), sleep(2500)]); } catch (e) { /* 交给下面的探测判断 */ }
 
@@ -412,8 +413,8 @@ async function sampleByPlayback(videoEl, kitRef, { cv, cx, dur, stepFps, rate, o
     return { frames, stalled: true };
   }
 
-  // 探测期间已经播掉一小段，回到开头再采，避免丢掉起跑的前几帧
-  try { videoEl.currentTime = 0; } catch (e) { /* ignore */ }
+  // 探测期间已经播掉一小段，回到起点再采，避免丢掉开头几帧
+  try { videoEl.currentTime = startSec; } catch (e) { /* ignore */ }
 
   await new Promise((done) => {
     let stopped = false;
@@ -436,7 +437,7 @@ async function sampleByPlayback(videoEl, kitRef, { cv, cx, dur, stepFps, rate, o
 
       // 卡住判定：2.5 秒画面没有前进
       if (Math.abs(t - lastCt) > 0.005) { lastCt = t; lastMove = performance.now(); }
-      else if (performance.now() - lastMove > 2500 && t < dur - 0.1) {
+      else if (performance.now() - lastMove > 2500 && t < endT - 0.1) {
         stalled = true;
         clearTimeout(watchdog);
         end();
@@ -449,9 +450,9 @@ async function sampleByPlayback(videoEl, kitRef, { cv, cx, dur, stepFps, rate, o
         ts += 33;
         const lm = detectOn(cv, kitRef, ts);
         if (lm) frames.push({ t: Math.round(t * 1000), lm });
-        onProgress(Math.min(0.98, t / dur), frames.length);
+        onProgress(Math.min(0.98, (t - startSec) / dur), frames.length);
       }
-      if (videoEl.ended || t >= dur - 0.02) { clearTimeout(watchdog); end(); return; }
+      if (videoEl.ended || t >= endT - 0.02) { clearTimeout(watchdog); end(); return; }
       schedule();
     };
     schedule();
@@ -463,10 +464,11 @@ async function sampleByPlayback(videoEl, kitRef, { cv, cx, dur, stepFps, rate, o
 }
 
 /** 兜底路径：逐个时间点定位取帧。不需要播放，但每个点都要重新解码，较慢。 */
-async function sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps, onProgress, signal }) {
+async function sampleBySeek(videoEl, kitRef, { cv, cx, startSec, dur, stepFps, onProgress, signal }) {
   const frames = [];
   const step = 1 / Math.max(6, Math.min(stepFps, 20));
   const total = Math.max(1, Math.floor(dur / step));
+  const endT = startSec + dur;
   let ts = 5000;
 
   const seek = (t) => new Promise((res) => {
@@ -492,7 +494,7 @@ async function sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps, onProgress,
     if (signal && signal.aborted) throw new Error('已取消');
     if (Date.now() > budget) throw new Error('解析太慢了，换一段更短的视频（5–10 秒）试试');
 
-    const want = Math.min(i * step, dur - 0.03);
+    const want = Math.min(startSec + i * step, endT - 0.03);
     const before = videoEl.currentTime;
     // eslint-disable-next-line no-await-in-loop
     await seek(want);
@@ -512,7 +514,7 @@ async function sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps, onProgress,
     ts += 33;
     const lm = detectOn(cv, kitRef, ts);
     if (lm) {
-      frames.push({ t: Math.round(i * step * 1000), lm });
+      frames.push({ t: Math.round((startSec + i * step) * 1000), lm });
       blank = 0;
     } else {
       blank++;
@@ -601,7 +603,8 @@ async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
   if (!videoEl.videoWidth || !videoEl.videoHeight) throw new Error('视频尺寸异常，换一段试试');
 
   const duration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
-  const dur = Math.min(duration || maxSeconds, maxSeconds);
+  const startSec = Math.max(0, Math.min(opts.startSec || 0, Math.max(0, (duration || maxSeconds) - 1.5)));
+  const dur = Math.min((duration || maxSeconds) - startSec, maxSeconds);
   if (!dur || dur < 0.5) throw new Error('视频太短，至少需要 2 秒');
 
   const { cv, cx } = inputSize(videoEl);
@@ -610,7 +613,7 @@ async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
   let frames = [];
   let viaSeek = false;
 
-  const played = await sampleByPlayback(videoEl, kitRef, { cv, cx, dur, stepFps, rate, onProgress, signal });
+  const played = await sampleByPlayback(videoEl, kitRef, { cv, cx, startSec, dur, stepFps, rate, onProgress, signal });
   frames = played.frames;
 
   // 播放没跑起来，或只取到零星几帧 → 用定位采样补齐
@@ -619,7 +622,7 @@ async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
     viaSeek = true;
     if (opts.onMode) opts.onMode('seek');
     onProgress(0, frames.length);
-    const bySeek = await sampleBySeek(videoEl, kitRef, { cv, cx, dur, stepFps, onProgress, signal });
+    const bySeek = await sampleBySeek(videoEl, kitRef, { cv, cx, startSec, dur, stepFps, onProgress, signal });
     // 两次结果取更完整的
     if (bySeek.length > frames.length) frames = bySeek;
   }
@@ -638,6 +641,7 @@ async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
   return {
     frames,
     url,
+    startSec,
     durationMs: Math.round(dur * 1000),
     videoDurationMs: Math.round(duration * 1000),
     sampledFps,

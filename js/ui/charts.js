@@ -161,6 +161,16 @@ export function lineChart(opts) {
       stroke-linejoin="round" stroke-linecap="round" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''}/>`;
   }
 
+  // 数据点（记录类图表用，离散采样）
+  if (opts.dots) {
+    for (const s0 of series) {
+      s0.values.forEach((v, i) => {
+        if (!Number.isFinite(v)) return;
+        g += `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(v).toFixed(1)}" r="2.6" fill="#fff" stroke="${s0.color}" stroke-width="1.6"/>`;
+      });
+    }
+  }
+
   // 横轴
   const xLabels = opts.xLabels || [];
   xLabels.forEach((t, i) => {

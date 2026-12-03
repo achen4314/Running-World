@@ -8,7 +8,7 @@ import { TEST_DEMOS } from './core/demoTest.js';
 import { lineChart, readGeom } from './ui/charts.js';
 import { createRenderer } from './ui/skeleton.js';
 import { reportHTML, reportMarkdown } from './ui/reportview.js';
-import { parsePoseFile, downloadFile, timestampName } from './io/poseIO.js';
+import { parsePoseFile, downloadFile, timestampName, sniffVideoCodec, codecAdvice } from './io/poseIO.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -30,6 +30,21 @@ function toast(msg, ms = 2600) {
 }
 
 const HISTORY_KEY = 'achen.running.v1';
+const SETTINGS_KEY = 'achen.settings.v1';
+
+function loadSettings() {
+  try {
+    const o = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+    if (Number.isFinite(o.height) && o.height >= 120 && o.height <= 220) S.height = o.height;
+    if (Number.isFinite(o.mass) && o.mass > 0) S.mass = o.mass;
+    if (['auto', 'sagittal', 'frontal'].includes(o.view)) S.view = o.view;
+  } catch (e) { /* ignore */ }
+}
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ height: S.height, mass: S.mass, view: S.view }));
+  } catch (e) { /* ignore */ }
+}
 
 // 微信/QQ 内置浏览器对 <video> 加载本地视频限制很多（尤其是 iPhone 的 HEVC），
 // 视频导入常常卡在「打不开」。检测到就明确提示换系统浏览器打开。
@@ -167,16 +182,19 @@ function renderFields() {
 $('#in-height').addEventListener('change', (e) => {
   S.height = clamp(Number(e.target.value) || 172, 120, 220);
   e.target.value = String(S.height);
+  saveSettings();
   reanalyze();
 });
 $('#in-mass').addEventListener('change', (e) => {
   const n = Number(e.target.value);
   S.mass = Number.isFinite(n) && n > 0 ? clamp(n, 30, 150) : null;
   e.target.value = S.mass == null ? '' : String(S.mass);
+  saveSettings();
   reanalyze();
 });
 $('#in-view').addEventListener('change', (e) => {
   S.view = e.target.value;
+  saveSettings();
   reanalyze();
 });
 
@@ -320,6 +338,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   clearTimeout(hintTimer);
   hintTimer = setTimeout(() => { if (tip) tip.style.opacity = '0'; }, 5200);
 
+  if (source !== 'demo') dismissOnboard();
   renderSourceNote();
   renderStance();
   renderJoints();
@@ -339,6 +358,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   setPlay(true);
   startRunLoop();
   if (mediaUrl) seekTo(0, false);
+  return result;
 }
 
 function idxFromT(t) {
@@ -1058,6 +1078,33 @@ function renderSummary() {
     </div>`;
 }
 
+function dismissOnboard() {
+  try { localStorage.setItem('achen.onboarded', '1'); } catch (e) { /* ignore */ }
+  const el = $('#onboard');
+  if (el) el.remove();
+}
+
+function renderOnboard() {
+  try {
+    if (localStorage.getItem('achen.onboarded') === '1') return;
+  } catch (e) { return; }
+  if ($('#onboard')) return;
+  const el = document.createElement('div');
+  el.className = 'onboard';
+  el.id = 'onboard';
+  el.innerHTML = `
+    <div class="ob-head">三步看到自己的跑姿</div>
+    <ol class="ob-list">
+      <li><b>选数据来源</b>：手机拍一段（6–10 秒、全身入镜），或先用「示例」看看效果</li>
+      <li><b>看骨架和曲线</b>：点画面上的关节，曲线跟着换；按住曲线左右拖，视频会定格到那一帧</li>
+      <li><b>生成报告</b>：底部「报告」里有左右腿对照、风险点和接下来怎么练</li>
+    </ol>
+    <button class="btn block sm" id="ob-ok">知道了</button>`;
+  $('#main').insertBefore(el, $('#main').firstChild);
+  const b = $('#ob-ok');
+  if (b) b.addEventListener('click', dismissOnboard);
+}
+
 function renderEnvTip() {
   if (!IN_APP) return;
   const main = $('#main');
@@ -1071,7 +1118,7 @@ function renderEnvTip() {
 }
 
 /** 解析失败时给一张能直接操作的卡片，而不是只弹一句会消失的提示 */
-function renderParseError(message) {
+function renderParseError(message, codecInfo) {
   const box = $('#run-summary');
   if (!box) return;
   box.innerHTML = `
@@ -1079,6 +1126,7 @@ function renderParseError(message) {
       <div class="card-head"><h3>这段视频没能打开</h3><span class="sub">解析失败</span></div>
       <div class="card-body">
         ${IN_APP ? `<p class="env-line">你正在${IN_WECHAT ? '微信' : '应用'}内置浏览器里打开，它对视频解析限制较多。点右上角「⋯」→「在浏览器打开」，用 Safari / Chrome 会正常很多。</p>` : ''}
+        ${codecInfo && codecAdvice(codecInfo) ? `<p class="env-line">${esc(codecAdvice(codecInfo))}</p>` : ''}
         <p class="p-main">${esc(message)}</p>
         <p class="p-sub">
           最稳的办法是用「拍摄视频」现场录 6–10 秒：镜头固定、全身入镜、侧面或正面对准。
@@ -1179,19 +1227,29 @@ $('#file-video').addEventListener('change', async (e) => {
   abortCtl = new AbortController();
   const signal = abortCtl.signal;
   let parseMode = 'play';
+  let codecInfo = null;
   try {
+    sniffVideoCodec(f).then((info) => { codecInfo = info; }).catch(() => {});
     showBusy(where, '准备模型', '首次使用需要下载一次', 0);
     const { mod, kit } = await ensureKit(where);
+
+    const target = forTest ? testVideo : runVideo;
+    const runOnce = (startSec) => {
+      parseMode = 'play';
+      return mod.analyzeVideoFile(f, target, kit, {
+        maxSeconds: 10,
+        stepFps: 30,
+        signal,
+        startSec,
+        onMode: (mode) => { if (mode === 'seek') parseMode = 'seek'; },
+        onProgress: (p) => showBusy(where, '正在解析视频',
+          `${Math.round(p * 100)}%${parseMode === 'seek' ? ' · 备用方式' : ''} · 保持页面在前台`, p),
+      });
+    };
+
     showBusy(where, '正在解析视频', '保持页面在前台，约需视频时长的一半', 0);
     setBusyCancel(where, true);
-    const res = await mod.analyzeVideoFile(f, forTest ? testVideo : runVideo, kit, {
-      maxSeconds: 10,
-      stepFps: 30,
-      signal,
-      onMode: (mode) => { if (mode === 'seek') parseMode = 'seek'; },
-      onProgress: (p) => showBusy(where, '正在解析视频',
-        `${Math.round(p * 100)}%${parseMode === 'seek' ? ' · 备用方式' : ''} · 保持页面在前台`, p),
-    });
+    let res = await runOnce(0);
     setBusyCancel(where, false);
     hideBusy(where);
     S.run.busy = false;
@@ -1204,19 +1262,56 @@ $('#file-video').addEventListener('change', async (e) => {
       if (!forTest) setActiveSrc(S.run.source);
       return;
     }
+
     if (forTest) {
       const def = TESTS.find((t) => t.id === S.test.active) || TESTS[0];
       $$('#test-src-row .chip-btn').forEach((b) => b.classList.toggle('active', b.dataset.tsrc === 'video'));
       S.test.source = 'video';
       loadTestFrames(res.frames, def, res.url);
-    } else {
-      setActiveSrc('video');
-      loadRunFrames(res.frames, { label: f.name, source: 'video', fps: 30, mediaUrl: res.url, mediaKind: 'video' });
-      if (res.sampledFps && res.sampledFps < 12) {
-        toast(`设备解析较慢（约 ${Math.round(res.sampledFps)} 帧/秒），步频与触地时间可能有偏差`, 4600);
-      } else {
-        toast('分析完成');
+      return;
+    }
+
+    setActiveSrc('video');
+    let result = loadRunFrames(res.frames, {
+      label: f.name, source: 'video', fps: 30, mediaUrl: res.url, mediaKind: 'video', noSave: true,
+    });
+
+    // 开头是准备动作 / 中间才跑起来时，前 10 秒可能切不出完整步态。
+    // 这时跳过前半段再解析一次，比让用户自己剪视频友好。
+    if (result.quality.cycles === 0 && res.videoDurationMs > res.durationMs + 2500) {
+      const start = Math.max(1.5, Math.min(res.videoDurationMs * 0.4, res.videoDurationMs - 6000) / 1000);
+      abortCtl = new AbortController();
+      showBusy(where, '换个起点再试', `从第 ${Math.round(start)} 秒开始`, 0.1);
+      try {
+        const res2 = await runOnce(start);
+        hideBusy(where);
+        if (res2.frames.length >= 15) {
+          const probe = analyzeSession(smoothFrames(normalizeFrames(res2.frames)).frames, {
+            view: S.view, heightCm: S.height, source: 'video', smooth: false,
+          });
+          if (probe.quality.cycles > 0) {
+            res = res2;
+            result = loadRunFrames(res2.frames, {
+              label: f.name, source: 'video', fps: 30, mediaUrl: res2.url, mediaKind: 'video', noSave: true,
+            });
+            toast(`开头像是在准备，已从第 ${Math.round(start)} 秒开始分析`, 3600);
+          }
+        }
+      } catch (e2) {
+        hideBusy(where);
+        if (String(e2 && e2.message || '').includes('已取消')) throw e2;
+      } finally {
+        abortCtl = null;
       }
+    }
+
+    saveHistory();
+    if (res.sampledFps && res.sampledFps < 12) {
+      toast(`设备解析较慢（约 ${Math.round(res.sampledFps)} 帧/秒），步频与触地时间可能有偏差`, 4600);
+    } else if (result.quality.cycles === 0) {
+      toast('这段没切出完整步态，先看平均角度', 3600);
+    } else {
+      toast('分析完成');
     }
   } catch (err) {
     setBusyCancel(where, false);
@@ -1230,7 +1325,7 @@ $('#file-video').addEventListener('change', async (e) => {
       toast(msg || '视频解析失败', 3600);
     } else {
       setActiveSrc(S.run.source);
-      renderParseError(msg || '换一段视频试试');
+      renderParseError(msg || '换一段视频试试', codecInfo);
       toast('没能打开这段视频', 2200);
     }
   }
@@ -1576,21 +1671,52 @@ function saveHistory() {
   }
 }
 
+function renderHistoryTrend(list) {
+  if (!list || list.length < 2) return '';
+  const rows = list.slice(0, 8).reverse();
+  const box = $('#history-body');
+  const w = Math.max(260, Math.round((box ? box.clientWidth : 330) - 30));
+  const labels = rows.map((r) => new Date(r.at).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }));
+  const xLabels = rows.length <= 5
+    ? labels
+    : [labels[0], labels[Math.floor((labels.length - 1) / 2)], labels[labels.length - 1]];
+  const svg = lineChart({
+    width: w,
+    height: 150,
+    series: [{ label: '评分', color: '#14171c', values: rows.map((r) => r.score) }],
+    dots: true,
+    xLabels,
+    yUnit: '评分',
+    minRange: 20,
+  });
+  return `<div class="card">
+    <div class="card-head"><h3>评分趋势</h3><span class="sub">最近 ${rows.length} 次</span></div>
+    <div class="chart-wrap">${svg}</div>
+  </div>`;
+}
+
 function renderHistory() {
   const list = loadHistory();
   if (!list.length) {
     $('#history-body').innerHTML = '<div class="empty">还没有记录。做完一次跑步分析会自动保存。</div>';
     return;
   }
-  $('#history-body').innerHTML = list.map((h) => `
+  $('#history-body').innerHTML = renderHistoryTrend(list) + list.map((h, i) => {
+    const prev = list[i + 1];
+    const d = prev && Number.isFinite(prev.score) && Number.isFinite(h.score) ? h.score - prev.score : NaN;
+    const delta = Number.isFinite(d) && Math.abs(d) > 0.5
+      ? ` · <b class="${d > 0 ? 'down' : 'up'}">${d > 0 ? '+' : ''}${d.toFixed(0)}</b>`
+      : '';
+    return `
     <div class="hist">
       <div class="sc" style="color:${h.score >= 80 ? 'var(--good)' : h.score >= 60 ? 'var(--warn)' : 'var(--bad)'}">${f1(h.score)}</div>
       <div class="m">
         <b>${esc(h.label)}</b>
-        <span>${new Date(h.at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })} · ${h.faults} 处待调整 · 步频 ${f1(h.cadence)}</span>
+        <span>${new Date(h.at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })} · ${h.faults} 处待调整 · 步频 ${f1(h.cadence)}${delta}</span>
       </div>
       <button class="btn sm" data-load="${h.id}">查看</button>
-    </div>`).join('');
+    </div>`;
+  }).join('');
   $$('#history-body [data-load]').forEach((b) => b.addEventListener('click', () => {
     const rec = loadHistory().find((x) => x.id === b.dataset.load);
     if (!rec) return;
@@ -1602,7 +1728,9 @@ function renderHistory() {
     S.view = rec.view;
     renderFields();
     setActiveSrc('import');
-    S.run.prev = null;
+    const idx = loadHistory().findIndex((x) => x.id === rec.id);
+    const older = idx >= 0 ? loadHistory()[idx + 1] : null;
+    S.run.prev = older && older.id !== rec.id ? older : null;
     loadRunFrames(frames, { label: rec.label, source: 'import', fps: 30, mediaUrl: null, mediaKind: null, noSave: true });
     go('run');
     toast('已载入历史记录');
@@ -1705,6 +1833,8 @@ function init() {
     });
   }
 
+  loadSettings();
+  renderOnboard();
   renderEnvTip();
   renderFields();
   renderTestList();

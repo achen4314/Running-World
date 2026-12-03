@@ -286,6 +286,14 @@ main {
 .verdict h4 { font-size: 14.5px; margin-bottom: 3px; }
 .verdict p { font-size: 12.5px; color: var(--ink2); line-height: 1.6; }
 
+.onboard {
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--r);
+  box-shadow: var(--shadow); padding: 14px 15px 13px; margin-bottom: 12px;
+}
+.ob-head { font-size: 14px; font-weight: 650; margin-bottom: 8px; }
+.ob-list { margin: 0 0 10px; padding-left: 18px; }
+.ob-list li { font-size: 12.5px; color: var(--ink2); line-height: 1.7; margin-bottom: 5px; }
+.ob-list b { color: var(--ink); }
 .env-tip {
   background: #fff8e8; border: 1px solid #f0ddb8; color: #7a5310;
   border-radius: 12px; padding: 10px 13px; font-size: 12px; line-height: 1.65;

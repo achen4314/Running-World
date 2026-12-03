@@ -166,3 +166,42 @@ function finalize(d, filename) {
     detected: d.detected || '未标注',
   };
 }
+
+
+/**
+ * 粗略识别视频封装/编码（只看文件头 4KB，不下载整段）。
+ * 目的：在解不开的时候告诉用户到底是哪一种编码，而不是只说"打不开"。
+ */
+export async function sniffVideoCodec(file) {
+  try {
+    const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+    let text = '';
+    for (let i = 0; i < head.length; i++) text += String.fromCharCode(head[i]);
+    const brands = [];
+    if (text.slice(4, 8) === 'ftyp') {
+      brands.push(text.slice(8, 12).trim());
+      const size = ((head[0] << 24) | (head[1] << 16) | (head[2] << 8) | head[3]) || 0;
+      for (let p = 16; p + 4 <= Math.min(size || 48, head.length); p += 4) {
+        const b = text.slice(p, p + 4).trim();
+        if (b && /^[\x20-\x7e]{2,4}$/.test(b) && !brands.includes(b)) brands.push(b);
+      }
+    }
+    const codecs = ['hvc1', 'hev1', 'avc1', 'av01', 'vp09', 'mp4v'].filter((c) => text.includes(c));
+    return { brands, codecs };
+  } catch (e) {
+    return null;
+  }
+}
+
+/** 把编码信息翻译成一句人话 */
+export function codecAdvice(info) {
+  if (!info) return '';
+  const c = info.codecs || [];
+  if (c.includes('hvc1') || c.includes('hev1')) {
+    return '这段是 HEVC（iPhone 的「高效」格式）。Safari 能放，微信内置浏览器和部分安卓浏览器放不了。';
+  }
+  if (c.includes('av01')) return '这段是 AV1 编码，不少手机浏览器还不支持。';
+  if (c.includes('vp09')) return '这段是 VP9 编码，兼容性一般，转成 H.264 最稳。';
+  if (c.includes('mp4v')) return '这段是较老的 MPEG-4 编码，部分浏览器不支持。';
+  return '';
+}
