@@ -13,7 +13,7 @@ window.__err = [];
 addEventListener('error', function (e) { window.__err.push('ERR ' + (e.message || '') + ' @' + (e.filename || '').split('/').pop() + ':' + (e.lineno || 0)); });
 addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' + String(e.reason && e.reason.message || e.reason)); });
 </script>
-<link rel="stylesheet" href="css/app.css" />
+<link rel="stylesheet" href="css/app.css?v=20261203-1" />
 <meta name="description" content="拍一段跑步视频，看清自己的落地方式、膝踝负担和需要改的地方。手机浏览器直接用，视频不出本机。" />
 <meta property="og:title" content="Achen Running · 跑步姿态分析" />
 <meta property="og:description" content="拍一段跑步视频，看清落地方式、膝踝负担与需要调整的地方。" />
@@ -345,6 +345,6 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <input type="file" id="file-video" class="file-input" accept="video/*" />
 <input type="file" id="file-pose" class="file-input" accept=".json,.csv" />
 
-<script type="module" src="js/app.js"></script>
+<script type="module" src="js/app.js?v=20261203-1"></script>
 </body>
 </html>

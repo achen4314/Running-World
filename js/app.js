@@ -213,11 +213,22 @@ function renderFields() {
 }
 
 /** 自动判定文案：不管用户选了什么，都把「机器怎么看」摆出来 */
+function detectedOf(q) {
+  // detectedView / detectedYawDeg 是新字段；旧缓存里的 analyze.js 只有 viewGuess，
+  // 这里做一层兼容，避免「入口更新了、核心模块还是旧的」时提示变成瞎猜
+  const view = q.detectedView || q.viewGuess || null;
+  let yaw = q.detectedYawDeg;
+  if (!Number.isFinite(yaw)) yaw = q.viewAuto ? q.viewYawDeg : NaN;
+  return { view, yaw };
+}
+
 function detectedLabel(q) {
   if (!q) return '';
-  const deg = Number.isFinite(q.detectedYawDeg) ? ` ${q.detectedYawDeg}°` : '';
-  if (q.detectedView === 'oblique') return `斜向${deg}`;
-  return `${viewText(q.detectedView)}${deg ? `（${q.detectedYawDeg}°）` : ''}`;
+  const { view, yaw } = detectedOf(q);
+  if (!view) return '';
+  const deg = Number.isFinite(yaw) ? ` ${yaw}°` : '';
+  if (view === 'oblique') return `斜向${deg}`;
+  return `${viewText(view)}${deg ? `（${yaw}°）` : ''}`;
 }
 
 function renderViewSwitch() {
@@ -228,7 +239,8 @@ function renderViewSwitch() {
   if (!hint) return;
   const q = S.run.result && S.run.result.quality;
   const detected = q ? detectedLabel(q) : '';
-  const mismatch = !!q && S.view !== 'auto' && q.detectedView && q.detectedView !== S.view;
+  const dv = q ? detectedOf(q).view : null;
+  const mismatch = !!q && S.view !== 'auto' && !!dv && dv !== S.view;
   if (!q) {
     hint.textContent = '自动识别中…';
     hint.classList.remove('warn');
