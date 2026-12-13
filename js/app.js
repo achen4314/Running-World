@@ -1,3 +1,10 @@
+import {routes,leave,showStudio,readState} from './ui/trainer.js';
+import {findMove} from './core/training.js';
+import {exchange} from './ui/cloud.js';
+import {bench} from './ui/bench.js';
+import {progress,paired} from './ui/progress.js';
+import {atlas} from './ui/atlas.js';
+import * as archive from './io/archive.js';
 // Achen Running · 应用主控
 import { analyzeSession } from './core/analyze.js';
 import { preprocess, normalizeFrames, smoothFrames, LM } from './core/landmarks.js';
@@ -95,32 +102,52 @@ const cmpRendererA = createRenderer($('#cmp-canvas-a'));
 const cmpRendererB = createRenderer($('#cmp-canvas-b'));
 
 // ---------------------------------------------------------------- 路由
-const PAGE_TITLE = { run: '跑步', test: '测试', report: '报告', me: '记录', compare: '对比' };
+const PAGE_TITLE = { ...routes,home:'运动图谱', profile:'我的', run: '跑步', test: '测试', report: '报告', me: '记录', compare: '对比' };
 function go(page, opts = {}) {
-  if (!PAGE_TITLE[page]) page = 'run';
+  if (!Object.hasOwn(PAGE_TITLE,page)) page = 'home';
+  document.body.dataset.page=page;
+  leave();
+
   S.page = page;
   $$('.page').forEach((p) => p.classList.toggle('active', p.dataset.page === page));
   $$('#tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
+  if(Object.hasOwn(routes,page)){
+    $('#studio').classList.add('active');
+    showStudio(page,{go,toast,esc,records:sessions,profile:profileData(),openTest,restore:restoreCloud});
+    $('#tabbar [data-page=train]').classList.add('active');
+  }
   $('#appbar-title').textContent = PAGE_TITLE[page];
-  if (!opts.silent && location.hash !== `#${page}`) history.replaceState(null, '', `#${page}`);
-  if (page !== 'run' && page !== 'test') pauseRun();
+  if (!opts.silent && location.hash !== `#${page}`) history.pushState(null, '', `#${page}`);
+  if (page !== 'run') pauseRun();
+  if (!['run','test'].includes(page))abortCtl?.abort();
+  if (page !== 'test') {testVideo.pause(); S.test.playing=false; if(S.test.bench)S.test.bench.stop();}
+  if(S.stream) {stopStream();closeSheet();}
   if (page !== 'compare') cmpStop();
   const sv = $('#share-view');
   if (sv && !sv.hidden) sv.hidden = true;
-  if (page === 'report') renderReport();
+  if(page==='home'){showAtlas();$('#atlas').classList.remove('folded');}
+  if(page==='profile') showProfile();
+  if (page === 'report') {
+    if(S.run.source==='demo' && !opts.demo && loadHistory().length) {
+      openRecord(loadHistory()[0],true);
+    }
+    if(!opts.demo && S.run.source==='demo' && sessions.some(r=>r.kind==='test')) renderReport(null,true);
+    else renderReport();
+    pauseRun();
+  }
   if (page === 'me') renderHistory();
-  if (page === 'test') renderTestList();
+  if (page === 'test') {renderTestList(); if(!$('#test-detail').hidden){S.test.bench?.resume();requestAnimationFrame(drawTest);}}
   if (page === 'compare') renderCompare();
   if (page === 'run') {
     lastRunTick = performance.now();
-    if (S.run.frames) requestAnimationFrame(() => renderChart());
+    if (S.run.frames) requestAnimationFrame(() => {renderChart();drawRun();});
   }
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 $$('#tabbar button').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
 window.addEventListener('hashchange', () => {
-  const p = location.hash.slice(1);
-  if (p && p !== S.page) go(p, { silent: true });
+  const p = location.hash.slice(1)||'home';
+  if (p !== S.page) go(p, { silent: true });
 });
 
 // ---------------------------------------------------------------- 忙碌遮罩
@@ -152,6 +179,7 @@ function hideBusy(where) {
   const box = where === 'test' ? $('#test-busy') : $('#run-busy');
   if (!box) return;
   box.hidden = true;
+  box.classList.remove('live');
   const vid = where === 'test' ? testVideo : runVideo;
   if (vid) vid.classList.remove('visible');
   const stage = box.closest('.stage');
@@ -301,7 +329,7 @@ $('#in-view').addEventListener('change', (e) => {
 function reanalyze() {
   const r = S.run;
   if (!r.frames) return;
-  loadRunFrames(r.frames, { label: r.label, source: r.source, fps: r.fps, mediaUrl: r.mediaUrl, mediaKind: r.mediaKind, keepTime: true });
+  loadRunFrames(r.raw || r.frames, { label: r.label, source: r.source, fps: r.fps, mediaUrl: r.mediaUrl, mediaKind: r.mediaKind, keepTime: true });
 }
 
 // ---------------------------------------------------------------- 数据来源交互
@@ -370,7 +398,7 @@ function applyStageAspect(where, video) {
 runVideo.addEventListener('loadedmetadata', () => applyStageAspect('run', runVideo));
 testVideo.addEventListener('loadedmetadata', () => applyStageAspect('test', testVideo));
 
-function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, mediaKind = null, keepTime = false, noSave = false, viewOverride = null }) {
+function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, mediaKind = null, keepTime = false, noSave = false, viewOverride = null, saved = null }) {
   const raw = normalizeFrames(frames);
   if (raw.length < 15) { toast('数据太少，至少需要 15 帧'); hideBusy('run'); return; }
   // 先平滑再分析：同一份数据同时用于绘制与计算，画面和曲线不会各说各话。
@@ -382,6 +410,8 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   r.track = { jumps: sm.jumps, jumpRate: sm.rate };
 
   const sameMedia = !!mediaUrl && runVideo.src === mediaUrl;
+  r.raw = raw;
+  if (!keepTime) { r.prev = null; r.saved = saved; r.at = saved?.at || Date.now(); }
   r.frames = norm;
   r.fps = fps;
   r.label = label || '';
@@ -424,7 +454,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
     applyStageAspect('run', null);
   }
 
-  const result = analyzeSession(norm, {
+  const result = saved?.result || analyzeSession(norm, {
     view: viewOverride || S.view, heightCm: S.height, bodyMassKg: S.mass, source, label, fps, smooth: false,
   });
   r.result = result;
@@ -1087,7 +1117,7 @@ function renderSummary() {
 
     box.innerHTML = `
       <div class="card">
-        <div class="card-head"><h3>只测到片段，给不出完整评分</h3><span class="sub">周期不足</span></div>
+        <div class="card-head"><h3>只测到片段，给不出完整评分</h3><span class="sub">需补拍</span></div>
         <div class="card-body">
           <div class="quick-row" style="margin-bottom:10px">
             <div class="quick"><span>识别帧数</span><b>${q.frames}</b><em>帧</em></div>
@@ -1099,7 +1129,7 @@ function renderSummary() {
             这些是逐帧平均值，能看出大概形态，但步频、触地时间、跨步这些要靠连续周期才能算，所以没有给评分。
           </p>
           <p class="p-sub">
-            ${q.coverage < 0.3
+            ${q.coverage < 0.5
               ? '主要是人没有完整入镜：退后一点，让头顶到脚底都进画面。'
               : '常见原因是片段太短、人或镜头在移动、或者跑动方向与镜头不平行。'}
             建议重拍：连续 6–10 秒、全身入镜、镜头固定、侧面正对。
@@ -1203,7 +1233,7 @@ function renderOnboard() {
       <li><b>生成报告</b>：底部「报告」里有左右腿对照、风险点和接下来怎么练</li>
     </ol>
     <button class="btn block sm" id="ob-ok">知道了</button>`;
-  $('#main').insertBefore(el, $('#main').firstChild);
+  $('.source-card').prepend(el);
   const b = $('#ob-ok');
   if (b) b.addEventListener('click', dismissOnboard);
 }
@@ -1393,10 +1423,34 @@ async function ensureKit(where) {
   return { mod, kit };
 }
 
+async function readyCamera(video,kit,where) {
+  const stream=S.stream;
+  if(!stream)throw Error('拍摄已取消');
+  let count=0;
+  const badge=$('#'+where+'-badge');
+  const canvas=$('#'+where+'-canvas');
+  canvas.style.visibility='hidden';
+  video.classList.add('visible');
+  try {
+    for(let i=0;i<100;i++){
+      if(!stream || stream!==S.stream) throw Error('拍摄已取消');
+      const pts=kit.landmarker.detectForVideo(video,Math.round(performance.now())).landmarks?.[0];
+      const inside=[0,11,12,23,24,27,28].every(k=>{
+        const p=pts?.[k];return p && p.x>.01 && p.x<.99 && p.y>.01 && p.y<.99 && (p.visibility??1)>.35;
+      });
+      count=inside?count+1:0;
+      badge.textContent=inside?'全身入镜 · '+Math.ceil((16-count)/5)+' 秒后开始':'请退后，让头部和双脚都入镜';
+      if(count===15) return;
+      await new Promise(r=>setTimeout(r,200));
+    }
+    throw Error('未能确认全身入镜，请调整机位或导入视频');
+  } finally {canvas.style.visibility='';badge.textContent='拍摄预览';}
+}
 async function startCam() {
   try {
     const mod = await import('./io/poseSource.js');
     const cam = await mod.startCamera(runVideo);
+    if(S.page!=='run'){cam.stop();return;}
     S.stream = cam;
     setPlay(false);
     $('#run-badge').textContent = '相机已开启';
@@ -1424,13 +1478,16 @@ async function recordCam(view) {
   showBusy('run', '录制中', '保持全身在画面内，跑 10 秒', 0);
   try {
     const { mod, kit } = await ensureKit('run');
+    await readyCamera(runVideo,kit,'run');
     showBusy('run', '录制中', '保持全身在画面内，跑 10 秒', 0);
+    const activeStream=S.stream;
     const res = await mod.recordFromVideo(runVideo, kit, {
       durationMs: 10000,
       onProgress: (p) => showBusy('run', '录制中', `已录制 ${Math.round(p * 100)}%`, p),
     });
     hideBusy('run');
     S.run.busy = false;
+    if(S.stream!==activeStream)return;
     if (!res.frames.length || res.frames.length < 15) {
       toast('没识别到完整身体，调整光线和距离再试', 3600);
       stopStream();
@@ -1460,6 +1517,8 @@ $('#file-video').addEventListener('change', async (e) => {
   if (!f) return;
   e.target.value = '';
   const forTest = S.pendingFor === 'test';
+  const selectedTest=S.test.active;
+  if(forTest)S.test.playing=false;
   S.pendingFor = 'run';
   const where = forTest ? 'test' : 'run';
   if (!forTest) S.run.busy = true;
@@ -1477,7 +1536,7 @@ $('#file-video').addEventListener('change', async (e) => {
     const runOnce = (startSec) => {
       parseMode = 'play';
       return mod.analyzeVideoFile(f, target, kit, {
-        maxSeconds: 10,
+        maxSeconds: forTest ? 30 : 10,
         stepFps: 30,
         signal,
         startSec,
@@ -1507,6 +1566,7 @@ $('#file-video').addEventListener('change', async (e) => {
     }
 
     if (forTest) {
+      if($('#test-detail').hidden || S.test.active!==selectedTest || S.page!=="test") { URL.revokeObjectURL(res.url); return; }
       const def = TESTS.find((t) => t.id === S.test.active) || TESTS[0];
       $$('#test-src-row .chip-btn').forEach((b) => b.classList.toggle('active', b.dataset.tsrc === 'video'));
       S.test.source = 'video';
@@ -1521,7 +1581,7 @@ $('#file-video').addEventListener('change', async (e) => {
 
     // 开头是准备动作 / 中间才跑起来时，前 10 秒可能切不出完整步态。
     // 这时跳过前半段再解析一次，比让用户自己剪视频友好。
-    if (result.quality.cycles === 0 && res.videoDurationMs > res.durationMs + 2500) {
+    if (!result.quality.sufficient && res.videoDurationMs > res.durationMs + 2500) {
       const start = Math.max(1.5, Math.min(res.videoDurationMs * 0.4, res.videoDurationMs - 6000) / 1000);
       abortCtl = new AbortController();
       showBusy(where, '换个起点再试', `从第 ${Math.round(start)} 秒开始`, 0.1);
@@ -1532,7 +1592,7 @@ $('#file-video').addEventListener('change', async (e) => {
           const probe = analyzeSession(smoothFrames(normalizeFrames(res2.frames)).frames, {
             view: S.view, heightCm: S.height, source: 'video', smooth: false,
           });
-          if (probe.quality.cycles > 0) {
+          if (probe.quality.sufficient) {
             res = res2;
             result = loadRunFrames(res2.frames, {
               label: f.name, source: 'video', fps: 30, mediaUrl: res2.url, mediaKind: 'video', noSave: true,
@@ -1552,8 +1612,8 @@ $('#file-video').addEventListener('change', async (e) => {
     renderSummary();
     if (res.sampledFps && res.sampledFps < 12) {
       toast(`设备解析较慢（约 ${Math.round(res.sampledFps)} 帧/秒），步频与触地时间可能有偏差`, 4600);
-    } else if (result.quality.cycles === 0) {
-      toast('这段没切出完整步态，先看平均角度', 3600);
+    } else if (!result.quality.sufficient) {
+      toast('有效周期或可见率不足，仅展示角度', 3600);
     } else {
       toast('分析完成');
     }
@@ -1598,7 +1658,7 @@ $('#file-pose').addEventListener('change', async (e) => {
 
 // ---------------------------------------------------------------- 测试板块
 function renderTestList() {
-  $('#test-grid').innerHTML = TESTS.map((t, i) => {
+  const cards=TESTS.map((t, i) => {
     const done = S.done[t.id];
     return `<button class="test-card" data-test="${t.id}">
       <span class="ico idx">${String(i + 1).padStart(2, '0')}</span>
@@ -1606,7 +1666,9 @@ function renderTestList() {
       <p>${t.desc}</p>
       <div class="state ${done ? 'done' : ''}">${done ? `${done.score.toFixed(0)} 分 · ${done.levelText}` : '未测试'}</div>
     </button>`;
-  }).join('');
+  });
+  $('#test-grid').innerHTML=cards.slice(0,4).join('');
+  $('#strength-list').innerHTML='<div class="page-head"><h2>力量分析</h2><p>哑铃动作支持逐次查看肘角、节奏和手腕轨迹。</p></div><div class="test-grid">'+cards.slice(4).join('')+'</div>';
   $$('.test-card').forEach((c) => c.addEventListener('click', () => openTest(c.dataset.test)));
 
   const doneCount = Object.keys(S.done).length;
@@ -1624,13 +1686,14 @@ function renderTestList() {
       <button class="btn primary block sm" style="margin-top:12px" id="btn-test-report">查看完整报告</button>
     </div>`;
   const btn = $('#btn-test-report');
-  if (btn) btn.addEventListener('click', () => go('report'));
+  if (btn) btn.addEventListener('click', () => {go('report'); renderReport(null,true);});
 }
 
-function openTest(id) {
+function openTest(id,replay=null) {
   const def = TESTS.find((t) => t.id === id);
   if (!def) return;
   S.test.active = id;
+  $('#speak').checked=localStorage.getItem('achen.speak')==='1';
   S.test.source = 'demo';
   S.test.result = null;
   $('#test-list').hidden = true;
@@ -1639,10 +1702,17 @@ function openTest(id) {
   $('#test-cue').textContent = def.cue;
   $$('#test-src-row .chip-btn').forEach((b) => b.classList.toggle('active', b.dataset.tsrc === 'demo'));
   $('#test-result').innerHTML = '';
-  runTestDemo(id);
+  if(replay) {
+    S.test.source='history';
+    $$('#test-src-row .chip-btn').forEach(b=>b.classList.remove('active'));
+    loadTestFrames(replay.frames,def,null,replay);
+  } else runTestDemo(id);
 }
 
 $('#test-back').addEventListener('click', () => {
+  testVideo.pause(); S.test.playing=false; stopStream();
+  S.test.active=null;
+  S.test.bench?.stop();
   $('#test-list').hidden = false;
   $('#test-detail').hidden = true;
   renderTestList();
@@ -1659,17 +1729,37 @@ $$('#test-src-row .chip-btn').forEach((b) => b.addEventListener('click', async (
     try {
       const mod = await import('./io/poseSource.js');
       const cam = await mod.startCamera(testVideo);
+      if(S.page!=='test'||S.test.active!==def.id){cam.stop();return;}
       S.stream = cam;
       toast('站到画面里，开始录制', 2000);
       S.test.playing = false;
       showBusy('test', '录制中', '保持全身在画面内', 0);
       const { kit } = await ensureKit('test');
+      await readyCamera(testVideo,kit,'test');
       showBusy('test', '录制中', '保持全身在画面内', 0);
+      let progressText='全身保持入镜',count=0;
+      $('#test-busy').classList.add('live');
+      testVideo.classList.add('visible');
       const res = await mod.recordFromVideo(testVideo, kit, {
+        onFrames:frames=>{
+          if(frames.length<16||S.stream!==cam)return;
+          const preview=analyzeTest(frames,{type:def.id,view:def.view,heightCm:S.height});
+          const reps=preview.reps?.length??preview.metrics.find(m=>m.key==='reps')?.value;
+          if(Number.isFinite(reps)){
+            if(reps>count && $('#speak').checked && window.speechSynthesis){
+              window.speechSynthesis.cancel();
+              const utterance=new SpeechSynthesisUtterance(String(reps));utterance.lang='zh-CN';window.speechSynthesis.speak(utterance);
+            }
+            count=reps;
+            const v=preview.chart.series[0].values.at(-1);
+            progressText='暂计 '+count+' 次 · '+preview.chart.series[0].label+' '+f1(v)+preview.chart.unit;
+          }
+        },
         durationMs: (def.duration || 8) * 1000,
-        onProgress: (p) => showBusy('test', '录制中', `${Math.round(p * 100)}%`, p),
+        onProgress: p=>showBusy('test',progressText,'录制 '+Math.round(p*100)+'% · 最终以完整分析为准',p),
       });
       hideBusy('test');
+      if(S.stream!==cam)return;
       if (!res.frames.length || res.frames.length < 15) { toast('没识别到身体，换个位置再试'); stopStream(); return; }
       stopStream();
       const url = res.blob ? URL.createObjectURL(res.blob) : null;
@@ -1682,27 +1772,32 @@ $$('#test-src-row .chip-btn').forEach((b) => b.addEventListener('click', async (
   }
 }));
 
+$('#speak').onchange=e=>localStorage.setItem('achen.speak',e.target.checked?'1':'0');
 function runTestDemo(id) {
+  S.test.source='demo';
   const def = TESTS.find((t) => t.id === id);
   if (!def) return;
   const frames = TEST_DEMOS[id]({});
   loadTestFrames(frames, def, null);
 }
 
-function loadTestFrames(frames, def, mediaUrl) {
+function loadTestFrames(frames, def, mediaUrl, replay = null) {
   const norm = normalizeFrames(frames);
   const t = S.test;
+  t.bench?.stop();t.bench=null;
   t.frames = norm;
   t.fit = fitOf(norm);
   t.idx = 0;
   t.tMs = 0;
   t.playing = true;
+  if(t.mediaUrl && t.mediaUrl!==mediaUrl) URL.revokeObjectURL(t.mediaUrl);
   t.mediaUrl = mediaUrl || null;
   t.durMs = Math.max(1, norm[norm.length - 1].t - norm[0].t);
 
   if (mediaUrl) {
     testVideo.pause();
     testVideo.loop = false;
+    testVideo.onloadedmetadata=()=>{applyStageAspect('test',testVideo);$('#speed').onchange();};
     testVideo.src = mediaUrl;
     testVideo.muted = true;
     testVideo.playsInline = true;
@@ -1714,16 +1809,33 @@ function loadTestFrames(frames, def, mediaUrl) {
     applyStageAspect('test', null);
   }
 
-  const r = analyzeTest(norm, { type: def.id, view: def.view, heightCm: S.height });
+  const r = replay?.result || analyzeTest(norm, { type: def.id, view: def.view, heightCm: S.height });
   t.result = r;
-  S.done[def.id] = r;
-  $('#test-badge').textContent = `${def.name} · ${def.view === 'frontal' ? '正面' : '侧面'}`;
+  if (t.source !== 'demo' && !replay && r.valid!==false) {
+    const row = {kind:'test',type:def.id,view:def.view,label:def.name,id:newId(),at:Date.now(),height:S.height,frames:archive.pack(norm),result:r,score:r.score,version:2};
+    remember(row);
+  }
+  $('#test-badge').textContent = `${t.source==='demo'?'示例 · ':replay?'历史 · ':''}${def.name} · ${def.view === 'frontal' ? '正面' : '侧面'}`;
   renderTestResult(r, def);
+  t.bench=bench(t,testVideo,$('#test-canvas'),$('#test-result'),toast,drawTest);
+  if(t.bench){
+    const weight=$('.bench input');
+    const row=replay||sessions.find(x=>x.result===r);
+    weight.value=row?.weight??'';
+    weight.onchange=async()=>{
+      if(!weight.checkValidity())return weight.reportValidity();
+      if(!row)return toast('示例负重仅用于导出');
+      row.weight=Number(weight.value)||null;
+      try{await archive.put([row]);toast('本组负重已保存');}catch{toast('负重保存失败');}
+    };
+  }
   startTestLoop();
   renderTestList();
   if (mediaUrl) testVideo.play().catch(() => {});
 }
 
+$('#speed').onchange=()=>{testVideo.playbackRate=Number($('#speed').value);};
+testVideo.addEventListener('seeked',()=>{if(!S.test.playing && S.page==='test')drawTest();});
 let testRaf = 0;
 let testLast = 0;
 function startTestLoop() {
@@ -1736,27 +1848,39 @@ function startTestLoop() {
     const t = S.test;
     if (S.page !== 'test' || !t.frames || !t.playing) return;
     if (t.mediaUrl && videoReady(testVideo)) {
-      t.tMs = clamp(testVideo.currentTime * 1000, 0, t.durMs);
-      if (testVideo.currentTime * 1000 >= t.durMs - 20) {
-        testVideo.currentTime = 0;
+      t.tMs = clamp(testVideo.currentTime * 1000-t.frames[0].t, 0, t.durMs);
+      if (t.tMs >= t.durMs - 20 || testVideo.ended) {
+        testVideo.currentTime = t.frames[0].t/1000;
+        testVideo.play().catch(()=>{});
         t.tMs = 0;
       }
-      t.idx = clamp(Math.round((t.tMs / t.durMs) * (t.frames.length - 1)), 0, t.frames.length - 1);
+      t.idx = testFrame(t);
     } else {
-      t.tMs = (t.tMs + dt) % t.durMs;
-      t.idx = clamp(Math.round((t.tMs / t.durMs) * (t.frames.length - 1)), 0, t.frames.length - 1);
+      t.tMs = (t.tMs + dt*Number($('#speed').value)) % t.durMs;
+      t.idx = testFrame(t);
     }
     drawTest();
   };
   testRaf = requestAnimationFrame(loop);
 }
 
+function testFrame(t){
+  let a=0,b=t.frames.length-1;
+  while(a<b){const m=(a+b+1)>>1;if(t.frames[m].t-t.frames[0].t<=t.tMs)a=m;else b=m-1;}
+  return a;
+}
 function drawTest() {
   const t = S.test;
   if (!t.frames) return;
   const i = clamp(t.idx, 0, t.frames.length - 1);
   const useVideo = !!t.mediaUrl && videoReady(testVideo);
+  const lift=Array.isArray(t.result?.reps)?t.result:null;
+  if(lift && $('#arm-now')){
+    $('#arm-now').textContent=lift.chart.series.map(a=>a.label+' '+f1(a.values[i])+'°').join(' · ');
+    $$('.reps button').forEach((b,k)=>b.classList.toggle('current',i>=lift.reps[k].start&&i<=lift.reps[k].end));
+  }
   testRenderer.draw(t.frames[i], {
+    trail:lift?t.frames.slice(Math.max(0,i-20),i+1).map(f=>f.lm[15+lift.side]).filter(p=>p.v>.35):null,
     video: useVideo ? testVideo : null,
     fit: t.fit,
     grid: !useVideo,
@@ -1764,6 +1888,9 @@ function drawTest() {
     comVertical: !useVideo,
     highlightStance: false,
   });
+  t.bench?.draw(i);
+  $('#test-play').setAttribute('aria-label',t.playing?'暂停':'播放');
+  $('#test-play path').setAttribute('d',t.playing?'M2 1h3v10H2zM7 1h3v10H7z':'M2 1l9 5-9 5z');
   $('#test-time').textContent = `${(t.tMs / 1000).toFixed(1)}s`;
   if (document.activeElement !== $('#test-scrub')) {
     $('#test-scrub').value = String(Math.round((t.tMs / t.durMs) * 1000));
@@ -1772,7 +1899,7 @@ function drawTest() {
 
 $('#test-play').addEventListener('click', () => {
   const t = S.test;
-  t.playing = !t.playing;
+  t.playing = !t.playing; drawTest();
   if (t.mediaUrl) { if (t.playing) testVideo.play().catch(() => {}); else testVideo.pause(); }
 });
 $('#test-scrub').addEventListener('input', (e) => {
@@ -1781,9 +1908,9 @@ $('#test-scrub').addEventListener('input', (e) => {
   t.playing = false;
   if (t.mediaUrl) testVideo.pause();
   t.tMs = (Number(e.target.value) / 1000) * t.durMs;
-  t.idx = clamp(Math.round((t.tMs / t.durMs) * (t.frames.length - 1)), 0, t.frames.length - 1);
+  t.idx = testFrame(t);
   if (t.mediaUrl && videoReady(testVideo)) {
-    try { testVideo.currentTime = t.tMs / 1000; } catch (err) { /* ignore */ }
+    try { testVideo.currentTime = (t.tMs+t.frames[0].t) / 1000; } catch (err) { /* ignore */ }
   }
   drawTest();
 });
@@ -1818,16 +1945,35 @@ function renderTestResult(r, def) {
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>可能的原因</h3></div>
+      <div class="card-head"><h3>${Array.isArray(r.reps)?"如何计算":"可能的原因"}</h3></div>
       <div class="card-body"><p class="p-main">${esc(r.cause)}</p></div>
     </div>
 
     <div class="actions">
-      <button class="btn primary block" id="test-to-report">加入我的报告</button>
+      <button class="btn primary block" id="test-to-report"${S.test.source==='demo'||r.valid===false?'hidden':''}>查看测试报告</button>
       <button class="btn ghost block" id="test-retry">重新测一次</button>
     </div>`;
 
   const box = $('#test-chart');
+  if(Array.isArray(r.reps)){
+    const panel=document.createElement('div');
+    panel.className='card panel reps';
+    panel.innerHTML='<div class="flex"><b>逐次回放</b><span id="arm-now"></span></div><small>次数　去程 / 停留 / 回程（秒）　幅度分</small>'+
+    r.reps.map((rep,k)=>`<button data-rep="${k}"><b>${k+1}</b><span>${[rep.up,rep.hold,rep.down].map(x=>x.toFixed(2)).join(' / ')}</span><strong>${rep.score}</strong></button>`).join('');
+    box.closest('.card').after(panel);
+    panel.querySelectorAll('button').forEach(b=>b.onclick=()=>{
+      const rep=r.reps[Number(b.dataset.rep)],t=S.test;
+      const input=$('#test-scrub');
+      input.value=1000*(t.frames[rep.peak].t-t.frames[0].t)/t.durMs;
+      input.dispatchEvent(new Event('input'));
+    });
+    box.onclick=e=>{
+      const input=$('#test-scrub');
+      input.value=1000*(e.clientX-box.getBoundingClientRect().left)/box.clientWidth;
+      input.dispatchEvent(new Event('input'));
+    };
+    box.style.cursor='crosshair';
+  }
   if (box) {
     const w = Math.max(280, Math.round(box.clientWidth || 320));
     box.innerHTML = lineChart({
@@ -1841,30 +1987,36 @@ function renderTestResult(r, def) {
     });
   }
 
-  $('#test-to-report').addEventListener('click', () => go('report'));
-  $('#test-retry').addEventListener('click', () => runTestDemo(def.id));
+  $('#test-to-report').onclick=()=>{go('report'); renderReport(r);};
+  $('#test-retry').onclick=()=>$('#test-src-row [data-tsrc=camera]').click();
 }
 
 // ---------------------------------------------------------------- 报告
 function buildCtx() {
-  const now = new Date();
+  const run = S.run.result?.quality.sufficient ? S.run.result : null;
+  const demo = run?.source === 'demo';
+  const now = new Date(run ? S.run.at : Date.now());
+  const tests = {};
+  if (!demo) for (const row of sessions) {
+    if (row.kind==='test' && (!run || day(row.at)===day(S.run.at)) && !tests[row.type]) tests[row.type]=row.result;
+  }
   return {
-    run: S.run.result,
-    prev: S.run.prev || null,
-    tests: S.done,
-    height: S.height,
+    run, prev: run && !demo ? S.run.prev : null, tests,
+    height: S.run.saved?.height || S.height,
     dateStr: `${now.getFullYear()}/${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
   };
 }
 
-function renderReport() {
-  const ctx = buildCtx();
+function renderReport(test=null,testsOnly=false) {
+  const ctx = test ? {run:null,tests:{[test.type]:test},height:S.height,dateStr:new Date(test.createdAt).toLocaleString('zh-CN')} : buildCtx();
+  if(testsOnly){ctx.run=null;ctx.prev=null;ctx.tests=S.done;ctx.dateStr='各项最近一次测试';}
   // 报告里的曲线按实际容器宽度渲染，窄屏上文字才不会被缩到看不清
   const rw = $('#report-body') ? $('#report-body').clientWidth : 0;
   ctx.chartWidth = rw > 0 ? Math.max(280, Math.round(rw) - 36) : 620;
   const hasAny = ctx.run || Object.keys(ctx.tests).length;
-  $('#report-sub').textContent = hasAny ? '根据你的跑步与测试数据生成' : '先做一次分析吧';
+  $('#report-sub').textContent = ctx.run?.source==='demo' ? '示例报告 · 不计入个人记录' : hasAny ? (ctx.run?'跑步与同日动作测试 · 本机数据':'动作测试 · 本机数据') : '先做一次分析吧';
   $('#report-body').innerHTML = reportHTML(ctx);
+  paired($('#paired'),loadHistory(),ctx.run,v=>{go('run');S.view=v;renderFields(); S.pendingFor='run';$('#file-video').click();});
   const print = $('#btn-print');
   if (print) print.addEventListener('click', () => window.print());
   const md = $('#btn-md');
@@ -1873,7 +2025,7 @@ function renderReport() {
     toast('已导出文字版');
   });
   const share = $('#btn-share-card');
-  if (share) share.addEventListener('click', openShareCard);
+  if (share) {share.hidden=!ctx.run;share.addEventListener('click', openShareCard);}
   const cmp = $('#btn-cmp-report');
   if (cmp) {
     cmp.addEventListener('click', () => {
@@ -1888,7 +2040,7 @@ function renderReport() {
 $('#btn-quick-report').addEventListener('click', () => go('report'));
 $('#run-to-report').addEventListener('click', () => {
   if (!S.run.result) { toast('先做一次跑步分析'); return; }
-  go('report');
+  go('report',{demo:true});
 });
 
 // ---------------------------------------------------------------- 两次对比
@@ -2122,7 +2274,7 @@ async function openShareCard() {
       result: r,
       frames: S.run.frames,
       fit: S.run.fit,
-      dateStr: new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }),
+      dateStr: (r.source==="demo" ? "示例数据 · " : "") + new Date(S.run.at).toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }),
     });
     shareBlob = await canvasToBlob(canvas);
     if (shareUrl) URL.revokeObjectURL(shareUrl);
@@ -2162,46 +2314,47 @@ $('#share-share').addEventListener('click', async () => {
 });
 
 // ---------------------------------------------------------------- 历史
-function loadHistory() {
-  try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch (e) { return []; }
+let sessions = [];
+const day = at => new Date(at).toLocaleDateString('sv-SE');
+const newId = () => globalThis.crypto?.randomUUID?.() || String(Date.now());
+function loadHistory() { return sessions.filter(r=>r.kind!=='test'); }
+function refreshTests() {
+  S.done = {};
+  for (const r of sessions) if(r.kind==='test' && !S.done[r.type]) S.done[r.type]=r.result;
 }
-
-function compact(frames) {
-  return frames.slice(0, 260).map((f) => ({
-    t: Math.round(f.t),
-    lm: f.lm.map((p) => [Number.isFinite(p.x) ? +p.x.toFixed(4) : null, Number.isFinite(p.y) ? +p.y.toFixed(4) : null]),
-  }));
+function remember(row) {
+  sessions.unshift(row);
+  refreshTests();
+  archive.put([row]).catch(()=>toast('存储失败，本次仅在当前页面可用，请导出备份',6000));
 }
-
+function runRow(raw,result,meta) {
+  return {...meta, version:2, kind:'run', frames:archive.pack(raw), result, view:result.view,
+    score:result.score, kli:result.load.kli, cadence:result.metrics.cadence, faults:result.faults.length};
+}
 function saveHistory() {
-  const r = S.run;
-  if (!r.result) return;
-  if (r.source === 'demo') return;
-  if (!r.result.quality.sufficient) return;
-  const list = loadHistory();
-  const prev = list[0] || null;
-  S.run.prev = prev;
-  list.unshift({
-    id: String(Date.now()),
-    at: Date.now(),
-    label: r.label || '跑步分析',
-    view: r.view || S.view,
-    score: r.result.score,
-    kli: r.result.load.kli,
-    cadence: r.result.metrics.cadence,
-    faults: r.result.faults.length,
-    height: S.height,
-    frames: compact(r.frames),
-  });
-  let trimmed = list.slice(0, 12);
-  while (trimmed.length) {
-    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(trimmed)); break; } catch (e) { trimmed = trimmed.slice(0, -1); }
+  const r=S.run;
+  if (!r.result?.quality.sufficient || r.source==='demo') return;
+  r.prev=loadHistory().find(x=>x.view===r.view);
+  r.saved=runRow(r.raw,r.result,{id:newId(),at:r.at,label:r.label,height:S.height,mass:S.mass,fps:r.fps,source:r.source});
+  remember(r.saved);
+}
+function restoreRow(x) {
+  const raw=normalizeFrames(x.frames);
+  const height=Number.isFinite(x.height)?clamp(x.height,120,220):172;
+  const fps=Number.isFinite(x.fps)&&x.fps>0?x.fps:30;
+  const mass=Number.isFinite(x.mass)?x.mass:null;
+  const meta={id:x.id,at:x.at,height,mass,fps,weight:Number.isFinite(x.weight)?x.weight:null,label:String(x.label||'导入记录'),view:x.view};
+  if (x.kind==='test') {
+    const result=analyzeTest(raw,{type:x.type,view:x.view,heightCm:height});result.createdAt=x.at;
+    return {...meta,kind:'test',type:x.type,label:result.name,result,score:result.score,frames:archive.pack(raw)};
   }
+  const result=analyzeSession(smoothFrames(raw).frames,{view:x.view,heightCm:height,bodyMassKg:mass,source:'import',label:meta.label,fps,smooth:false});
+  return runRow(raw,result,meta);
 }
 
-function renderHistoryTrend(list) {
+function renderHistoryTrend(list,metric,label) {
   if (!list || list.length < 2) return '';
-  const rows = list.slice(0, 8).reverse();
+  const rows = list.slice().reverse();
   const box = $('#history-body');
   const w = Math.max(260, Math.round((box ? box.clientWidth : 330) - 30));
   const labels = rows.map((r) => new Date(r.at).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }));
@@ -2211,14 +2364,14 @@ function renderHistoryTrend(list) {
   const svg = lineChart({
     width: w,
     height: 150,
-    series: [{ label: '评分', color: '#14171c', values: rows.map((r) => r.score) }],
+    series: [{ label, color: '#448edc', values: rows.map((r) => r[metric]) }],
     dots: true,
     xLabels,
-    yUnit: '评分',
+    yUnit: label,
     minRange: 20,
   });
   return `<div class="card">
-    <div class="card-head"><h3>评分趋势</h3><span class="sub">最近 ${rows.length} 次</span></div>
+    <div class="card-head"><h3>${label}趋势</h3><span class="sub">最近 ${rows.length} 次</span></div>
     <div class="chart-wrap">${svg}</div>
   </div>`;
 }
@@ -2240,14 +2393,17 @@ function wireCompareEntry() {
 }
 
 function renderHistory() {
-  const list = loadHistory();
+  const {logs,activities}=readState();
+  const extra=[...logs.map(x=>({kind:'test',at:x.at,route:'summary',label:findMove(x.move)?.name||'训练',detail:x.seconds+' 秒 · '+x.feel})),...activities.map(a=>({kind:'test',at:a.at,route:'activity',label:a.name,detail:a.km.toFixed(2)+' km'}))];
+  const list = progress($("#progress"),[...sessions,...extra].sort((a,b)=>b.at-a.at),renderHistory,renderHistoryTrend);
   if (!list.length) {
     $('#history-body').innerHTML = compareEntry(list) + '<div class="empty">还没有记录。做完一次跑步分析会自动保存。</div>';
     wireCompareEntry();
     return;
   }
-  $('#history-body').innerHTML = compareEntry(list) + renderHistoryTrend(list) + list.map((h, i) => {
-    const prev = list[i + 1];
+  $('#history-body').innerHTML = compareEntry(loadHistory()) + list.map((h, i) => {
+    if(h.route)return `<div class="hist"><div class="m"><b>${esc(h.label)}</b><span>${day(h.at)} · ${esc(h.detail)}</span></div><button class="btn sm" data-history-route="${h.route}">详情</button></div>`;
+    const prev = list.slice(i+1).find(x=>x.view===h.view && x.kind===h.kind && x.type===h.type);
     const d = prev && Number.isFinite(prev.score) && Number.isFinite(h.score) ? h.score - prev.score : NaN;
     const delta = Number.isFinite(d) && Math.abs(d) > 0.5
       ? ` · <b class="${d > 0 ? 'down' : 'up'}">${d > 0 ? '+' : ''}${d.toFixed(0)}</b>`
@@ -2257,46 +2413,61 @@ function renderHistory() {
       <div class="sc" style="color:${h.score >= 80 ? 'var(--good)' : h.score >= 60 ? 'var(--warn)' : 'var(--bad)'}">${f1(h.score)}</div>
       <div class="m">
         <b>${esc(h.label)}</b>
-        <span>${new Date(h.at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })} · ${h.faults} 处待调整 · 步频 ${f1(h.cadence)}${delta}</span>
+        <span>${new Date(h.at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })} · ${h.kind==='test'?'动作测试':h.faults+' 处待调整 · 步频 '+f1(h.cadence)}${delta}</span>
       </div>
-      <button class="btn sm" data-load="${h.id}">查看</button>
+      <button class="btn sm" data-load="${esc(h.id)}">查看</button><button class="link-btn" data-remove="${esc(h.id)}">删除</button>
     </div>`;
   }).join('');
   wireCompareEntry();
-  $$('#history-body [data-load]').forEach((b) => b.addEventListener('click', () => {
-    const rec = loadHistory().find((x) => x.id === b.dataset.load);
-    if (!rec) return;
-    const frames = rec.frames.map((f) => ({
-      t: f.t,
-      lm: f.lm.map(([x, y]) => ({ x: x == null ? NaN : x, y: y == null ? NaN : y, z: 0, v: x == null ? 0 : 1 })),
-    }));
-    S.height = rec.height || 172;
-    // 斜向是自动判出来的结果，不是用户设置；载入时回到「自动」，让判定重新跑一遍
-    S.view = rec.view === 'oblique' ? 'auto' : rec.view;
-    renderFields();
-    setActiveSrc('import');
-    const idx = loadHistory().findIndex((x) => x.id === rec.id);
-    const older = idx >= 0 ? loadHistory()[idx + 1] : null;
-    S.run.prev = older && older.id !== rec.id ? older : null;
-    loadRunFrames(frames, { label: rec.label, source: 'import', fps: 30, mediaUrl: null, mediaKind: null, noSave: true });
-    go('run');
-    toast('已载入历史记录');
-  }));
+  $$('[data-history-route]').forEach(b=>b.onclick=()=>go(b.dataset.historyRoute));
+  $$('#history-body [data-load]').forEach(b=>b.onclick=()=>openRecord(sessions.find(x=>x.id===b.dataset.load)));
+  $$('#history-body [data-remove]').forEach(b=>b.onclick=()=>deleteRecord(b.dataset.remove));
 }
-
-$('#btn-export-all').addEventListener('click', () => {
-  const list = loadHistory();
-  if (!list.length) { toast('还没有记录'); return; }
-  downloadFile(timestampName('achen-running-history', 'json'), JSON.stringify({ app: 'Achen Running', exportedAt: new Date().toISOString(), records: list }, null, 2));
-  toast('已导出');
-});
-
-$('#btn-clear').addEventListener('click', () => {
-  if (!confirm('确定清空全部记录？')) return;
-  localStorage.removeItem(HISTORY_KEY);
-  renderHistory();
-  toast('已清空');
-});
+function openRecord(rec,silent=false) {
+  if(!rec) return;
+  if(rec.kind==='test'){
+    go('test'); openTest(rec.type,rec); return;
+  }
+  S.height=rec.height||172;
+  S.mass=rec.mass??null;
+  S.view=rec.view==='oblique'?'auto':rec.view;
+  renderFields();
+  setActiveSrc('import');
+  loadRunFrames(rec.frames,{label:rec.label,source:'import',fps:rec.fps||30,noSave:true,saved:rec});
+  S.run.prev=loadHistory().find(x=>x.at<rec.at && x.view===rec.view);
+  renderSummary();
+  if(!silent) go('run');
+}
+async function deleteRecord(id) {
+  if (!confirm(id?'删除这条记录？':'清空全部跑步与测试记录？')) return;
+  try { await archive.remove(id); } catch { toast('删除失败，请检查浏览器存储权限'); return; }
+  sessions=sessions.filter(x=>id && x.id!==id);
+  refreshTests();
+  if (!id || S.run.saved?.id===id) runDemo(S.preset);
+  if (!id || S.run.prev?.id===id) S.run.prev=null;
+  S.cmp.a=S.cmp.b=null;
+  $('#test-back').click();
+  renderHistory(); toast('已删除');
+}
+$('#btn-export-all').onclick=()=>{
+  if (!sessions.length) return toast('还没有记录');
+  const records=sessions.map(({result,...rest})=>rest);
+  downloadFile(timestampName('achen-running-history','json'),JSON.stringify({app:'Achen Running',version:2,records}),'application/json');
+};
+$('#btn-clear').onclick=()=>deleteRecord();
+$('#restore').onchange=async e=>{
+  const file=e.target.files[0]; e.target.value='';
+  if(!file) return;
+  try {
+    const ids=new Set(sessions.map(x=>x.id));
+    const rows=archive.validateBackup(JSON.parse(await file.text()),TESTS).filter(x=>!ids.has(x.id)).map(restoreRow);
+    if (!rows.length) return toast('没有新记录');
+    if(!confirm('合并 '+rows.length+' 条记录？将按当前算法重新计算，保留已有记录。')) return;
+    await archive.put(rows);
+    sessions=[...sessions,...rows].sort((a,b)=>b.at-a.at);
+    refreshTests(); renderHistory(); toast('恢复完成');
+  } catch {toast('无法恢复，请检查备份格式与存储空间',4000);}
+};
 
 // ---------------------------------------------------------------- 弹层
 function openSheet(title, rows) {
@@ -2313,8 +2484,8 @@ function closeSheet() {
   $('#sheet').classList.remove('on');
   $('#sheet-mask').classList.remove('on');
 }
-$('#sheet-close').addEventListener('click', closeSheet);
-$('#sheet-mask').addEventListener('click', closeSheet);
+$('#sheet-close').addEventListener('click', ()=>{stopStream();closeSheet();});
+$('#sheet-mask').addEventListener('click', ()=>{stopStream();closeSheet();});
 
 // ---------------------------------------------------------------- 模型状态
 function trackModel() {
@@ -2344,16 +2515,19 @@ function trackModel() {
 }
 
 function registerSW() {
+  $('#offline').textContent='请使用 HTTPS 或本机地址启用离线缓存。';
   if (!('serviceWorker' in navigator)) return;
   if (location.protocol !== 'https:' && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') return;
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{
+    $('#offline').textContent='离线页面已就绪。首次视频识别需联网完成模型加载。';
+  }).catch(()=>{$('#offline').textContent='离线缓存不可用。';});
 }
 
 // ---------------------------------------------------------------- 键盘
 document.addEventListener('keydown', (e) => {
   if (S.page !== 'run' || !S.run.frames) return;
   const tag = e.target && e.target.tagName;
-  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
   if (e.code === 'Space') {
     e.preventDefault();
     setPlay(!S.run.playing);
@@ -2367,7 +2541,9 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------------------------------------------------------------- 启动
-function init() {
+async function init() {
+  try { sessions=await archive.openArchive(HISTORY_KEY); refreshTests(); }
+  catch { toast('本地存储不可用，记录可能无法保存',5000); }
   if (new URLSearchParams(location.search).get('probe') === '1') {
     import('./io/poseSource.js').then(async (m) => {
       try {
@@ -2402,8 +2578,9 @@ function init() {
     openCompare(demoSide(ka || 'faultySagittal'), demoSide(kb || 'optimalSagittal'), 'me');
   }
 
+  try{await exchange();}catch(e){toast(e.message,5000);}
   const p = location.hash.slice(1);
-  if (p) go(p, { silent: true });
+  if (p || !cmpParam) go(p||'home', { silent: true });
   if (location.hash === '#compare' && (!S.cmp.a || !S.cmp.b)) defaultCompare();
 
   registerSW();
@@ -2427,3 +2604,80 @@ function init() {
 }
 
 init();
+
+function profileData(){
+  try{return JSON.parse(localStorage.getItem('achen.profile'))||{};}catch{return {};}
+}
+function showProfile(){
+  const fields=$('#profile').elements;
+  Object.entries({...profileData(),height:S.height,mass:S.mass??''}).forEach(([k,v])=>{if(fields.namedItem(k))fields.namedItem(k).value=v;});
+}
+$('#profile').onsubmit=e=>{
+  e.preventDefault();
+  const data=Object.fromEntries(new FormData(e.target));
+  try {localStorage.setItem('achen.profile',JSON.stringify(data));}catch{return toast('档案保存失败');}
+  S.height=Number(data.height); S.mass=Number(data.mass)||null;
+  saveSettings();renderFields();toast('档案已保存');go('home');
+};
+function applyTheme(value){
+  document.documentElement.dataset.theme=value;
+  $('meta[name="theme-color"]').content=value==='dark'?'#11151b':'#f6f8fb';
+}
+try {applyTheme(localStorage.getItem('achen.theme')||'dark');}catch{applyTheme('dark');}
+function theme(){
+  applyTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
+  try{localStorage.setItem('achen.theme',document.documentElement.dataset.theme);}catch{}
+}
+$('#theme').onclick=theme;
+$('#brand').onclick=()=>go('home');
+let installPrompt;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;});
+$('#install').onclick=async()=>{
+  if(installPrompt){await installPrompt.prompt();installPrompt=null;}
+  else toast('在 Safari 分享菜单中选择「添加到主屏幕」，或在 Chrome 菜单中选择「安装应用」',5500);
+};
+function showAtlas(){
+  const profile=profileData();
+  atlas($('#atlas'),id=>{
+    if(id==='compare'){defaultCompare();S.cmp.ret='home';return;}
+    if(['calendar','trend','backup'].includes(id)){
+      go('me');requestAnimationFrame(()=>$(id==='backup'?'#btn-export-all':'#'+id)?.scrollIntoView({block:'center'}));return;
+    }
+    if(id==='test'||id==='strength'||TESTS.some(t=>t.id===id)){
+      go('test');$('#test-back').click();
+      if(id==='strength')$('#strength-list').scrollIntoView({block:'center'});
+      else if(id!=='test')openTest(id);
+      return;
+    }
+    if(['camera','video','import','tips','demo'].includes(id)){
+      go('run');S.pendingFor='run';
+      if(id==='tips')$('#btn-shot-tip').click();
+      else if(id==='demo')openPresetSheet();
+      else if(id==='camera')startCam();
+      else $(id==='video'?'#file-video':'#file-pose').click();
+      return;
+    }
+    go(id);
+  },theme,(profile.nickname||'我的档案')+' · '+sessions.length+' 条记录',
+  [...sessions.map(r=>({...r,short:new Date(r.at).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'})+' '+(r.kind==='test'?r.label:'跑姿'),open:()=>openRecord(r)})),
+   ...readState().logs.map(l=>({kind:'task',at:l.at,type:l.move,short:findMove(l.move)?.name||'训练',open:()=>go('summary')}))]
+   .sort((a,b)=>b.at-a.at));
+
+}
+document.addEventListener('keydown',e=>{
+  if(S.page==='home'&&e.key==='/'&&e.target.tagName!=='INPUT'){e.preventDefault();$('#find').click();}
+});
+addEventListener('pagehide',stopStream);
+
+async function restoreCloud(snapshot){
+  const ids=new Set(sessions.map(x=>x.id));
+  const rows=archive.validateBackup(snapshot,TESTS).filter(x=>!ids.has(x.id)).map(restoreRow);
+  const prefs=snapshot.prefs;
+  if(!prefs||!Array.isArray(prefs.training?.logs||[])||!Array.isArray(prefs.graph?.notes||[]))throw Error('快照格式不匹配');
+  await archive.put(rows);
+  for(const k of ['training','settings.v1','graph','profile','theme']){
+    if(prefs[k]==null)localStorage.removeItem('achen.'+k);
+    else localStorage.setItem('achen.'+k,k==='theme'?String(prefs[k]):JSON.stringify(prefs[k]));
+  }
+  location.reload();
+}

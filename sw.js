@@ -1,40 +1,38 @@
-// 缓存 vendor/ 下的推理引擎与模型文件（内容不变，可长期缓存）。
-//
-// 与 js/io/poseSource.js 共用同一个 Cache（achen-pose-v3）：
-// 那边负责下载并写入，这边负责在后续访问（含 MediaPipe 自己发起的 wasm 请求）时直接命中。
-// 这样模型只用存一份，二次打开不再走网络。其余请求一律放行。
-const CACHE = 'achen-pose-v3';
-const SCOPE_PATH = new URL('./', self.location).pathname;
-
-self.addEventListener('install', () => { self.skipWaiting(); });
-
-self.addEventListener('activate', (event) => {
-  event.waitUntil((async () => {
-    const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k !== CACHE && k.startsWith('achen-')).map((k) => caches.delete(k)));
-    await self.clients.claim();
-  })());
-});
-
-self.addEventListener('fetch', (event) => {
-  const req = event.request;
-  if (req.method !== 'GET') return;
-
-  let url;
-  try { url = new URL(req.url); } catch (e) { return; }
-  if (url.origin !== self.location.origin) return;
-  if (!url.pathname.startsWith(`${SCOPE_PATH}vendor/`)) return;
-
-  event.respondWith((async () => {
-    const cache = await caches.open(CACHE);
-    const hit = await cache.match(req, { ignoreSearch: true });
-    if (hit) return hit;
-    try {
-      const res = await fetch(req);
-      if (res && res.ok) cache.put(req, res.clone());
-      return res;
-    } catch (e) {
-      return hit || Response.error();
-    }
-  })());
+const APP='achen-studio-v3-01';
+const VENDOR='achen-pose-v3';
+const assets=[
+ 'index.html','manifest.webmanifest','favicon.svg','icon-192.png','icon-512.png',
+ 'css/app.css','css/studio.css','js/app.js',
+ ...['activity','moves','training','analyze','demoGait','demoTest','faults','gait','geom','kinematics','landmarks','loadModel','strength','tests'].map(n=>'js/core/'+n+'.js'),
+ ...['archive','poseIO','poseSource'].map(n=>'js/io/'+n+'.js'),
+ ...['bench','cloud','trainer','atlas','charts','compare','progress','reportview','sharecard','skeleton'].map(n=>'js/ui/'+n+'.js')
+];
+const scope=self.registration.scope;
+self.addEventListener('install',event=>event.waitUntil((async()=>{
+ const cache=await caches.open(APP);
+ await cache.addAll(assets.map(path=>new Request(new URL(path,scope),{cache:'reload'})));
+ await self.skipWaiting();
+})()));
+self.addEventListener('activate',event=>event.waitUntil((async()=>{
+ for(const key of await caches.keys())if(key.startsWith('achen-studio-')&&key!==APP)await caches.delete(key);
+ await self.clients.claim();
+})()));
+self.addEventListener('fetch',event=>{
+ const {request}=event;
+ if(request.method!=='GET'||!request.url.startsWith(scope))return;
+ const path=request.url.slice(scope.length).split(/[?#]/)[0]||'index.html';
+ const vendor=path.startsWith('vendor/');
+ if(!vendor&&!assets.includes(path))return;
+ event.respondWith((async()=>{
+  const cache=await caches.open(vendor?VENDOR:APP);
+  const key=new URL(path,scope).href;
+  const hit=await cache.match(key);
+  if(vendor&&hit)return hit;
+  try{
+   const res=await fetch(request);
+   if(!res.ok&&hit)return hit;
+   if(res.ok)await cache.put(key,res.clone()).catch(()=>{});
+   return res;
+  }catch{return hit||Response.error();}
+ })());
 });

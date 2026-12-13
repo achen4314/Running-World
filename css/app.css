@@ -593,7 +593,7 @@ main {
 @media (min-width: 900px) {
   body { font-size: 14px; }
   main { max-width: 1120px; padding: 20px 24px 110px; }
-  .page[data-page="run"] {
+  .page.active[data-page="run"] {
     display: grid;
     grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
     gap: 0 18px;

@@ -1,0 +1,6 @@
+{
+  "appId":"com.achen4314.runningworld",
+  "appName":"Achen Running",
+  "webDir":"www",
+  "ios":{"contentInset":"automatic"}
+}

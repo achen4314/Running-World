@@ -207,13 +207,14 @@ export function preloadPoseKit(onProgress) {
 
 /** 摄像头：返回 stop() */
 export async function startCamera(videoEl) {
+  if(!navigator.mediaDevices?.getUserMedia)throw Error('摄像头不可用，请用系统浏览器通过 HTTPS 或本机地址打开，或直接导入视频。');
   const stream = await navigator.mediaDevices.getUserMedia({
     video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
     audio: false,
   });
   videoEl.srcObject = stream;
   videoEl.classList.add('visible');
-  await videoEl.play();
+  try {await videoEl.play();} catch(error){stopCamera(videoEl);throw error;}
   return {
     stream,
     stop() {
@@ -249,7 +250,7 @@ function pickMime() {
  * 同时用 MediaRecorder 录一份视频，方便录完回放（否则只有骨架，看不到自己）。
  * @returns {Promise<{frames:Array, blob:Blob|null, durationMs:number}>}
  */
-export function recordFromVideo(videoEl, kitRef, { durationMs = 10000, onProgress = () => {} } = {}) {
+export function recordFromVideo(videoEl, kitRef, { durationMs = 10000, onProgress = () => {}, onFrames = null } = {}) {
   return new Promise((resolve) => {
     const frames = [];
     const t0 = performance.now();
@@ -289,12 +290,14 @@ export function recordFromVideo(videoEl, kitRef, { durationMs = 10000, onProgres
       if (finished) return;
       const now = performance.now();
       const elapsed = now - t0;
+      if(stream && videoEl.srcObject!==stream){finish();return;}
       if (videoEl.readyState >= 2) {
         try {
           const res = kitRef.landmarker.detectForVideo(videoEl, Math.max(1, Math.round(now)));
           const arr = res && res.landmarks && res.landmarks[0];
           if (arr && arr.length >= 33) {
             frames.push({ t: Math.round(elapsed), lm: arr.map((p) => ({ x: p.x, y: p.y, z: p.z || 0, v: p.visibility == null ? 1 : p.visibility })) });
+            if(onFrames && frames.length%8===0)onFrames(frames);
             onProgress(Math.min(1, elapsed / durationMs), frames.length);
           }
         } catch (e) { /* 单帧失败忽略 */ }

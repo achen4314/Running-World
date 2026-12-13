@@ -2,10 +2,10 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5" />
 <meta name="theme-color" content="#f6f5f2" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
-<title>Achen Running · 跑步姿态分析</title>
+<title>Achen Running · 运动分析与训练</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml" />
 <link rel="manifest" href="manifest.webmanifest" />
 <script>
@@ -13,20 +13,22 @@ window.__err = [];
 addEventListener('error', function (e) { window.__err.push('ERR ' + (e.message || '') + ' @' + (e.filename || '').split('/').pop() + ':' + (e.lineno || 0)); });
 addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' + String(e.reason && e.reason.message || e.reason)); });
 </script>
-<link rel="stylesheet" href="css/app.css?v=20261203-1" />
+<link rel="stylesheet" href="css/app.css?v=300-rc1" />
 <meta name="description" content="拍一段跑步视频，看清自己的落地方式、膝踝负担和需要改的地方。手机浏览器直接用，视频不出本机。" />
 <meta property="og:title" content="Achen Running · 跑步姿态分析" />
 <meta property="og:description" content="拍一段跑步视频，看清落地方式、膝踝负担与需要调整的地方。" />
 <meta property="og:type" content="website" />
 <meta name="apple-mobile-web-app-title" content="Achen Running" />
+<link rel="stylesheet" href="css/studio.css">
+<link rel="apple-touch-icon" href="icon-192.png">
 </head>
 <body>
 
 <header class="appbar">
-  <div class="brand">
+  <button class="brand" id="brand" aria-label="返回图谱">
     <span class="brand-dot"></span>
     <span class="brand-name">Achen Running</span>
-  </div>
+  </button>
   <span class="model-chip" id="model-chip" hidden>
     <i></i><span id="model-chip-text">模型</span>
   </span>
@@ -39,9 +41,23 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 </header>
 
 <main id="main">
+<section id="studio" class="page"></section>
+<section class="page active" data-page="home" id="atlas"></section>
+<section class="page" data-page="profile">
+ <div class="page-head"><h2>运动档案</h2><p>默认保存在当前设备，手动上传快照后可跨设备恢复。</p></div>
+ <form class="card panel profile" id="profile">
+  <label>昵称<input name="nickname" maxlength="25" placeholder="跑者"></label>
+  <label>身高 · cm<input name="height" type="number" min="120" max="220" required></label>
+  <label>体重 · kg<input name="mass" type="number" min="30" max="150" step="0.1" placeholder="选填"></label>
+  <label>每周跑量 · km<input name="weekly" type="number" min="0" max="500" step="0.1"></label>
+  <label>训练目标<select name="goal"><option>改善跑姿</option><option>养成运动习惯</option><option>完成 5 公里</option><option>完成 10 公里</option><option>半程马拉松</option><option>全程马拉松</option></select></label>
+  <button class="btn primary block">保存档案</button>
+ </form>
+ <div class="card panel"><h3>应用设置</h3><button class="btn" id="theme">切换深浅色</button> <button class="btn" id="install">安装到桌面</button><p id="offline"></p><p>分析在浏览器内完成。记录保存关键点和指标，不保留原始视频。备份含动作数据，请妥善保管。</p></div>
+</section>
 
 <!-- ================= 跑步 ================= -->
-<section class="page active" data-page="run">
+<section class="page" data-page="run">
 
   <div class="card source-card">
     <div class="card-head">
@@ -176,7 +192,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
       <p>选一项，跟着提示拍一段，几秒就能看到结果。</p>
     </div>
     <div class="test-grid" id="test-grid"></div>
-    <div class="card" id="test-summary-card" style="display:none"></div>
+    <div id="strength-list"></div><div class="card" id="test-summary-card" style="display:none"></div>
   </div>
 
   <div id="test-detail" hidden>
@@ -194,6 +210,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
       <button class="chip-btn" data-tsrc="camera">拍摄</button>
       <label class="chip-btn" data-tsrc="video" for="file-video">导入视频</label>
       <button class="chip-btn active" data-tsrc="demo">示例</button>
+      <label class="voice"><input type="checkbox" id="speak">语音计数</label>
     </div>
 
     <div class="stage-card">
@@ -215,7 +232,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
           <svg width="14" height="14" viewBox="0 0 12 12" fill="currentColor"><path d="M2 1l9 5-9 5z"/></svg>
         </button>
         <input type="range" id="test-scrub" min="0" max="1000" value="0" />
-        <span class="time" id="test-time">0.00s</span>
+        <select id="speed" aria-label="动作回放速度"><option value=".25">0.25×</option><option value=".5">0.5×</option><option selected value="1">1×</option><option value="2">2×</option></select><span class="time" id="test-time">0.00s</span>
       </div>
     </div>
 
@@ -229,7 +246,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
     <h2>我的报告</h2>
     <p id="report-sub">根据你的跑步与测试数据生成</p>
   </div>
-  <div id="report-body"></div>
+  <div id="paired"></div><div id="report-body"></div>
 </section>
 
 <!-- ================= 两次对比 ================= -->
@@ -293,10 +310,10 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
     <h2>历史记录</h2>
     <p>存在这台设备上，换设备不会同步。</p>
   </div>
-  <div id="history-body"></div>
+  <div id="progress"></div><div id="history-body"></div>
   <div class="actions">
-    <button class="btn block" id="btn-export-all">导出全部数据</button>
-    <button class="btn ghost block" id="btn-clear">清空记录</button>
+    <button class="btn block" id="btn-export-all">导出记录备份</button><label class="btn block">恢复备份<input hidden type="file" accept=".json" id="restore"></label>
+    <button class="btn ghost block" id="btn-clear">清空跑步与测试记录</button>
   </div>
   <p class="footnote">本应用仅提供运动姿态参考，不用于疾病诊断。关节或身体持续疼痛请及时就医。</p>
 </section>
@@ -304,7 +321,8 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 </main>
 
 <nav class="tabbar" id="tabbar">
-  <button data-page="run" class="active">
+  <button data-page="home" class="active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="5" cy="7" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="13" cy="18" r="4"/><path d="M7 9l4 6m4 0 3-7M8 7l7-2"/></svg><span>图谱</span></button>
+  <button data-page="run">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4" r="1.6"/><path d="M11 21l2-5-2-3 3-3 2 3h3"/><path d="M9 10l3-3 2 1"/></svg>
     <span>跑步</span>
   </button>
@@ -312,13 +330,14 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
     <span>测试</span>
   </button>
+  <button data-page="train"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><span>训练</span></button>
   <button data-page="report">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
     <span>报告</span>
   </button>
   <button data-page="me">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
-    <span>记录</span>
+    <span>进步</span>
   </button>
 </nav>
 
@@ -345,6 +364,6 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <input type="file" id="file-video" class="file-input" accept="video/*" />
 <input type="file" id="file-pose" class="file-input" accept=".json,.csv" />
 
-<script type="module" src="js/app.js?v=20261203-1"></script>
+<script type="module" src="js/app.js?v=300-rc1"></script>
 </body>
 </html>

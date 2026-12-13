@@ -4,3 +4,7 @@ node_modules/
 _*.html
 _*.mp4
 _*.jpg
+
+mobile/www/
+mobile/ios/
+mobile/android/
