@@ -1,3 +1,4 @@
+import {pixel} from './ui/pixels.js';
 import {velocityPanel,rhythmPanel} from './ui/performance.js';
 import {reference} from './core/performance.js';
 import {reviewPlate} from './ui/plateReview.js';
@@ -1614,7 +1615,7 @@ function renderTestList() {
   const cards=TESTS.map((t, i) => {
     const done = S.done[t.id];
     return `<button class="test-card" data-test="${t.id}">
-      <span class="ico idx">${String(i + 1).padStart(2, '0')}</span>
+      <span class="test-mark">${pixel(i)}<span>${t.view==="frontal"?"正面":"侧面"} · ${t.duration} 秒</span></span>
       <h4>${t.name}</h4>
       <p>${t.desc}</p>
       <div class="state ${done ? 'done' : ''}">${done ? `${done.score.toFixed(0)} 分 · ${done.levelText}` : '未测试'}</div>
@@ -2556,9 +2557,9 @@ $('#profile').onsubmit=e=>{
 };
 function applyTheme(value){
   document.documentElement.dataset.theme=value;
-  $('meta[name="theme-color"]').content=value==='dark'?'#11151b':'#f6f8fb';
+  $('meta[name="theme-color"]').content=value==='dark'?'#0c0d11':'#f5f5f7';
 }
-try {applyTheme(localStorage.getItem('achen.theme')||'dark');}catch{applyTheme('dark');}
+try {applyTheme(localStorage.getItem('achen.theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));}catch{applyTheme('dark');}
 function theme(){
   applyTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
   try{localStorage.setItem('achen.theme',document.documentElement.dataset.theme);}catch{}

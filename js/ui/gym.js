@@ -1,3 +1,4 @@
+import { pixel } from './pixels.js';
 import { parts, label, expand, filterMoves, suggest } from '../core/gym.js';
 const body = (back) => `<svg viewBox="-60 0 120 242" aria-hidden="true">
 <ellipse cy="18" rx="13" ry="16"/>
@@ -17,12 +18,12 @@ ${[1, -1]
 </g>`,
   )
   .join('')}</svg>`;
-const mascot = `<svg class="pace-cat" viewBox="0 0 130 120" aria-hidden="true"><ellipse cx="65" cy="109" rx="43" ry="5" fill="#002e2840"/><g stroke="#10282b" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" fill="#fff9ed"><path d="M49 87Q13 102 13 73Q14 62 23 68Q28 84 44 74" fill="#ffc571"/><path d="M50 85L37 101Q26 109 49 107L64 94 80 106Q104 109 88 99L79 81"/><path fill="#66f3c4" d="M42 56L23 78 34 85 43 77 40 91 86 91 83 76 99 66 91 56Z"/><path d="M32 37L36 8 56 20Q68 16 79 19L99 8 101 40Q112 71 69 71Q20 71 32 37Z"/><path fill="#ffc571" d="M32 37L33 27Q66 17 101 28V38Q67 28 32 37Z"/><path d="M57 44V49M86 44V49M68 53Q72 59 76 53" fill="none"/><path stroke="#ff9678" d="M45 52H50M92 52H96"/><path d="M56 84L62 76M67 84L73 76"/></g></svg>`;
+const mascot = pixel(3);
 export function mountGym(area, { data, write, openTimer, esc }) {
   const wrap = document.createElement('section');
   wrap.className = 'gym';
   area.prepend(wrap);
-  wrap.innerHTML = `<details><summary>${mascot}<span><small>STRENGTH　/　01</small><b>肌群训练</b>选部位 · 配动作 · 记组数</span><i>＋</i></summary>
+  wrap.innerHTML = `<details><summary>${mascot}<span><b>肌群训练</b>选择肌群，组合动作</span><i>＋</i></summary>
  <div class="picker"><div class="anatomy">${body(false)}${body(true)}</div><div class="choices">${Object.entries(
    parts,
  )

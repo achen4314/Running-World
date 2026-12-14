@@ -1,0 +1,997 @@
+:root,
+:root[data-theme='light'] {
+  --bg: #f5f5f7;
+  --ink: #16171c;
+  --ink2: #414550;
+  --muted: #646873;
+  --card: #fff;
+  --card2: #eff0f5;
+  --line: #dedfe580;
+  --accent: #0068d7;
+  --grid: #dce1ed;
+  --edge: #b9c4d6;
+  --lift: 0 8px 24px #26345108, 0 2px 4px #26345105;
+  --r: 22px;
+}
+:root[data-theme='dark'] {
+  --bg: #0c0d11;
+  --card: #1c1d22;
+  --card2: #292a30;
+  --ink: #f5f5f7;
+  --ink2: #dcdee7;
+  --muted: #a3a6b1;
+  --line: #ffffff15;
+  --accent: #66adff;
+  --grid: #242936;
+  --edge: #494f61;
+  --lift: 0 8px 32px #0002;
+}
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', system-ui, sans-serif;
+  letter-spacing: -0.01em;
+}
+h1,
+h2,
+h3,
+b,
+strong {
+  letter-spacing: -0.025em;
+}
+#flow {
+  opacity: 0.38;
+}
+body[data-page='home'] #flow {
+  opacity: 1;
+}
+#flow div {
+  background:
+    radial-gradient(ellipse 48% 48% at 25% 28%, #55b5ff38, transparent),
+    radial-gradient(ellipse 45% 55% at 74% 74%, #a98eff32, transparent),
+    radial-gradient(ellipse 27% 24% at 60% 30%, #65efd22a, transparent);
+}
+#flow svg {
+  opacity: 0.07;
+}
+.appbar,
+.workspace header {
+  background: color-mix(in srgb, var(--bg) 74%, transparent);
+  border: 0;
+  backdrop-filter: blur(30px) saturate(170%);
+}
+.appbar .brand-dot {
+  background: var(--accent);
+  box-shadow: none;
+}
+.appbar .model-chip {
+  font: 500 10px system-ui;
+  color: var(--muted);
+  background: transparent;
+}
+.tabbar,
+.pass-shortcut,
+.tools,
+.atlas-launch {
+  border: 1px solid color-mix(in srgb, var(--card) 72%, var(--edge));
+  background: color-mix(in srgb, var(--card) 80%, transparent);
+  backdrop-filter: saturate(175%) blur(26px);
+  box-shadow:
+    0 6px 30px #28395612,
+    0 1px 4px #1319340d;
+}
+.tabbar {
+  border-radius: 35px;
+  padding: 5px;
+}
+.tabbar button.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-radius: 30px;
+}
+.card,
+.perf.card,
+.studio-body .panel,
+.gym,
+.rw-dialog {
+  background: var(--card);
+  border: 0;
+  box-shadow: var(--lift);
+  border-radius: 24px;
+}
+.btn,
+.btn.sm,
+.btn.primary,
+.studio-nav button,
+.athlete-top button {
+  border: 0;
+  border-radius: 24px;
+  font-weight: 550;
+}
+.btn.primary,
+.studio-nav button.on {
+  background: var(--accent);
+  color: var(--card);
+}
+.btn.primary:hover {
+  filter: brightness(1.06);
+}
+.btn:not(.primary, .danger) {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+:root[data-theme='light'] .btn.primary {
+  color: white;
+}
+input,
+select,
+textarea {
+  accent-color: var(--accent);
+}
+#atlas .workspace header b {
+  font-weight: 660;
+  font-size: 17px;
+  border: none;
+  padding-left: 5px;
+  letter-spacing: -0.04em;
+}
+#atlas .workspace header b svg {
+  display: none;
+}
+#atlas .workspace header button {
+  border-radius: 50%;
+  color: var(--accent);
+}
+#atlas .field {
+  background: radial-gradient(color-mix(in srgb, var(--edge) 40%, transparent) 0.8px, transparent 0.9px)
+    center/26px 26px;
+}
+#atlas aside {
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  backdrop-filter: blur(24px);
+  border-color: var(--line);
+}
+#atlas .links line {
+  stroke: color-mix(in srgb, var(--edge) 77%, transparent);
+  stroke-width: 1.3;
+}
+#atlas .links .hot {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+#atlas .orb i {
+  background: linear-gradient(
+    150deg,
+    color-mix(in srgb, var(--dot) 76%, white),
+    var(--dot) 65%,
+    color-mix(in srgb, var(--dot) 75%, #253573)
+  );
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--card) 85%, transparent),
+    0 6px 12px #172e5b18;
+  outline: 0;
+}
+#atlas .orb.hub i {
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--card) 87%, transparent),
+    0 0 0 7px color-mix(in srgb, var(--dot) 20%, transparent),
+    0 7px 20px #15294c1f;
+}
+#atlas .orb span {
+  background: color-mix(in srgb, var(--card) 76%, transparent);
+  padding: 2px 7px;
+  border-radius: 16px;
+  text-shadow: none;
+  line-height: 1.45;
+  font-weight: 530;
+  color: var(--ink2);
+}
+#atlas .hub span {
+  font-weight: 650;
+  color: var(--ink);
+}
+#atlas .orb.core i {
+  background: linear-gradient(150deg, #efffff, #b3d5ff);
+  box-shadow:
+    0 0 0 4px var(--card),
+    0 0 0 12px #69a3ff26,
+    0 10px 30px #235bb335;
+}
+#atlas .core i svg.pixel-art {
+  width: 110%;
+  height: 110%;
+  position: absolute;
+}
+#atlas .core span {
+  color: var(--accent);
+  background: var(--card);
+}
+#atlas .tools,
+#atlas .pass-shortcut {
+  border-radius: 30px;
+  min-height: 48px;
+}
+#atlas .pass-shortcut {
+  padding: 5px 14px 5px 7px;
+}
+#atlas .mini-face,
+#atlas .mini-face svg {
+  width: 35px;
+  height: 35px;
+  display: block;
+}
+.atlas-launch {
+  align-self: center;
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 32px;
+  margin: 6px 0 0;
+  z-index: 2;
+}
+.atlas-launch button {
+  font-size: 13px;
+  min-height: 36px;
+  padding: 0 19px;
+  border-radius: 22px;
+  color: var(--ink2);
+  font-weight: 570;
+}
+.atlas-launch button:nth-child(2) {
+  background: var(--accent);
+  color: var(--card);
+}
+#atlas .orb.core i {
+  position: relative;
+}
+#atlas .orb.core {
+  place-content: center;
+}
+.athlete-top h2,
+.studio-title h1 {
+  font-size: 32px;
+  letter-spacing: -0.04em;
+  font-weight: 730;
+}
+.athlete-top button {
+  background: transparent !important;
+  font-size: 15px;
+  color: var(--accent);
+}
+.insight-jump,
+.perf .perf-nav,
+.studio-nav {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border: 0;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--card2) 78%, var(--edge) 22%);
+  margin: 0 0 16px;
+}
+.insight-jump button,
+.perf .perf-nav button,
+.studio-nav button {
+  background: transparent;
+  color: var(--ink2);
+  border-radius: 14px;
+  white-space: nowrap;
+  padding: 10px 12px;
+  font-size: 13px;
+  min-height: 38px;
+  font-weight: 560;
+}
+.insight-jump button {
+  flex: 1;
+  padding-inline: 5px;
+}
+.insight-jump button:hover,
+.perf .perf-nav button[aria-pressed='true'],
+.studio-nav button.on {
+  color: var(--accent);
+  background: var(--card);
+  box-shadow: 0 2px 6px #0e152e0f;
+}
+.athlete-pass {
+  background:
+    radial-gradient(ellipse at 90% 10%, #496383, transparent 55%),
+    linear-gradient(145deg, #172842, #101929 77%);
+  border: none;
+  border-radius: 28px;
+  box-shadow: 0 12px 24px #20365718;
+  padding: 20px 22px 12px;
+}
+.pass-lead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pass-lead > div {
+  min-width: 0;
+  flex: 1;
+}
+.pass-lead small,
+.pass-head small,
+.athlete-pass .motto,
+.athlete-pass footer {
+  color: #c0d4f2;
+}
+.pass-lead small {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.15em;
+}
+.pass-lead h2 {
+  font-size: 30px;
+  margin: 1px 0;
+}
+.athlete-pass .portrait {
+  background: radial-gradient(circle, #ffffff22 0 58%, transparent 59% 65%, #ffffff22 66%, transparent 67%);
+  mask-image: none;
+  border-radius: 50%;
+  width: 38%;
+  max-width: 170px;
+  flex: none;
+}
+.athlete-pass .portrait svg {
+  height: 92%;
+  margin: auto;
+  filter: drop-shadow(0 5px 5px #0d173146);
+}
+.switch-kit,
+.pass-head button {
+  margin-top: 8px;
+  background: #ffffff19;
+  color: #e2edff;
+  padding: 6px 12px;
+  border-radius: 20px;
+  font-size: 12px;
+}
+.pass-head {
+  margin-top: 14px;
+  border-top: 1px solid #ffffff1a;
+  padding-top: 10px;
+}
+.pass-head strong {
+  font-size: 30px;
+}
+.athlete-art[hidden] {
+  display: none;
+}
+.athlete-art:not([hidden]) {
+  display: block;
+  max-width: 220px;
+  margin: 0 auto;
+}
+.athlete-pass .ratings {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px 15px;
+  margin: 8px 0;
+}
+#athlete .athlete-pass footer button {
+  color: #d7e9ff;
+}
+.metrics button,
+.perf-stats div {
+  padding: 12px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--card2);
+}
+.metrics button[aria-pressed='true'] {
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.studio-title {
+  position: relative;
+  padding: 10px 70px 18px 2px;
+  margin: 0;
+}
+.studio-title > span,
+.perf .perf-head small {
+  display: none;
+}
+.studio-art {
+  position: absolute;
+  right: 6px;
+  bottom: 12px;
+  width: 68px;
+  height: 76px;
+}
+.studio-art svg {
+  width: 100%;
+}
+.gym summary {
+  background: linear-gradient(120deg, #d6ecff, #e7e4ff);
+  color: #253254;
+}
+.gym summary .pixel-art {
+  width: 79px;
+}
+.gym summary i {
+  background: #ffffff96;
+  color: #075bbd;
+}
+.training-hero {
+  border: 0;
+  border-radius: 24px;
+  background: linear-gradient(135deg, #142844, #284b79);
+  color: white;
+}
+.perf.card {
+  scroll-margin-top: 78px;
+}
+.perf .perf-nav {
+  justify-content: flex-start;
+  background: var(--card2);
+  gap: 3px;
+  flex-wrap: wrap;
+  border-radius: 16px;
+}
+.perf .perf-nav button {
+  flex: 1;
+  padding: 9px 8px;
+}
+.perf .perf-title b {
+  font-size: 15px;
+}
+.perf-plot {
+  border: 0;
+  background: color-mix(in srgb, var(--card2) 68%, transparent);
+  padding: 14px;
+  border-radius: 20px;
+}
+.perf-plot .perf-title {
+  margin: 0 0 2px;
+}
+.perf-plot svg {
+  margin-top: 8px;
+}
+.perf-plot output {
+  font-size: 14px;
+  color: var(--ink);
+  font-weight: 550;
+}
+.perf-plot input[type='range'] {
+  height: 16px;
+  opacity: 0.78;
+}
+@media (max-width: 680px) {
+  .perf .perf-nav {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  }
+  .perf .perf-nav button {
+    padding-inline: 2px;
+    font-size: 12px;
+  }
+  .studio-nav {
+    overflow: auto;
+    scrollbar-width: none;
+  }
+  .studio-nav button {
+    min-width: auto;
+    padding-inline: 14px;
+  }
+  .studio-nav svg {
+    display: none;
+  }
+  .studio-title h1,
+  .athlete-top h2 {
+    font-size: 28px;
+  }
+  .tabbar button {
+    font-size: 10px;
+  }
+  .tabbar {
+    border-radius: 32px;
+  }
+  #atlas .core i {
+    width: 51px;
+    height: 51px;
+  }
+  #atlas .core span {
+    top: calc(50% + 36px);
+  }
+  .pass-lead h2 {
+    font-size: 25px;
+  }
+  .metrics button {
+    padding: 10px 8px;
+  }
+  .perf-plot {
+    padding: 12px;
+  }
+}
+@media (max-width: 360px) {
+  .athlete-pass {
+    padding: 16px;
+  }
+  .athlete-pass .ratings {
+    gap: 3px 9px;
+  }
+  .ratings button {
+    font-size: 11px;
+  }
+  .atlas-launch button {
+    padding-inline: 12px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.still) :is(.portrait, .core, .studio-art, .gym summary) .pixel-art {
+    animation: skip34 3.8s steps(5, end) infinite;
+  }
+  body:not(.still) .pass-lead {
+    animation: lift34 0.38s ease-out;
+  }
+  body:not(.still) .perf-plot {
+    animation: lift34 0.3s ease-out;
+  }
+  body:not(.still) :is(.atlas-launch, .insight-jump, .perf-nav, .tabbar) button:active {
+    scale: 0.95;
+  }
+}
+@keyframes skip34 {
+  0%,
+  70%,
+  100% {
+    transform: translateY(0);
+  }
+  80% {
+    transform: translateY(-5%) rotate(4deg);
+  }
+  90% {
+    transform: translateY(1%);
+  }
+}
+@keyframes lift34 {
+  from {
+    opacity: 0.1;
+    transform: translateY(8px);
+  }
+}
+.training-hero small,
+.training-hero .btn:not(.primary, .danger) {
+  color: #e5f1ff !important;
+}
+.training-hero .btn:not(.primary, .danger) {
+  background: #ffffff20;
+}
+.test-card {
+  border-radius: 22px;
+  border: 0;
+  box-shadow: var(--lift);
+  padding: 15px;
+  gap: 6px;
+}
+.test-card h4 {
+  font-size: 16px;
+}
+.test-card p {
+  font-size: 12px;
+}
+.test-card .state {
+  font: 500 12px system-ui;
+  color: var(--accent);
+}
+.test-mark {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  font-size: 11px;
+  color: var(--muted);
+}
+.test-mark svg {
+  width: 44px;
+  height: 48px;
+}
+.week-peek {
+  display: grid;
+  grid-template-columns: 54px 1fr 1fr 1fr 10px;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  padding: 12px;
+  background: var(--card);
+  border-radius: 21px;
+  margin: 0 0 14px;
+  box-shadow: var(--lift);
+  text-align: left;
+}
+.week-peek b,
+.week-peek small {
+  display: block;
+}
+.week-peek small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.week-peek b {
+  font-size: 15px;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+.week-peek i {
+  font: 24px system-ui;
+  color: var(--muted);
+}
+.week-peek svg {
+  width: 100%;
+  height: auto;
+}
+.goal-board {
+  display: grid;
+  grid-template-columns: 42% 1fr;
+  align-items: center;
+  gap: 18px;
+  max-width: 490px;
+  margin: 18px auto;
+}
+.goal-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  padding: 6px 0;
+}
+.goal-line i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.goal-line strong {
+  margin-left: auto;
+  font-size: 16px;
+}
+.goal-line small,
+.race-bar span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.goal-art {
+  position: relative;
+}
+.goal-art .pixel-art {
+  position: absolute;
+  inset: 39% 39%;
+  width: 22%;
+}
+.goal-art .goal-rings {
+  width: 100%;
+  display: block;
+}
+.range-list,
+.race-bar {
+  padding: 15px;
+  border-radius: 18px;
+  background: var(--card2);
+  margin: 14px 0;
+  grid-column: 1/-1;
+}
+.range-list > div {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  grid-template-columns: 60px auto 78px;
+  margin-top: 12px;
+  font-size: 12px;
+}
+.range-list > div b {
+  text-align: right;
+  font-weight: 600;
+}
+.range-list em {
+  height: 8px;
+  background: linear-gradient(to right, var(--tone) var(--v), var(--line) var(--v));
+  border-radius: 10px;
+}
+.race-bar div {
+  height: 14px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #9986ee;
+  margin: 12px 0;
+}
+.race-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.perf-body > *:not(.perf-plot) {
+  grid-column: 1/-1;
+}
+.perf .perf-nav button {
+  font-variant-numeric: tabular-nums;
+}
+@media (min-width: 681px) {
+  .perf .perf-nav:has(button:nth-child(10)) {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+  }
+}
+@media (max-width: 680px) {
+  .perf .perf-nav:not(:has(button:nth-child(4))) {
+    grid-template-columns: repeat(3, 1fr) !important;
+  }
+}
+@media (max-width: 360px) {
+  .week-peek {
+    gap: 5px;
+    grid-template-columns: 40px 1fr 1fr 1fr 8px;
+  }
+  .week-peek b {
+    font-size: 13px;
+  }
+  .goal-board {
+    grid-template-columns: 36% 1fr;
+    gap: 10px;
+  }
+  .goal-line {
+    font-size: 12px;
+  }
+  .test-mark svg {
+    width: 31px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.still) .goal-stroke {
+    animation: ringIn 0.8s ease-out;
+  }
+  body:not(.still) .test-card:hover .pixel-art {
+    animation: skip34 1s steps(5) infinite;
+  }
+}
+@keyframes ringIn {
+  from {
+    stroke-dasharray: 0 100;
+  }
+}
+.trophies,
+.cor-grid,
+.race-heat,
+.countdown {
+  margin: 16px 0;
+}
+.trophies {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.trophies div {
+  background: var(--card2);
+  border-radius: 18px;
+  padding: 14px 3px;
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+.trophies svg {
+  width: 58px;
+}
+.trophies progress {
+  width: 75%;
+  height: 5px;
+  accent-color: var(--accent);
+}
+.trophies div:not(.earned) svg {
+  filter: grayscale(0.9);
+  opacity: 0.58;
+}
+.trophies .earned {
+  background: color-mix(in srgb, #649eff 12%, var(--card));
+}
+.trophies small,
+.race-heat small,
+.cor-grid small {
+  font-size: 11px;
+  color: var(--muted);
+  display: block;
+}
+.race-heat > div,
+.cor-grid > div {
+  display: grid;
+  gap: 3px;
+  align-items: center;
+  margin: 12px 0;
+  text-align: center;
+  font-size: 11px;
+}
+.race-heat > div {
+  grid-template-columns: 42px repeat(16, minmax(22px, 1fr));
+  overflow-x: auto;
+  padding-bottom: 5px;
+}
+.race-heat button {
+  border-radius: 6px;
+  height: 35px;
+}
+.cor-grid > div {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.cor-grid button {
+  border-radius: 8px;
+  height: 42px;
+  font-size: 12px;
+}
+.race-heat button:focus,
+.cor-grid button:focus {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+@media (max-width: 360px) {
+  .cor-grid button {
+    font-size: 10px;
+  }
+  .trophies div {
+    font-size: 11px;
+  }
+}
+.athlete-pass .ratings {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px 12px;
+}
+.athlete-pass .ratings button {
+  font-size: 11px;
+  gap: 2px;
+}
+.athlete-pass .ratings button b {
+  font-size: 12px;
+}
+.athlete-pass .athlete-art small {
+  display: block;
+  font-size: 11px;
+  color: #cfdef3;
+}
+.athlete-pass .athlete-art {
+  max-width: 265px;
+}
+.athlete-pass .athlete-art svg {
+  overflow: visible;
+}
+.perf .one-reading {
+  padding: 14px 16px;
+}
+.perf .one-reading output {
+  font-size: 18px;
+}
+.reading-list {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 45%), 1fr));
+  margin-top: 14px;
+}
+.reading-list button {
+  display: grid;
+  gap: 4px;
+  border-radius: 16px;
+  padding: 12px;
+  text-align: left;
+  background: var(--card2);
+  border: 1px solid transparent;
+  color: var(--ink);
+}
+.reading-list button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--card));
+}
+.reading-list b {
+  font-size: 21px;
+}
+.reading-list small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.reading-list span {
+  font-size: 13px;
+}
+.perf .perf-plot input[type='range'] {
+  height: 22px;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.perf .perf-plot input[type='range']::-webkit-slider-runnable-track {
+  height: 3px;
+  background: var(--edge);
+  border-radius: 5px;
+}
+.perf .perf-plot input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 5px #15253b40;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  margin-top: -7px;
+}
+@media (max-width: 375px) {
+  .athlete-pass .ratings {
+    gap: 3px 9px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.t-map,
+.pace-plan {
+  margin: 22px 0;
+}
+.t-map small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+  margin: 6px 0 12px;
+}
+.t-map > div:first-of-type > *,
+.t-bars > div {
+  display: grid;
+  grid-template-columns: 42px repeat(6, minmax(0, 1fr));
+  text-align: center;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  padding: 2px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  border-radius: 10px;
+}
+.t-map button span {
+  line-height: 32px;
+  border-radius: 7px;
+}
+.t-map button[aria-pressed='true'] {
+  outline: 1.5px solid var(--accent);
+}
+.t-bars > div {
+  grid-template-columns: 38px 1fr 46px;
+  line-height: 22px;
+  font-size: 12px;
+}
+.t-bars > div > div {
+  position: relative;
+  border-radius: 6px;
+  height: 12px;
+  background: linear-gradient(to right, var(--card2) 49.5%, var(--muted) 49.5% 50.5%, var(--card2) 50.5%);
+}
+.t-bars i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 5px;
+}
+.t-map output,
+.pace-plan output {
+  display: block;
+  margin: 14px 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.segment-strip {
+  display: flex;
+  height: 38px;
+  margin: 14px 0 4px;
+  border-radius: 11px;
+  overflow: hidden;
+}
+.segment-strip i {
+  background: #2684ff;
+  opacity: 0.5;
+  cursor: pointer;
+}
+.segment-strip i:nth-child(even) {
+  background: #966cec;
+}
+.segment-strip i.active {
+  opacity: 1;
+}
+.pace-plan > input {
+  width: 100%;
+  accent-color: var(--accent);
+}
