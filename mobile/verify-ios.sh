@@ -13,14 +13,33 @@ for file in index.html js/core/{sets,budget}.js js/ui/{cloud,assistant}.js; do
 done
 device=$(xcrun simctl list devices available -j | node -e '
 const data=JSON.parse(require("fs").readFileSync(0,"utf8"));
-const phones=Object.entries(data.devices).filter(([key])=>key.includes("iOS-")).flatMap(([,v])=>v);
-console.log(phones.find(d=>d.name.startsWith("iPhone")&&d.state==="Shutdown").udid)')
+const phones=Object.entries(data.devices).filter(([key])=>key.includes("iOS-"))
+ .flatMap(([runtime,list])=>list.map(device=>({...device,runtime})))
+ .filter(d=>d.name.startsWith("iPhone")&&d.state==="Shutdown");
+const score=d=>(d.runtime.includes("iOS-18-")?10:0)+(d.name.includes("SE")?3:/iPhone 1[56]$/.test(d.name)?1:0);
+const selected=phones.sort((a,b)=>score(b)-score(a))[0];
+if(!selected) throw Error("No iPhone simulator");
+console.error(selected.name,selected.runtime);
+console.log(selected.udid)')
+echo "Booting iPhone"
 xcrun simctl boot "$device"
 trap 'xcrun simctl shutdown "$device"' EXIT
-xcrun simctl bootstatus "$device" -b
-xcrun simctl install "$device" "$app"
-launch=$(xcrun simctl launch "$device" "$bundle")
+# Check the actual service needed for each operation. System migrations can
+# continue after the simulator is able to install and launch the app.
+retry() {
+  local attempt
+  for attempt in {1..15}; do
+    if "$@"; then return 0; fi
+    sleep 5
+  done
+  return 1
+}
+echo "Installing app"
+retry xcrun simctl install "$device" "$app"
+echo "Launching app"
+launch=$(retry xcrun simctl launch "$device" "$bundle")
 echo "$launch"
-sleep 8
+sleep 20
 kill -0 "${launch##* }"
+echo "Capturing running app"
 xcrun simctl io "$device" screenshot running-world-ios.png
