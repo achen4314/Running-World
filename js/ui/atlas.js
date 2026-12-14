@@ -1,4 +1,7 @@
-import {pixel,partner} from './pixels.js';
+import {charts,legacy} from '../core/lab-data.js';
+import {catalog} from '../core/training.js';
+import {openGuide} from './journey.js';
+import {pixel,partner,character} from './pixels.js';
 const base = [
   ['run', '跑姿分析', 48, 44, 49, 42, 0],
   ['camera', '拍摄视频', 30, 25, 23, 27, 0],
@@ -138,6 +141,12 @@ export function atlas(root, visit, theme, info, records = []) {
     ]);
   });
   const compact = innerWidth < 700;
+  const prefs = JSON.parse(localStorage.getItem('achen.journey') || '{}');
+  const team = nodes.map(([id],i)=> config.simple && i ? '' : character(id));
+  const focusIds = new Set([prefs.focus || 'run', 'coach', 'train', 'profile','plan','me','report']);
+  for(const r of recent) focusIds.add(r.kind==='task'?'train':r.kind==='test'?'test':'run');
+  if (prefs.focus==='strength') focusIds.add('test');
+  if (focusIds.has('run')) focusIds.add('camera');
   const positionKey = compact ? 'mobile' : 'desktop';
   const saved = (config[positionKey] ||= {});
   let expanded = -1;
@@ -189,23 +198,35 @@ export function atlas(root, visit, theme, info, records = []) {
   }
   observer?.disconnect();
   root.innerHTML = `<aside><div class="wordmark"><i>${icon('runner')}</i>Achen Running</div>
-  <label class="lookup">${icon('search')}<input type="search" placeholder="搜索节点" aria-label="搜索节点"><kbd>/</kbd></label>
+  <label class="lookup">${icon('search')}<input type="search" placeholder="搜索功能、动作、图表" aria-label="搜索节点"><kbd>/</kbd></label>
   <button class="today-link" data-to="train">今日训练 <span>↗</span></button><div class="tree"><small>功能目录</small>
-  ${groups.map((k, g) => `<details ${g === 0 ? 'open' : ''}><summary><i class="g${g}"></i>${nodes[k][1]}</summary>${nodes.map(([id, label, , , , , group], i) => (group === g ? `<button data-to="${id}">${label}</button>` : '')).join('')}</details>`).join('')}<p hidden>没有匹配的功能</p></div>
+  ${groups.map((k, g) => `<details ${g === 0 ? 'open' : ''}><summary><i class="g${g}"></i>${nodes[k][1]}</summary>${nodes.map(([id, label, , , , , group], i) => (group === g ? `<button data-to="${id}">${label}</button>` : '')).join('')}</details>`).join('')}<div class="quick-hits"></div><p hidden>没有匹配的功能</p></div>
   <button class="account" data-to="profile">${icon('user')}<span></span> ›</button></aside>
   <div class="workspace"><header><button id="fold" aria-label="展开或收起目录">${icon('menu')}</button><b>${icon('graph')} 运动图谱</b><button id="add-note" aria-label="添加知识节点">＋</button><button id="find" aria-label="查找节点">${icon('search')}</button><button id="motion" aria-label="动态背景">≈</button><button id="light" aria-label="切换深浅色">${icon('sun')}</button></header>
-  <div class="atlas-launch"><button data-to="train">今日训练</button><button data-to="camera">拍摄分析</button><button data-to="library">动作库</button><button class="open-lab">图表库</button></div><div class="field"><div class="network"><svg class="links" width="100%" height="100%">${edges.map(() => '<line/>').join('')}</svg>
-  ${nodes.map(([id, label, , , , , g], i) => `<button data-to="${id}" class="orb g${g} ${groups.includes(i) ? 'hub' : ''} ${i === 0 ? 'core' : ''}"><i>${i ? '' : pixel(partner())}</i><span>${label}</span></button>`).join('')}</div></div>
+  <div class="atlas-launch"><button data-to="train">今日训练</button><button data-to="camera">拍摄分析</button><button data-to="library">动作库</button><button class="open-lab">图表库</button></div><div class="crew-bar"><button id="rw-guide">${pixel(7)}${prefs.focus?'我的向导':'新手引导'}</button><button id="rw-view" aria-pressed="${!!config.personal}">${config.personal?'全部节点':'我的图谱'}</button><button id="rw-skin" aria-pressed="${!config.simple}">${config.simple?'显示伙伴':'简洁模式'}</button></div><div class="field"><div class="network"><svg class="links" width="100%" height="100%">${edges.map(() => '<line/>').join('')}</svg>
+  ${nodes.map(([id, label, , , , , g], i) => `<button data-to="${id}" class="orb g${g} ${groups.includes(i) ? 'hub' : ''} ${i === 0 ? 'core' : ''}"><i>${team[i]}</i><span>${label}</span></button>`).join('')}</div></div>
   <div class="tools"><button aria-label="缩小">−</button><output>100%</output><button aria-label="放大">+</button><button aria-label="重置视图">${icon('center')}</button></div>
   <button class="pass-shortcut" data-to="profile" aria-label="个人中心"><span class="mini-face">${pixel(partner())}</span> 我的</button></div>`;
   const $ = (s) => root.querySelector(s),
     field = $('.field'),
     net = $('.network'),
     input = $('input');
+  $('#rw-guide').onclick=()=>openGuide(visit,again);
+  for(const [sel,key] of [['#rw-view','personal'],['#rw-skin','simple']]){
+    $(sel).onclick=()=>{config[key]=!config[key];save();again()};
+  }
   $('.open-lab').onclick=()=>{visit('profile');document.querySelector('.lab-entry')?.click()};
   $('.account span').textContent = info;
   const orbs = [...net.querySelectorAll('button')],
     lines = [...net.querySelectorAll('line')];
+  orbs.forEach((el,i)=>{
+    if(team[i]) {
+      el.classList.add('crew');
+      el.style.setProperty('--delay',-(i*.63)+'s');
+    }
+    if(prefs.focus===nodes[i][0]) el.classList.add('goal');
+    if(nodes[i][0].startsWith('rec')) el.classList.add('recent');
+  });
   let x = 0,
     y = 0,
     z = 1,
@@ -235,7 +256,7 @@ export function atlas(root, visit, theme, info, records = []) {
         let dx = pos[a][0] - pos[b][0] || 0.1,
           dy = pos[a][1] - pos[b][1] || 0.2;
         const dist = Math.hypot(dx, dy);
-        const min = groups.includes(a) || groups.includes(b) ? 78 : 57;
+        const min = team[a] && team[b] ? 103 : team[a] || team[b] ? 84 : 57;
         const f = strength
           ? Math.min(0, (Math.min(w, h) * 0.21 - dist) * 0.012)
           : Math.max(0, Math.min(9, (min - dist) * 0.23, (86 - Math.abs(dx)) * 0.25));
@@ -257,7 +278,7 @@ export function atlas(root, visit, theme, info, records = []) {
         for (let k = 0; k < 2; k++) {
           const span = k ? h : w,
             anchor = (nodes[i][(compact ? 4 : 2) + k] * span) / 100;
-          const margin = k ? 22 : 32;
+          const margin = k ? team[i]? 51:34 : 41;
           p[k] = Math.max(
             margin,
             Math.min(span - margin, p[k] + (shift[i][k] + (anchor - p[k]) * 0.095) * (1 - count / 72)),
@@ -281,7 +302,7 @@ export function atlas(root, visit, theme, info, records = []) {
       }
       const coord = n.slice(mobile ? 4 : 2, mobile ? 6 : 4);
       pos[i] = [(coord[0] * net.clientWidth) / 100, (coord[1] * net.clientHeight) / 100];
-      orb.hidden = compact && i < base.length && [3, 4, 5, 8, 9, 10, 16, 19, 20, 21, 25, 28, 29].includes(i);
+      orb.hidden = config.personal ? i<base.length && !focusIds.has(n[0]) && !config.notes.some(note=>note.parent===n[0]) : compact && i < base.length && [3, 4, 5, 8, 9, 10, 16, 19, 20, 21, 25, 28, 29].includes(i);
       if (saved[n[0]] && !n[0].startsWith('rec')) {
         pos[i] = [saved[n[0]][0] * net.clientWidth, saved[n[0]][1] * net.clientHeight];
         fixed.add(i);
@@ -369,13 +390,27 @@ export function atlas(root, visit, theme, info, records = []) {
       d.open = q ? !!n : i === 0;
       hits += n;
     });
+    const matches=$('.quick-hits');
+    matches.replaceChildren();
+    if(q){
+      const routes=[...catalog.filter(m=>m.test&&!base.some(n=>n[0]===m.id)).map(m=>[m.id,m.name]),
+        ...[...charts,...legacy].map(([id,title])=>['chart:'+id,title])];
+      for(const [id,title] of routes){
+        if(!title.toLowerCase().includes(q)&&!id.toLowerCase().includes(q))continue;
+        const button=document.createElement('button');
+        button.textContent=(id.startsWith('chart:')?'图表 · ':'测试 · ')+title;
+        button.onclick=()=>visit(id);
+        matches.append(button);
+        hits++;
+      }
+    }
     $('.tree p').hidden = !!hits;
     orbs.forEach((b) =>
       b.classList.toggle('dim', !!q && !b.textContent.includes(q) && !b.dataset.to.includes(q)),
     );
   };
   input.onkeydown = (e) => {
-    if (e.key === 'Enter') $('.tree details:not([hidden]) button:not([hidden])')?.click();
+    if(e.key==='Enter'&&!e.isComposing) ($('.tree details:not([hidden]) button:not([hidden])')||$('.quick-hits button'))?.click();
   };
   let timer;
   root.querySelectorAll('[data-to]').forEach((b) => {

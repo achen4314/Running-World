@@ -1,0 +1,343 @@
+#atlas .crew-bar {
+  display: flex;
+  align-self: center;
+  align-items: center;
+  gap: 6px;
+  margin: 8px auto 0;
+  z-index: 2;
+  color: var(--ink2);
+}
+#atlas .crew-bar button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 9px;
+  border-radius: 20px;
+  min-height: 32px;
+  font-size: 12px;
+  font-weight: 560;
+  background: color-mix(in srgb, var(--card) 64%, transparent);
+}
+#atlas .crew-bar button:first-child,
+#atlas .crew-bar button:hover,
+#atlas #rw-view[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--card);
+}
+.crew-bar svg {
+  width: 24px;
+  height: 26px;
+}
+#atlas .orb.crew i {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  background: linear-gradient(150deg, #fff, color-mix(in srgb, var(--dot) 48%, white));
+  box-shadow:
+    0 0 0 3px var(--card),
+    0 0 0 7px color-mix(in srgb, var(--dot) 21%, transparent),
+    0 8px 18px #1b305720;
+}
+#atlas .orb.crew i .pixel-art {
+  position: absolute;
+  width: 108%;
+  height: 108%;
+  bottom: 1px;
+  filter: drop-shadow(0 2px 1px #22234420);
+}
+#atlas .crew span {
+  top: calc(50% + 30px);
+  font-weight: 650;
+  color: var(--ink);
+}
+#atlas .core.crew i {
+  width: 61px;
+  height: 61px;
+}
+#atlas .core.crew span {
+  top: calc(50% + 40px);
+  color: var(--accent);
+}
+#atlas .goal i:after,
+#atlas .recent i:after {
+  content: '';
+  position: absolute;
+  right: -4px;
+  bottom: 0;
+  background: #28be84;
+  border: 2px solid var(--card);
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+}
+#atlas .recent i {
+  position: relative;
+}
+@keyframes cheer {
+  0%,
+  70%,
+  100% {
+    transform: translateY(0);
+  }
+  80% {
+    transform: translateY(-3px) rotate(-4deg);
+  }
+  90% {
+    transform: translateY(-1px) rotate(3deg);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.still) #atlas .crew .pixel-art {
+    animation: cheer 5.2s ease-in-out var(--delay) infinite;
+  }
+  body:not(.still) #atlas .crew:hover i {
+    transform: scale(1.11);
+  }
+  body:not(.still) #atlas .crew:active i {
+    transform: scale(0.93);
+  }
+}
+@media (max-width: 700px), (max-height: 760px) {
+  #atlas .orb.crew i {
+    width: 35px;
+    height: 35px;
+  }
+  #atlas .core.crew i {
+    width: 46px;
+    height: 46px;
+  }
+  #atlas .crew span {
+    top: calc(50% + 23px);
+    font-size: 12px;
+  }
+  #atlas .core.crew span {
+    top: calc(50% + 30px);
+    font-size: 14px;
+  }
+}
+.rw-flow {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.rw-flow .row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.rw-flow .row svg {
+  width: 46px;
+  height: 51px;
+  flex: none;
+}
+.rw-flow h3,
+.rw-flow p {
+  margin: 0;
+}
+.rw-flow p,
+.rw-flow small {
+  color: var(--muted);
+  line-height: 1.6;
+}
+.rw-flow .choice {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.rw-flow .choice button {
+  padding: 14px 6px;
+  border-radius: 18px;
+  background: var(--bg);
+  font-weight: 600;
+}
+.rw-flow .choice svg {
+  width: 60px;
+  height: 66px;
+  display: block;
+  margin: auto auto 6px;
+}
+.rw-flow .choice button:hover {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.rw-flow .btn {
+  min-height: 40px;
+}
+.rw-flow output {
+  font-size: 32px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.rw-flow details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rw-flow summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.rw-flow .strip {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+}
+.rw-flow .strip button {
+  padding: 10px 12px;
+  border-radius: 15px;
+  background: var(--bg);
+  white-space: nowrap;
+  color: var(--ink);
+}
+.rw-flow .strip button[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--onAccent);
+}
+.rw-flow .strip button small {
+  display: block;
+  color: inherit;
+}
+.rw-flow .row .btn {
+  flex: auto;
+}
+.rw-flow .card {
+  margin: 0;
+}
+.rw-flow .btn:disabled {
+  opacity: 0.5;
+}
+.rw-flow input:not([type='checkbox']),
+.rw-flow select {
+  width: 100%;
+  min-width: 0;
+}
+.rw-flow pre {
+  max-height: 220px;
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow: auto;
+}
+.rw-flow .conversation:empty {
+  display: none;
+}
+.rw-flow .conversation {
+  margin: 0;
+  max-height: 42vh;
+}
+.rw-flow .conversation section {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+.rw-flow .conversation p {
+  margin: 5px 0;
+}
+.rw-flow .filters input {
+  min-width: 120px;
+}
+.rw-flow .filters {
+  flex-wrap: nowrap;
+}
+.rw-flow .prompts {
+  gap: 6px;
+}
+.rw-flow .prompts .btn {
+  font-size: 13px;
+  min-height: 34px;
+}
+@media print {
+  .rw-flow,
+  .rw-coach-link {
+    display: none;
+  }
+}
+.rw-days,
+.rw-months {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+.rw-days button,
+.rw-months button {
+  padding: 9px 0;
+  background: var(--bg);
+  color: var(--ink2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border-radius: 10px;
+}
+.rw-days button small {
+  display: block;
+  color: inherit;
+}
+.rw-days button[aria-pressed='true'] {
+  color: var(--onAccent);
+  background: var(--accent);
+}
+.rw-months {
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: end;
+}
+.rw-months button {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 7px;
+  height: 94px;
+  background: transparent;
+}
+.rw-months i {
+  display: block;
+  width: 80%;
+  margin: auto auto 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.rw-months button[aria-pressed='true'] i {
+  background: var(--accent);
+}
+.rw-months button[aria-pressed='true'] {
+  font-weight: bold;
+  color: var(--accent);
+}
+.rw-hint {
+  margin: 0 4px 14px;
+  font-size: 13px;
+  color: var(--ink2);
+}
+.rw-hint summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+}
+.rw-hint svg {
+  width: 25px;
+  height: 28px;
+}
+.rw-hint p {
+  margin: 4px 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.still) .rw-months i {
+    animation: grow-bars 0.42s ease-out;
+    transform-origin: bottom;
+  }
+}
+@keyframes grow-bars {
+  from {
+    transform: scaleY(0.07);
+  }
+}
+#atlas .quick-hits button {
+  display: block;
+  width: 100%;
+  padding: 9px;
+  text-align: left;
+  color: var(--ink2);
+  font-size: 13px;
+}
+#atlas .quick-hits button:hover {
+  background: var(--bg);
+  border-radius: 10px;
+}

@@ -47,6 +47,21 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
     counter = $('strong'),
     vbt = $('[name=vbt]'),
     diam = $('[name=diameter]');
+  const key='achen.camera.'+(def?.id||'run');
+  const saved=JSON.parse(localStorage.getItem(key)||'{}');
+  for(const el of setup.querySelectorAll('select')){
+    if([...el.options].some(o=>o.value===saved[el.name]))el.value=saved[el.name];
+  }
+  if(vbt&&saved.diameter) {
+    diam.value=saved.diameter;
+    vbt.checked=!!saved.tracking;
+    $('[data-scale]').hidden=!vbt.checked;
+  }
+  function speak(text){
+    if(!window.speechSynthesis||!document.querySelector('#speak')?.checked)return;
+    const voice=new SpeechSynthesisUtterance(text);
+    voice.lang='zh-CN';window.speechSynthesis.cancel();window.speechSynthesis.speak(voice);
+  }
   d.showModal();
   const renderer = createRenderer(illustration),
     fit = bodyFit(demo);
@@ -175,6 +190,10 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
     if (vbt?.checked && !diam.reportValidity()) return;
     const id = ++serial,
       tracking = !!vbt?.checked;
+    try{
+      const values=Object.fromEntries([...setup.querySelectorAll('select')].map(el=>[el.name,el.value]));
+      localStorage.setItem(key,JSON.stringify({...values,tracking,diameter:diam?.value}));
+    }catch{}
     phase = 'loading';
     const controls = setup.querySelectorAll('input,select');
     controls.forEach((el) => (el.disabled = true));
@@ -191,7 +210,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
       lastFrame = performance.now(),
       aspect,
       wall = 0,
-      spoken = 0;
+      spoken = 0, warned='', lastWarn=-Infinity, since=0, lastIssue='';
     const frames = [],
       points = [],
       chunks = [];
@@ -317,6 +336,11 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
                   ? '画面过亮，请避开逆光'
                   : framing(poses);
           issue = problem || (tracking && !selection ? '点选近侧杠铃片中心' : '');
+          if(issue!==lastIssue){since=time;lastIssue=issue}
+          if(!issue)warned='';
+          if(def && issue && issue!==warned && time-since>.8 && time-lastWarn>3){
+            speak(issue);warned=issue;lastWarn=time;
+          }
           if (issue) {
             ready = null;
             if (phase === 'count') {
@@ -383,7 +407,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
                 counter.textContent = '';
               } else points.push({ ...selection, t: (time - start) * 1000 });
             }
-            if (feedback && frames.length && checks % 10 === 0) spoken = feedback(frames, aspect, spoken);
+            if (!tracking && feedback && frames.length && checks % 10 === 0) spoken = feedback(frames, aspect, spoken);
             badge.textContent =
               '● ' + (t / 1000).toFixed(1) + ' s  ·  ' + Math.round(sampleRate(frames)) + ' fps';
             status.textContent = broken
@@ -393,6 +417,10 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
                 : '正在采集 · ' + frames.length + ' 帧有效';
             if (tracking && !broken && checks % 5 === 0) {
               const reps = lifts(points, Number(diam.value));
+              if(reps.length>spoken){
+                spoken=reps.length;
+                speak('第'+spoken+'次，'+reps.at(-1).speed.toFixed(2)+'米每秒');
+              }
               counter.textContent = reps.length ? reps.at(-1).speed.toFixed(2) + ' m/s' : '';
             }
           }
@@ -455,7 +483,8 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
         if (id !== serial) return;
         const url = recorded ? URL.createObjectURL(recorded) : null;
         close();
-        accept({ frames, aspect, fps, url, reps });
+        accept({ frames, aspect, fps, url, reps, quality:{fps,frames:frames.length,percent:Math.round(frames.length/checks*100),
+          tracking,broken,diameterCm:tracking?Number(diam.value):null} });
       };
     }
   }

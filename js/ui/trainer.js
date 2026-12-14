@@ -1,3 +1,8 @@
+import {calendar,hint} from './journey.js';
+import {mountAssistant} from './assistant.js';
+import {channels} from '../io/sensors.js';
+import {validate} from '../core/lab-data.js';
+import {mergeActivity,read,savePrefs,retest,linksFor,real,baseline} from '../core/journey.js';
 import { pixel } from './pixels.js';
 import { dashboard } from './performance.js';
 import { gymImport } from '../io/gym.js';
@@ -11,10 +16,9 @@ import {
   schedule,
   templates,
   recommend,
-  explain,
 } from '../core/training.js';
 import { fitActivity, xmlActivity } from '../core/activity.js';
-import { account, askAI } from './cloud.js';
+import { account } from './cloud.js';
 
 export const routes = {
   train: '今日训练',
@@ -46,8 +50,7 @@ const iconPaths = [
 const glyph = (i) =>
   `<svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linejoin="round" stroke-linecap="round"><path d="${iconPaths[i]}"/></svg>`;
 let stop = () => {},
-  range = 7,
-  chat = [];
+  range = 7;
 export function leave() {
   stop();
   stop = () => {};
@@ -59,13 +62,13 @@ export function showStudio(page, api) {
     all = (s) => [...root.querySelectorAll(s)];
   const data = readState(),
     { logs, activities } = data,
-    runs = records.filter((x) => x.kind !== 'test');
+    runs = records.filter((x) => x.kind !== 'test'&&real(x));
   const today = localDay(Date.now()),
     mode = recommend(runs[0], profile.goal, logs);
   const plan = data.plan || { start: today, days: 3, seconds: 30, ids: templates[mode], title: mode };
   const offset = Math.floor((Date.parse(today) - Date.parse(plan.start)) / 86400000);
   const session = schedule(plan, Math.max(0, Math.min(27, offset)));
-  const done = (id, date = today) => logs.some((x) => x.day === date && x.move === id);
+  const done = (id, date = today) => id==='retest'?!!retest(runs,date):logs.some((x) => x.day === date && x.move === id);
   const persist = () => {
     write(data);
     go(page);
@@ -92,6 +95,7 @@ export function showStudio(page, api) {
     if (b) go(b.dataset.pageLink);
   };
   const area = $('.studio-body');
+  hint(area,page);
   function openTimer(m, seconds = 30, sessionId) {
     if (!data.plan) data.plan = plan;
     let left = seconds,
@@ -183,7 +187,8 @@ export function showStudio(page, api) {
         exerciseId: m.id,
         exerciseName: m.name,
         setType,
-        sessionId,
+        ...linksFor(data.plan,localDay(Date.now()),m.id),
+        ...(sessionId?{sessionId}:{}),
         reps: reps ? Number(reps) : null,
         kg: kg ? Number(kg) : null,
         day: localDay(Date.now()),
@@ -205,12 +210,17 @@ export function showStudio(page, api) {
       .map((id, i) => {
         const m = findMove(id);
         if (!m)
-          return `<div class="panel card"><h3>本周复测</h3><p>保持机位、配速和拍摄环境一致。</p>${button('run', '跑姿复测', 'primary')} ${button('me', '查看对比')}</div>`;
+          return `<div class="panel card"><h3>本周复测${done('retest')?' · 已完成 ✓':''}</h3><p>保持机位、配速和拍摄环境一致。</p>${button('run', '跑姿复测', 'primary')} <button class="btn sm" data-recheck>查看对比</button></div>`;
         return `<article class="task"><i>${done(id) ? '✓' : String(i + 1).padStart(2, '0')}</i><div><h3>${m.name}</h3><p>${m.group} · ${seconds} 秒</p></div>${m.test ? `<button class="link-btn" data-analyze="${id}">分析</button>` : ''}<button class="btn sm" data-do="${id}" data-seconds="${seconds}">${done(id) ? '再练' : '开始'}</button></article>`;
       })
       .join('');
   }
   function actions() {
+    if($('[data-recheck]'))$('[data-recheck]').onclick=()=>{
+      const latest=retest(runs,today)||runs[0],before=latest&&baseline(runs,latest);
+      if(!before)return toast('需要两次同机位的跑姿记录');
+      api.compare(before,latest);
+    };
     all('[data-do]').forEach(
       (b) => (b.onclick = () => openTimer(findMove(b.dataset.do), Number(b.dataset.seconds) || 30)),
     );
@@ -263,9 +273,10 @@ export function showStudio(page, api) {
    <div class="card panel"><h3>当前安排</h3><p>每周单项增加 5 秒，每七天安排一次复测。</p>
    ${Array.from({ length: 28 }, (_, i) => {
      const d = schedule(plan, i);
-     return `<details><summary>${d.day} · ${d.kind} ${d.ids.filter((id) => done(id, d.day)).length ? '✓' : ''}</summary>${d.ids.map((id) => findMove(id)?.name || '跑姿复测').join(' / ') || '自由休息'}</details>`;
+     return `<details><summary>${d.day} · ${d.kind} ${d.ids.length && d.ids.every((id) => done(id, d.day)) ? '✓' : ''}</summary>${d.ids.map((id) => findMove(id)?.name || '跑姿复测').join(' / ') || '自由休息'}</details>`;
    }).join('')}</div></div>`;
     const form = $('form');
+    calendar(area,plan,done,next=>{data.plan=next;persist()},!!data.plan);
     form.elements.title.onchange = () => {
       all('[name=ids]').forEach((c) => (c.checked = templates[form.elements.title.value].includes(c.value)));
     };
@@ -275,7 +286,7 @@ export function showStudio(page, api) {
         ids = f.getAll('ids');
       if (!ids.length || ids.length > 6) return toast('请选择 1 至 6 项动作');
       data.plan = {
-        start: today,
+        id:crypto.randomUUID(),start: today,
         title: f.get('title'),
         seconds: Number(f.get('seconds')),
         days: Number(f.get('days')),
@@ -333,7 +344,8 @@ export function showStudio(page, api) {
     area.innerHTML = `<div class="flex"><h3>近 ${range} 天</h3><button class="btn sm" id="period">${range === 7 ? '月报' : '周报'}</button></div><section class="card panel"><div class="stats"><div>训练天数<b>${new Set(rows.map((r) => r.day)).size}</b></div><div>计时分钟<b>${(minutes.reduce((a, b) => a + b, 0) / 60).toFixed(1)}</b></div><div>跑姿分析<b>${recent.length}</b></div></div>
    <div class="bars">${minutes.map((v, i) => `<i style="height:${Math.max(3, (100 * v) / Math.max(1, ...minutes))}%" title="${dates[i]} · ${v}秒"></i>`).join('')}</div><div class="flex"><small>${dates[0]}</small><small>${today}</small></div>
    <p>${same.length > 1 ? '同机位评分从 ' + same.at(-1).score.toFixed(1) + ' 到 ' + same[0].score.toFixed(1) + '，请核对配速。' : '等待同机位复测'}</p>${button('me', '详细趋势')} ${button('run', '重新评估', 'primary')}</section>
-   <section class="card panel"><h3>训练记录</h3>${rows.map((x, i) => `<article class="task"><div><b>${x.day} · ${esc(findMove(x.move)?.name || x.exerciseName || '训练')}</b><p>${esc([types[x.setType], x.reps ? x.reps + ' 次' : '', x.kg != null ? x.kg + ' kg' : ''].filter(Boolean).join(' · '))} ${clock(x.seconds)} · ${esc(x.feel)}　${esc(x.note)}</p></div><button data-drop="${i}">删除</button></article>`).join('') || '<p>本期暂无训练反馈。</p>'}</section>`;
+   <section class="card panel"><h3>训练记录</h3>${rows.map((x, i) => `<article class="task"><div><b>${x.day} · ${esc(findMove(x.move)?.name || x.exerciseName || '训练')}</b><p>${esc([types[x.setType], x.reps ? x.reps + ' 次' : '', x.kg != null ? x.kg + ' kg' : ''].filter(Boolean).join(' · '))} ${clock(x.seconds)} · ${esc(x.feel)}　${esc(x.note)}</p>${x.testId&&records.some(r=>r.id===x.testId)?`<button class="link-btn" data-origin="${i}">查看测试</button>`:''}</div><button data-drop="${i}">删除</button></article>`).join('') || '<p>本期暂无训练反馈。</p>'}</section>`;
+    all('[data-origin]').forEach(b=>b.onclick=()=>api.openRecord(records.find(r=>r.id===rows[b.dataset.origin].testId)));
     $('#period').onclick = () => {
       range = range === 7 ? 30 : 7;
       go(page);
@@ -361,87 +373,46 @@ export function showStudio(page, api) {
     actions();
   }
   if (page === 'activity') {
-    area.innerHTML = `<section class="card panel"><h3>导入运动文件</h3><p>支持 GPX、TCX、FIT 记录。保存公里分段和心率，不保留坐标。重新导入可补全旧记录。</p><label class="btn primary">选择文件<input type="file" accept=".fit,.gpx,.tcx" hidden multiple></label> ${button('cloud', '连接 Strava')}</section>
-   <section class="card panel"><h3>活动 · ${activities.length}</h3>${activities.map((a, i) => `<article class="task"><div><b>${esc(a.name)}</b><p>${localDay(a.at)} · ${a.km.toFixed(2)} km · ${clock(a.seconds)} ${a.hr ? '· ' + a.hr + ' bpm' : ''}</p></div><button data-delete="${i}">删除</button></article>`).join('')}</section>`;
+    area.innerHTML = `<section class="card panel"><h3>导入运动文件</h3><p>支持 GPX、TCX、FIT 记录。同步分段与连续的心率、功率、速度、海拔。</p><label class="btn primary">选择文件<input type="file" accept=".fit,.gpx,.tcx" hidden multiple></label> ${button('cloud', '连接 Strava')} <button class="btn sm" data-devices>设备与数据</button></section>
+   <section class="card panel"><h3>活动 · ${activities.length}</h3>${activities.map((a, i) => `<article class="task"><div><b>${esc(a.name)}</b><p>${localDay(a.at)} · ${a.km.toFixed(2)} km · ${clock(a.seconds)} ${esc(a.channels?.join(' · ')||'')} ${a.hr ? '· ' + a.hr + ' bpm' : ''}</p></div><button data-delete="${i}">删除</button></article>`).join('')}</section>`;
     $('input').onchange = async (e) => {
-      let count = 0,
-        enriched = 0;
-      for (const file of e.target.files) {
-        try {
-          const a = /\.fit$/i.test(file.name)
-            ? fitActivity(await file.arrayBuffer(), file.name)
-            : xmlActivity(await file.text(), file.name);
-          const old = activities.find((x) => x.at === a.at);
-          if (
-            old &&
-            !old.splits?.length &&
-            a.splits.length &&
-            Math.abs(old.km - a.km) < 0.01 &&
-            old.seconds === a.seconds
-          ) {
-            old.splits = a.splits;
-            enriched++;
-          } else if (!old) {
-            activities.unshift(a);
-            count++;
-          }
-        } catch {}
+      let count=0, n=0, failed=0, skipped=0;
+      const pending=[];
+      for(const file of e.target.files){
+        try{
+          if(file.size>16*1024*1024)throw Error('文件过大');
+          let streams=[];
+          const receive=points=>{try{streams=channels(points)}catch{skipped++}};
+          const a=/\.fit$/i.test(file.name)?fitActivity(await file.arrayBuffer(),file.name,receive):
+            xmlActivity(await file.text(),file.name,receive);
+          pending.push([a,streams]);
+        }catch{failed++}
       }
-      try {
-        persist();
-        toast('新增 ' + count + ' 项 · 补充分段 ' + enriched + ' 项');
-      } catch {
-        go(page);
-        toast('存储空间不足，导入未保存');
-      }
+      try{
+        let next=readState(),rows=read('lab.v1',[]).map(r=>validate(r.key,r.day,r.v,r.start));
+        for(const [a,streams] of pending){
+          try{
+            const m=mergeActivity(next,rows,a,streams);
+            next=m.data;rows=m.rows;count+=Number(m.added);n+=m.count;
+          }catch{failed++}
+        }
+        if(pending.length)savePrefs({training:next,'lab.v1':rows});
+        if(document.body.dataset.page===page)go(page);
+        toast('新增 '+count+' 项 · '+n+' 条传感器序列'+(failed?' · '+failed+' 份无效或冲突':'')+(skipped?' · '+skipped+' 份缺连续采样':''),5000);
+      } catch{toast('未写入，请检查图表数据和存储空间')}
     };
+    $('[data-devices]').onclick=()=>{go('profile');document.querySelector('.lab-entry').click();document.querySelector('.lab-device').click()};
     all('[data-delete]').forEach(
       (b) =>
         (b.onclick = () => {
-          if (confirm('删除这次活动？')) {
+          if (confirm('删除这次活动？图表库的独立采样序列将保留。')) {
             activities.splice(+b.dataset.delete, 1);
             persist();
           }
         }),
     );
   }
-  if (page === 'coach') {
-    area.innerHTML = `<section class="card panel"><h3>训练问答</h3><p>本地根据已有记录匹配问题。开启云端后，将发送本次问题和指标摘要，不发送视频与关键点。</p><label><input type="checkbox"> 本次使用云端 AI</label>
-   <div class="conversation"></div><div class="prompts">${['最近有什么变化', '步频如何', '本周练什么', '膝负荷', '累计跑量'].map((q) => '<button class="btn sm">' + q + '</button>').join('')}</div><form class="filters"><input required maxlength="500" placeholder="输入训练问题" aria-label="训练问题"><button class="btn primary">发送</button></form><button class="link-btn" data-clean>清空问答</button></section>`;
-    const display = () => {
-      $('.conversation').innerHTML = chat.map(([q, a]) => `<b>${esc(q)}</b><p>${esc(a)}</p>`).join('');
-      $('.conversation').scrollTop = $('.conversation').scrollHeight;
-    };
-    display();
-    $('[data-clean]').onclick = () => {
-      chat = [];
-      display();
-    };
-    all('.prompts button').forEach(
-      (b) =>
-        (b.onclick = () => {
-          $('form input').value = b.textContent;
-          $('form').requestSubmit();
-        }),
-    );
-    $('form').onsubmit = async (e) => {
-      e.preventDefault();
-      const question = $('form input').value.trim();
-      if (!question) return;
-      const pair = [question, '正在分析…'];
-      chat.push(pair);
-      $('form input').value = '';
-      display();
-      try {
-        pair[1] = $('[type=checkbox]').checked
-          ? await askAI(question, runs, logs)
-          : explain(question, runs, logs, activities);
-      } catch (error) {
-        pair[1] = error.message;
-      }
-      if ($('.conversation')) display();
-    };
-  }
+  if(page==='coach')mountAssistant(area,api,readState);
   if (page === 'summary') dashboard(area, data, records, toast, true);
   if (page === 'cloud') account(area, api);
   if (page === 'activity') gymImport(area, { data, write, go });

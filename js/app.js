@@ -1,3 +1,7 @@
+import {restorePrefs,savePrefs,real,linksFor} from './core/journey.js';
+import {recordSet,validationCard,growth} from './ui/journey.js';
+import {snapshot} from './ui/cloud.js';
+import {localDay} from './core/training.js';
 import {pixel} from './ui/pixels.js';
 import {velocityPanel,rhythmPanel} from './ui/performance.js';
 import {reference} from './core/performance.js';
@@ -121,7 +125,7 @@ function go(page, opts = {}) {
   $$('#tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
   if(Object.hasOwn(routes,page)){
     $('#studio').classList.add('active');
-    showStudio(page,{go,toast,esc,records:sessions,profile:profileData(),openTest,restore:restoreCloud});
+    showStudio(page,{go,toast,esc,context:opts.context,openRecord,compare:(a,b)=>openCompare(hydrate(a),hydrate(b),'train'),records:sessions,profile:profileData(),openTest,restore:restoreCloud});
     $('#tabbar [data-page=train]').classList.add('active');
   }
   $('#appbar-title').textContent = PAGE_TITLE[page];
@@ -1451,11 +1455,11 @@ function startCam(def=null){
       const msg=new SpeechSynthesisUtterance(String(n));msg.lang='zh-CN';
       window.speechSynthesis.speak(msg);return n;
     }:null,
-    accept:({frames,url,fps,aspect,reps})=>{
+    accept:({frames,url,fps,aspect,reps,quality})=>{
       if(def){
         S.test.source='camera';
         $$('#test-src-row .chip-btn').forEach(b=>b.classList.toggle('active',b.dataset.tsrc==='camera'));
-        loadTestFrames(frames,def,url,null,aspect,reps);
+        loadTestFrames(frames,def,url,null,aspect,reps,quality);
       }else{
         setActiveSrc('camera');
         loadRunFrames(frames,{label:'现场拍摄',source:'camera',fps,aspect,mediaUrl:url,mediaKind:'video'});
@@ -1694,7 +1698,7 @@ function runTestDemo(id) {
   loadTestFrames(frames, def, null);
 }
 
-function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.aspect||1, speeds=replay?.speeds||[]) {
+function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.aspect||1, speeds=replay?.speeds||[],captureQuality=null) {
   const norm = normalizeFrames(frames);
   const t = S.test;
   t.bench?.stop();t.bench=null;
@@ -1725,7 +1729,7 @@ function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.asp
   const r = replay?.result || analyzeTest(metricFrames(norm,aspect), { type: def.id, view: def.view, heightCm: S.height });
   t.result = r;
   if (t.source !== 'demo' && !replay && r.valid!==false) {
-    const row = {aspect,speeds,kind:'test',type:def.id,view:def.view,label:def.name,id:newId(),at:Date.now(),height:S.height,frames:archive.pack(norm),result:r,score:r.score,version:2};
+    const row = {aspect,speeds,source:t.source,capture:captureQuality,kind:'test',type:def.id,view:def.view,label:def.name,id:newId(),at:Date.now(),height:S.height,frames:archive.pack(norm),result:r,score:r.score,version:2};
     remember(row);
   }
   $('#test-badge').textContent = `${t.source==='demo'?'示例 · ':replay?'历史 · ':''}${def.name} · ${def.view === 'frontal' ? '正面' : '侧面'}`;
@@ -1762,6 +1766,10 @@ function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.asp
     $('#test-result').prepend(note);
     velocityPanel($('#test-result'),speeds,measurement,measurement.id?archive.put:null,toast);
   }
+  const logRow=replay||sessions.find(x=>x.result===r);
+  if(logRow)recordSet($('#test-result'),logRow,sessions,{go,toast,again:()=>startCam(def),
+    writeWeight:async(row,weight)=>{await archive.put([{...row,weight}]);row.weight=weight},
+    ask:row=>go('coach',{context:{recordId:row.id}})});
   startTestLoop();
   renderTestList();
   if (mediaUrl) testVideo.play().catch(() => {});
@@ -1956,6 +1964,12 @@ function renderReport(test=null,testsOnly=false) {
   $('#report-sub').textContent = ctx.run?.source==='demo' ? '示例报告' : hasAny ? (ctx.run?'跑步与同日动作测试 · 本机数据':'动作测试 · 本机数据') : '先做一次分析吧';
   $('#report-body').innerHTML = reportHTML(ctx);
   paired($('#paired'),loadHistory(),ctx.run,v=>{go('run');S.view=v;renderFields(); S.pendingFor='run';$('#file-video').click();});
+  if(hasAny&&ctx.run?.source!=='demo'){
+    const coach=document.createElement('button');
+    coach.className='btn rw-coach-link';coach.textContent='请教练解读';
+    coach.onclick=()=>go('coach',{context:{recordId:ctx.run?S.run.saved?.id:sessions.find(x=>x.result===(test||Object.values(ctx.tests)[0]))?.id}});
+    $('#report-body').prepend(coach);
+  }
   const print = $('#btn-print');
   if (print) print.addEventListener('click', () => window.print());
   const md = $('#btn-md');
@@ -2263,6 +2277,8 @@ function refreshTests() {
   for (const r of sessions) if(r.kind==='test' && !S.done[r.type]) S.done[r.type]=r.result;
 }
 function remember(row) {
+  const move=row.kind==='test'?row.type:'retest';
+  Object.assign(row,linksFor(readState().plan,localDay(row.at),move),{exerciseId:row.type||'run'});
   sessions.unshift(row);
   refreshTests();
   archive.put([row]).catch(()=>toast('存储失败，本次仅在当前页面可用，请导出备份',6000));
@@ -2284,7 +2300,10 @@ function restoreRow(x) {
   const fps=Number.isFinite(x.fps)&&x.fps>0?x.fps:30;
   const mass=Number.isFinite(x.mass)?x.mass:null;
   const speeds=Array.isArray(x.speeds)?x.speeds.filter(p=>Number.isFinite(p?.speed)&&p.speed>0&&p.speed<=5&&Number.isFinite(p.distance)&&p.distance>0&&p.distance<5&&Number.isFinite(p.seconds)&&p.seconds>0&&p.seconds<=8).slice(0,200):[];
-  const meta={aspect:Number.isFinite(x.aspect)?x.aspect:1,speeds,reference:reference(x.reference,speeds),id:x.id,at:x.at,height,mass,fps,weight:Number.isFinite(x.weight)?x.weight:null,label:String(x.label||'导入记录'),view:x.view};
+  const capture=x.capture;
+  const meta={source:['camera','video','demo','sample'].includes(x.source)?x.source:'import',
+    ...Object.fromEntries(['planId','taskId','exerciseId','sessionId'].filter(k=>typeof x[k]==='string').map(k=>[k,x[k]])),
+    capture:capture&&[capture.fps,capture.frames,capture.percent].every(Number.isFinite)?capture:null,aspect:Number.isFinite(x.aspect)?x.aspect:1,speeds,reference:reference(x.reference,speeds),id:x.id,at:x.at,height,mass,fps,weight:Number.isFinite(x.weight)?x.weight:null,label:String(x.label||'导入记录'),view:x.view};
   if (x.kind==='test') {
     const result=analyzeTest(metricFrames(raw,meta.aspect),{type:x.type,view:x.view,heightCm:height});result.createdAt=x.at;
     return {...meta,kind:'test',type:x.type,label:result.name,result,score:result.score,frames:archive.pack(raw)};
@@ -2391,9 +2410,7 @@ async function deleteRecord(id) {
   renderHistory(); toast('已删除');
 }
 $('#btn-export-all').onclick=()=>{
-  if (!sessions.length) return toast('还没有记录');
-  const records=sessions.map(({result,...rest})=>rest);
-  downloadFile(timestampName('achen-running-history','json'),JSON.stringify({app:'Achen Running',version:2,records}),'application/json');
+  downloadFile(timestampName('achen-running-history','json'),JSON.stringify(snapshot(sessions)),'application/json');
 };
 $('#btn-clear').onclick=()=>deleteRecord();
 $('#restore').onchange=async e=>{
@@ -2401,7 +2418,12 @@ $('#restore').onchange=async e=>{
   if(!file) return;
   try {
     const ids=new Set(sessions.map(x=>x.id));
-    const rows=archive.validateBackup(JSON.parse(await file.text()),TESTS).filter(x=>!ids.has(x.id)).map(restoreRow);
+    const backup=JSON.parse(await file.text());
+    if(backup.prefs){
+      if(confirm('合并 '+backup.records.length+' 条测试，覆盖备份中的训练、图表、档案和设置？取消后可选择只导入测试。'))return await restoreCloud(backup);
+      if(!confirm('只合并测试记录？'))return;
+    }
+    const rows=archive.validateBackup(backup,TESTS).filter(x=>!ids.has(x.id)&&real(x)).map(restoreRow);
     if (!rows.length) return toast('没有新记录');
     if(!confirm('合并 '+rows.length+' 条记录？将按当前算法重新计算，保留已有记录。')) return;
     await archive.put(rows);
@@ -2553,6 +2575,8 @@ function profileData(){
 }
 function showProfile(){
   athlete($('#athlete'),{profile:profileData(),state:readState(),records:sessions,go,esc,toast,openTest});
+  growth($('#athlete'),sessions,go);
+  validationCard($('#athlete'),sessions,()=>{go('test');openTest('backSquat')});
   const fields=$('#profile').elements;
   Object.entries({...profileData(),height:S.height,mass:S.mass??''}).forEach(([k,v])=>{if(fields.namedItem(k))fields.namedItem(k).value=v;});
 }
@@ -2583,6 +2607,7 @@ $('#install').onclick=async()=>{
 function showAtlas(){
   const profile=profileData();
   atlas($('#atlas'),id=>{
+    if(id.startsWith('chart:')){go('profile');$('.lab-entry').click();$('[data-chart="'+id.slice(6)+'"]')?.click();return;}
     if(id==='compare'){defaultCompare();S.cmp.ret='home';return;}
     if(['calendar','trend','backup'].includes(id)){
       go('me');requestAnimationFrame(()=>$(id==='backup'?'#btn-export-all':'#'+id)?.scrollIntoView({block:'center'}));return;
@@ -2615,13 +2640,9 @@ addEventListener('pagehide',stopStream);
 
 async function restoreCloud(snapshot){
   const ids=new Set(sessions.map(x=>x.id));
-  const rows=archive.validateBackup(snapshot,TESTS).filter(x=>!ids.has(x.id)).map(restoreRow);
-  const prefs=snapshot.prefs;
-  if(!prefs||!Array.isArray(prefs.training?.logs||[])||!Array.isArray(prefs.graph?.notes||[]))throw Error('快照格式不匹配');
+  const rows=archive.validateBackup(snapshot,TESTS).filter(x=>!ids.has(x.id)&&real(x)).map(restoreRow);
+  const changes=restorePrefs(snapshot.prefs);
   await archive.put(rows);
-  for(const k of ['training','settings.v1','graph','profile','theme']){
-    if(prefs[k]==null)localStorage.removeItem('achen.'+k);
-    else localStorage.setItem('achen.'+k,k==='theme'?String(prefs[k]):JSON.stringify(prefs[k]));
-  }
+  try{savePrefs(changes)}catch(err){await Promise.all(rows.map(r=>archive.remove(r.id)));throw err}
   location.reload();
 }
