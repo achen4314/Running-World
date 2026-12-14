@@ -2310,7 +2310,7 @@ function wireCompareEntry() {
 
 function renderHistory() {
   const {logs,activities}=readState();
-  const extra=[...logs.map(x=>({kind:'test',at:x.at,route:'summary',label:findMove(x.move)?.name||'训练',detail:x.seconds+' 秒 · '+x.feel})),...activities.map(a=>({kind:'test',at:a.at,route:'activity',label:a.name,detail:a.km.toFixed(2)+' km'}))];
+  const extra=[...logs.map(x=>({kind:'test',at:x.at,route:'summary',label:findMove(x.move)?.name||x.exerciseName||'训练',detail:x.seconds+' 秒 · '+x.feel})),...activities.map(a=>({kind:'test',at:a.at,route:'activity',label:a.name,detail:a.km.toFixed(2)+' km'}))];
   const list = progress($("#progress"),[...sessions,...extra].sort((a,b)=>b.at-a.at),renderHistory,renderHistoryTrend);
   if (!list.length) {
     $('#history-body').innerHTML = compareEntry(list) + '<div class="empty">还没有记录。做完一次跑步分析会自动保存。</div>';
@@ -2577,7 +2577,7 @@ function showAtlas(){
     go(id);
   },theme,(profile.nickname||'我的档案')+' · '+sessions.length+' 条记录',
   [...sessions.map(r=>({...r,short:new Date(r.at).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'})+' '+(r.kind==='test'?r.label:'跑姿'),open:()=>openRecord(r)})),
-   ...readState().logs.map(l=>({kind:'task',at:l.at,type:l.move,short:findMove(l.move)?.name||'训练',open:()=>go('summary')}))]
+   ...readState().logs.map(l=>({kind:'task',at:l.at,type:l.move,short:findMove(l.move)?.name||l.exerciseName||'训练',open:()=>go('summary')}))]
    .sort((a,b)=>b.at-a.at));
 
 }
