@@ -188,7 +188,7 @@ function compareBlock(prev, run) {
         }).join('')}
       </tbody>
     </table>
-    <p class="cmp-note">同一机位、同一速度下的对比才有意义；换了拍摄条件，数值波动可能来自拍摄而不是动作。</p>
+    <p class="cmp-note">对比时保持同机位、同配速。</p>
     <button class="link-btn" id="btn-cmp-report" style="margin:0 0 12px;padding:0">看骨骼与曲线并排对比 →</button>`;
 }
 
@@ -314,7 +314,7 @@ export function reportHTML(ctx) {
 
     ${q ? `<p class="cmp-note" style="margin-top:14px">
       数据可信度：${q.frames} 帧 · 完整周期 ${q.cycles} 个 · 全身可见率 ${Math.round(q.coverage * 100)}%${q.jumpRate > 0.003 ? ` · 修正跳变 ${(q.jumpRate * 100).toFixed(1)}%` : ''}。
-      ${q.limited ? '样本偏少，结论仅供趋势参考。' : ''}
+      ${q.limited ? '样本较少' : ''}
     </p>` : ''}
 
     <div class="report-foot">

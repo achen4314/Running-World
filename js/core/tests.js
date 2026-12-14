@@ -59,7 +59,7 @@ export const TESTS = [
     view: 'frontal',
     duration: 20,
     icon: 'pullup',
-    cue: '正面对准，双手正握单杠，下巴过杠后缓慢下放到手臂伸直。',
+    cue: '正面或背面拍摄，双手和单杠入镜。',
   },
   {
     id: 'situp',
@@ -392,7 +392,10 @@ function analyzeReps(pre, angles, type, fps = 30) {
 
   const eL = smooth5(elbowSeries(pre, 'left'));
   const eR = smooth5(elbowSeries(pre, 'right'));
-  const both = eL.map((v, i) => (v + eR[i]) / 2);
+  const coverage=ids=>pre.frames.filter(({lm})=>ids.every(i=>lm[i].v>.35&&lm[i].y>0&&lm[i].y<1)).length/pre.frames.length;
+  const left=coverage([11,13,15]),right=coverage([12,14,16]);
+  const bilateral=Math.min(left,right)>=.6;
+  const both = bilateral?eL.map((v, i) => (v + eR[i]) / 2):left>=right?eL:eR;
 
   if (type === 'pullup') {
     const reps = countReps(both, { fps, minGapMs: 700 });
@@ -402,7 +405,7 @@ function analyzeReps(pre, angles, type, fps = 30) {
     );
     const cvs = cvPct(reps.intervals);
     const metrics = [
-      mkMetric('reps', '完成次数', reps.count, '次', 'good', '下巴过杠才算一次', '供参考'),
+      mkMetric('reps', '完成次数', reps.count, '次', 'good', '按屈肘周期计数', '供参考'),
       mkMetric('rom', '拉起幅度', reps.hi || 0, '°', (reps.hi || 0) >= 120 ? 'good' : (reps.hi || 0) >= 100 ? 'warn' : 'bad',
         '最高点的屈肘角度，越大说明拉得越高', '≥ 120°'),
       mkMetric('sway', '身体摆动', sway, '% 腿长', sway <= 1.5 ? 'good' : sway <= 2.5 ? 'warn' : 'bad',
@@ -449,7 +452,7 @@ function analyzeReps(pre, angles, type, fps = 30) {
   const cvs = cvPct(reps.intervals);
 
   const metrics = [
-    mkMetric('reps', '完成次数', reps.count, '次', 'good', '胸部接近地面再撑起算一次', '供参考'),
+    mkMetric('reps', '完成次数', reps.count, '次', 'good', '按屈肘周期计数', '供参考'),
     mkMetric('depth', '下压深度', reps.hi || 0, '°', (reps.hi || 0) >= 85 ? 'good' : (reps.hi || 0) >= 70 ? 'warn' : 'bad',
       '最低点的屈肘角度，越大说明下得越深', '≥ 85°'),
     mkMetric('line', '身体成线', sag, '% 腿长', sag <= 4 ? 'good' : sag <= 7 ? 'warn' : 'bad',
@@ -460,6 +463,13 @@ function analyzeReps(pre, angles, type, fps = 30) {
       '下压与撑起速度均匀，肌肉受力时间更充分', '≤ 25%'),
   ];
   metrics[0].info = true;
+  const ankles=Math.max(coverage([27]),coverage([28]))>=.6;
+  const partial=!ankles||!bilateral||!reps.count;
+  if(partial){
+    return {valid:false,metrics:metrics.filter(m=>(m.key!=='sym'||bilateral)&&(m.key!=='line'||ankles)),score:NaN,
+      summary:'屈伸 '+reps.count+' 次 · '+(!ankles?'脚踝未完整入镜':!bilateral?'单侧手臂可见':'未完成完整动作'),
+      cause:'保持肩、肘、腕和脚踝入镜。'};
+  }
   return {
     metrics,
     score: scoreOf(metrics),
@@ -538,6 +548,7 @@ export function analyzeTest(frames, { type, view, heightCm = 172 }) {
   else body = analyzeReps(pre, angles, type, pre.fps || 30);
 
   // 等级不能只看总分：只要有一项明显异常，就不该给「状态良好」
+  if(body.valid===false)return {...base,chart:buildTestChart(type,pre,angles),...body,level:'warn',levelText:'局部分析'};
   const graded = body.metrics.filter((m) => !m.info);
   const bads = graded.filter((m) => m.level === 'bad').length;
   const warns = graded.filter((m) => m.level === 'warn').length;

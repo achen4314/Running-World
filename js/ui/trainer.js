@@ -180,7 +180,7 @@ export function showStudio(page, api) {
       if (feel === '不适') data.paused = true;
       dialog.close();
       persist();
-      toast(feel === '不适' ? '计划已暂停，请先关注身体反馈' : '已记录 ' + m.name);
+      toast(feel === '不适' ? '计划已暂停' : '已记录 ' + m.name);
     };
     paint();
   }
@@ -210,7 +210,7 @@ export function showStudio(page, api) {
     const completed = session.ids.filter((id) => done(id)).length,
       ended = offset >= 28;
     area.innerHTML = `<section class="training-hero"><div><small>${today} · 星期${week[new Date().getDay()]}</small><h2>${data.paused ? '计划暂停' : ended ? '本周期结束' : session.kind === '训练' ? esc(plan.title) : session.kind + '日'}</h2>
-   <p>${data.paused ? '如仍有不适请咨询专业人员。' : ended ? '回顾本月变化，再安排下一周期。' : plan.start === today && !data.plan ? '根据目标和已有记录推荐，开始后保存计划。' : '第 ' + (offset + 1) + ' 天 / 28 天'}</p>
+   <p>${data.paused ? '如仍有不适请咨询专业人员。' : ended ? '本期已结束' : plan.start === today && !data.plan ? '按目标推荐' : '第 ' + (offset + 1) + ' 天 / 28 天'}</p>
    ${button('plan', '调整计划')} ${button('summary', '训练总结')}</div><strong>${completed}<small> / ${session.ids.length}</small></strong></section>
    <div class="columns"><section class="card panel"><h3>每日任务</h3>${data.paused ? '<button id="resume" class="btn">恢复计划</button>' : ended ? button('plan', '开始新周期') : tasks(session.ids, session.seconds) || '<p>今天没有计划内任务。</p>'}</section>
    <section class="card panel"><h3>最近反馈</h3>${
@@ -227,7 +227,7 @@ export function showStudio(page, api) {
     actions();
   }
   if (page === 'plan') {
-    area.innerHTML = `<div class="columns"><form class="card panel rw-form"><h3>训练模板</h3><p>建议 · ${mode}，可按个人目标调整。</p>
+    area.innerHTML = `<div class="columns"><form class="card panel rw-form"><h3>训练模板</h3><p>推荐 · ${mode}</p>
    <label>训练重点<select name="title">${Object.keys(templates)
      .map((k) => `<option ${k === plan.title ? 'selected' : ''}>${k}</option>`)
      .join('')}</select></label>
@@ -240,7 +240,7 @@ export function showStudio(page, api) {
          `<label><input type="checkbox" name="ids" value="${m.id}" ${plan.ids.includes(m.id) ? 'checked' : ''}>${m.name}</label>`,
      )
      .join('')}</fieldset>
-   <button class="btn primary">从今天开始四周计划</button></form>
+   <button class="btn primary">开始四周计划</button></form>
    <div class="card panel"><h3>当前安排</h3><p>每周单项增加 5 秒，每七天安排一次复测。</p>
    ${Array.from({ length: 28 }, (_, i) => {
      const d = schedule(plan, i);
@@ -313,7 +313,7 @@ export function showStudio(page, api) {
       same = recent.filter((r) => r.view === recent[0]?.view);
     area.innerHTML = `<div class="flex"><h3>近 ${range} 天</h3><button class="btn sm" id="period">${range === 7 ? '月报' : '周报'}</button></div><section class="card panel"><div class="stats"><div>训练天数<b>${new Set(rows.map((r) => r.day)).size}</b></div><div>计时分钟<b>${(minutes.reduce((a, b) => a + b, 0) / 60).toFixed(1)}</b></div><div>跑姿分析<b>${recent.length}</b></div></div>
    <div class="bars">${minutes.map((v, i) => `<i style="height:${Math.max(3, (100 * v) / Math.max(1, ...minutes))}%" title="${dates[i]} · ${v}秒"></i>`).join('')}</div><div class="flex"><small>${dates[0]}</small><small>${today}</small></div>
-   <p>${same.length > 1 ? '同机位评分从 ' + same.at(-1).score.toFixed(1) + ' 到 ' + same[0].score.toFixed(1) + '，请核对配速。' : '暂无足够的同机位跑姿对照。'}</p>${button('me', '详细趋势')} ${button('run', '重新评估', 'primary')}</section>
+   <p>${same.length > 1 ? '同机位评分从 ' + same.at(-1).score.toFixed(1) + ' 到 ' + same[0].score.toFixed(1) + '，请核对配速。' : '等待同机位复测'}</p>${button('me', '详细趋势')} ${button('run', '重新评估', 'primary')}</section>
    <section class="card panel"><h3>训练记录</h3>${rows.map((x, i) => `<article class="task"><div><b>${x.day} · ${findMove(x.move)?.name}</b><p>${clock(x.seconds)} · ${esc(x.feel)}　${esc(x.note)}</p></div><button data-drop="${i}">删除</button></article>`).join('') || '<p>本期暂无训练反馈。</p>'}</section>`;
     $('#period').onclick = () => {
       range = range === 7 ? 30 : 7;

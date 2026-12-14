@@ -36,7 +36,7 @@ export const moves = [
     duration: 15,
     desc: phase + ' · ' + patterns[pattern][4] + '角',
     cue:
-      (view === 'frontal' ? '正面' : '侧面') + '固定机位。' + note + '。画面需包含完整动作和返回起点的过程。',
+      (view === 'frontal' ? '正面' : '侧面') + '固定机位。' + note + '。',
   };
 });
 export function motion(frames, d) {
@@ -49,7 +49,7 @@ export function motion(frames, d) {
   );
   const quality = arms.map((series) => series.filter(Number.isFinite).length / frames.length);
   const side = quality[0] >= quality[1] ? 0 : 1;
-  const signal = smoothArray(arms[side], 3).map((x) => x * direction);
+  const signal = smoothArray(arms[side], 3).map((x) => x * (d.id === 'deadlift' ? 1 : direction));
   const sorted = signal.filter(Number.isFinite).sort((a, b) => a - b);
   const base = sorted[Math.floor(sorted.length * 0.1)],
     top = sorted[Math.floor(sorted.length * 0.9)],
@@ -63,7 +63,7 @@ export function motion(frames, d) {
       start = peak = -1;
       return;
     }
-    if (v <= base + 0.18 * span) {
+    if (v <= base + (d.id === 'deadlift' ? 0.39 : 0.18) * span) {
       if (peak >= 0 && seconds(start, i) > 0.35) {
         let left = peak,
           right = peak;
@@ -83,8 +83,10 @@ export function motion(frames, d) {
       }
       start = i;
       peak = -1;
-    } else if (start >= 0 && v >= base + 0.7 * span && (peak < 0 || v > signal[peak])) peak = i;
+    } else if (start >= 0 && v >= base + (d.id === 'deadlift' ? 0.68 : 0.7) * span && (peak < 0 || v > signal[peak])) peak = i;
   });
+  const interrupted=d.id==='backSquat'&&frames.some((f,i)=>i&&f.t-frames[i-1].t>500)
+  if(interrupted)reps.length=0
   const valid = quality[side] >= 0.65 && reps.length > 0,
     score = valid ? mean(reps.map((x) => x.score)) : NaN;
   const metrics = [
@@ -114,9 +116,9 @@ export function motion(frames, d) {
     levelText: valid ? '组内相对幅度' : '请重新拍摄',
     summary: valid
       ? '按' + (side ? '右' : '左') + joint + '角识别 ' + reps.length + ' 个周期。' + d.phase
-      : '请录制完整起止动作，确保关节可见。',
+      : interrupted?'关节遮挡 · 可用杠铃片计次':'请完整拍摄一次动作。',
     cause:
-      '按本组关节角第 10 至 90 百分位之差归一化，幅度分只供组内对照。阶段按照离开起点、峰值、返回划分。跳跃记录膝屈伸周期，不能据此确定腾空次数或落地冲击。',
+      '按起点、峰值和回位分段，幅度分用于组内对比。',
     chart: {
       title: '双侧' + joint + '角',
       unit: '°',
@@ -165,7 +167,7 @@ export function demoMotion(frames, d) {
         elbow = at(shoulder, 0.122, id === 'backSquat' ? 132 : 20 - 28 * f);
         wrist = at(elbow, 0.122, id === 'backSquat' ? -80 : 12 - 12 * f);
       } else if (d.pattern === 'hip') {
-        const hinge = f;
+        const hinge = id === 'deadlift' ? 1-f : f;
         knee = at(ankle, 0.165, -86 + (id === 'deadlift' ? 18 : 4) * hinge);
         hip = at(knee, 0.174, -98 - (id === 'deadlift' ? 33 : 10) * hinge);
         shoulder = at(hip, 0.24, -86 + 70 * hinge);

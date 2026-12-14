@@ -1,0 +1,540 @@
+:root {
+  --bg: #f3f4f7;
+  --card: #fff;
+  --card2: #f2f3f6;
+  --line: #dedfe5;
+  --ink: #191b20;
+  --ink2: #424754;
+  --accent: #006d62;
+  --muted: #646875;
+  --edge: #c6cad3;
+  --grid: #dce0e6;
+}
+:root[data-theme='dark'] {
+  --bg: #090a0e;
+  --card: #16171d;
+  --card2: #212229;
+  --ink: #f6f6f9;
+  --ink2: #d0d1da;
+  --muted: #a3a5b1;
+  --line: #2c2d34;
+  --line-2: #24252c;
+  --accent: #87ebcb;
+  --edge: #383943;
+  --grid: #21222b;
+}
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+:is(.appbar, .tabbar, .workspace header, .tools, .pass-shortcut) {
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+}
+.appbar {
+  height: 56px;
+  border-color: var(--line-2);
+}
+.tabbar {
+  width: calc(100% - 20px);
+  bottom: max(10px, env(safe-area-inset-bottom));
+  max-width: 530px;
+  border-radius: 26px;
+  grid-template-columns: repeat(7, 1fr);
+  padding: 5px;
+  height: 64px;
+  box-shadow: 0 12px 40px #1012281a;
+  border: 1px solid var(--line);
+}
+.tabbar button {
+  border-radius: 21px;
+  gap: 3px;
+}
+.tabbar button.active {
+  background: var(--card2);
+}
+.tabbar button.active svg {
+  animation: rise 0.25s ease-out;
+}
+@keyframes rise {
+  from {
+    transform: translateY(4px) scale(0.92);
+    opacity: 0.25;
+  }
+}
+.card,
+.rw-dialog,
+.training-hero,
+.lens {
+  border-radius: 22px;
+}
+.card {
+  box-shadow: 0 4px 22px #0b112008;
+  border: 1px solid var(--line-2);
+}
+.btn,
+.src,
+.rw-form input,
+.profile input,
+.profile select,
+.lens button {
+  border-radius: 15px;
+}
+.btn.primary,
+.today-link {
+  font-weight: 650;
+}
+:is(
+  .btn,
+  .src,
+  .chip-btn,
+  .orb i,
+  .tabbar button,
+  .workspace button,
+  .ratings button,
+  .pass-links button,
+  .switcher button,
+  .metrics button,
+  .portrait,
+  .studio-nav button
+) {
+  transition:
+    background-color 0.18s,
+    transform 0.22s cubic-bezier(0.2, 0.75, 0.3, 1.5),
+    box-shadow 0.18s,
+    color 0.18s;
+}
+:is(
+  .btn,
+  .src,
+  .chip-btn,
+  .tabbar button,
+  .ratings button,
+  .pass-links button,
+  .metrics button,
+  .portrait,
+  .studio-nav button
+):active,
+.orb:active i {
+  transform: scale(0.95);
+}
+.workspace header {
+  border-bottom: 1px solid var(--line-2);
+}
+.workspace header button,
+.tools button {
+  border-radius: 50%;
+}
+.workspace header button:hover,
+.tools button:hover,
+.tree button:hover {
+  background: var(--card2);
+}
+#atlas aside {
+  background: color-mix(in srgb, var(--card) 76%, var(--bg));
+}
+.field {
+  background:
+    radial-gradient(var(--grid) 0.7px, transparent 0.9px) center/24px 24px,
+    radial-gradient(ellipse at 48% 44%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 59%);
+}
+.links line {
+  stroke-width: 1;
+  transition:
+    stroke 0.2s,
+    opacity 0.2s;
+}
+.orb i {
+  background: radial-gradient(
+    circle at 37% 25%,
+    color-mix(in srgb, var(--dot) 60%, white),
+    var(--dot) 56%,
+    color-mix(in srgb, var(--dot) 76%, #181827)
+  );
+  box-shadow:
+    0 0 0 3px var(--bg),
+    0 0 16px color-mix(in srgb, var(--dot) 24%, transparent);
+}
+.orb:is(:hover, :focus-visible) i {
+  transform: scale(1.16);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--dot) 15%, transparent);
+}
+.orb.core i {
+  box-shadow:
+    0 0 0 9px #50d9ad14,
+    0 0 44px #50d9ad38;
+}
+.orb span {
+  font-weight: 500;
+}
+.pass-shortcut {
+  position: absolute;
+  left: 18px;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 16px;
+  border: 1px solid var(--line);
+  border-radius: 25px;
+  font-size: 14px;
+}
+.tools {
+  border-radius: 24px;
+}
+.athlete-top,
+.pass-head,
+.athlete-pass footer,
+.pass-links {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.athlete-top {
+  margin: 6px 0 16px;
+}
+.athlete-top h2 {
+  font-size: 30px;
+  letter-spacing: -1px;
+}
+.hero-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.04fr;
+  gap: 18px;
+  margin-bottom: 18px;
+}
+.hero-grid > * {
+  min-width: 0;
+}
+.athlete-pass,
+.activity-panel {
+  padding: clamp(18px, 3vw, 28px);
+  border-radius: 26px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  margin: 0;
+}
+.athlete-pass {
+  background:
+    radial-gradient(ellipse at 10% 1%, #642d4b 0%, transparent 47%),
+    radial-gradient(ellipse at 100% 60%, #2e2439, transparent 68%), #101016;
+  color: white;
+  border: 1px solid #ac5b7b;
+  box-shadow:
+    inset 0 1px 12px #ff85ae11,
+    0 12px 32px #15031a15;
+}
+.pass-head strong {
+  font-size: 50px;
+  font-weight: 760;
+  letter-spacing: -2px;
+  line-height: 1;
+}
+.pass-head small,
+.athlete-pass footer,
+.motto {
+  color: #e2c4d2;
+  font-size: 12px;
+}
+.pass-head span {
+  font-size: 10px;
+  letter-spacing: 0.15em;
+  border: 1px solid #ffffff36;
+  border-radius: 24px;
+  padding: 6px 10px;
+}
+.athlete-art {
+  display: grid;
+  grid-template-columns: 1.12fr 1fr;
+  align-items: center;
+  margin: 10px -10px 6px;
+}
+.athlete-art svg,
+.portrait img {
+  display: block;
+  width: 100%;
+}
+.portrait {
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 16px;
+  mask-image: linear-gradient(#000 75%, transparent);
+}
+.portrait img,
+.portrait svg {
+  height: 100%;
+  object-fit: cover;
+}
+.athlete-pass h2 {
+  font-size: 26px;
+  color: #fff;
+  letter-spacing: -0.5px;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.motto {
+  color: #ffa1bf;
+  letter-spacing: 0.06em;
+  margin-top: 3px;
+}
+.ratings {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 24px;
+  margin: 12px 0;
+}
+.ratings button {
+  text-align: left;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-content: center;
+  min-height: 44px;
+  gap: 5px;
+  font-size: 12px;
+  color: #e9e6f0;
+}
+.ratings b {
+  color: white;
+  font-size: 14px;
+}
+.ratings i {
+  grid-column: 1/-1;
+  background: #ffffff19;
+  border-radius: 6px;
+  height: 4px;
+  overflow: hidden;
+}
+.ratings em {
+  background: var(--tone);
+  display: block;
+  height: 100%;
+  border-radius: 6px;
+  transform-origin: left;
+  animation: grow 0.56s ease-out;
+}
+@keyframes grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+.athlete-pass footer {
+  border-top: 1px solid #ffffff20;
+  padding-top: 6px;
+}
+.athlete-pass footer span {
+  margin-right: auto;
+}
+.athlete-pass footer button,
+.pass-links button {
+  min-height: 40px;
+  font-size: 13px;
+}
+.activity-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 18px;
+}
+.activity-panel h3 {
+  font-size: 20px;
+}
+.switcher {
+  display: flex;
+  padding: 3px;
+  border-radius: 14px;
+  background: var(--card2);
+}
+.switcher button {
+  font-size: 13px;
+  min-height: 34px;
+  padding: 4px 13px;
+  border-radius: 11px;
+  color: var(--muted);
+}
+.switcher [aria-pressed='true'] {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 2px 6px #0001;
+}
+.metrics,
+.all-time {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.metrics button,
+.all-time > div {
+  display: grid;
+  text-align: left;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.metrics button {
+  padding: 12px 8px;
+  border-radius: 15px;
+  border: 1px solid var(--line);
+}
+.metrics button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.metrics strong,
+.all-time b {
+  font-size: clamp(14px, 2vw, 19px);
+  color: var(--ink);
+  letter-spacing: -0.5px;
+}
+.history-plot {
+  position: relative;
+  color: var(--accent);
+}
+.history-plot small {
+  color: var(--muted);
+}
+.history-plot svg {
+  display: block;
+  width: 100%;
+  animation: rise 0.24s ease-out;
+}
+.history-plot input {
+  position: absolute;
+  inset: 24px 1% 20px;
+  width: 98%;
+  height: calc(100% - 44px);
+  opacity: 0;
+  cursor: ew-resize;
+}
+.history-plot:focus-within {
+  outline: 2px solid var(--accent);
+  border-radius: 8px;
+}
+.all-time {
+  padding-block: 14px;
+  border-block: 1px solid var(--line);
+}
+.pass-links button {
+  color: var(--accent);
+}
+.preferences summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.preferences .card {
+  margin: 12px 0 0;
+  box-shadow: none;
+  border: none;
+  padding: 12px 0 0;
+}
+.settings p {
+  font-size: 13px;
+}
+.settings .btn {
+  margin-bottom: 6px;
+}
+@media (max-width: 780px) {
+  .hero-grid {
+    grid-template-columns: 1fr;
+  }
+  .athlete-art {
+    max-width: 370px;
+    margin-inline: auto;
+  }
+  .athlete-pass {
+    padding-bottom: 10px;
+  }
+  .workspace header {
+    padding: 0 10px;
+  }
+  .tabbar {
+    gap: 0;
+  }
+  .tabbar button {
+    min-width: 0;
+  }
+  .tabbar svg {
+    width: 19px;
+  }
+  .pass-shortcut {
+    left: 12px;
+  }
+  .athlete-top h2 {
+    font-size: 26px;
+  }
+  .activity-panel {
+    gap: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #athlete *,
+  #atlas *,
+  .tabbar * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+.plate-review {
+  max-width: min(94vw, 500px);
+}
+.plate-review canvas {
+  height: auto;
+  width: auto;
+  max-width: 100%;
+  max-height: 52dvh;
+  margin: auto;
+  cursor: crosshair;
+  border-radius: 14px;
+}
+.plate-review [data-sets] {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.plate-review [data-sets] button {
+  padding: 6px 12px;
+}
+.src-row {
+  flex-wrap: wrap;
+}
+#plate-open[hidden] {
+  display: none;
+}
+.plate-review.lens {
+  margin: auto;
+}
+.ratings span::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: var(--tone);
+  border-radius: 50%;
+  margin-right: 7px;
+  vertical-align: 2px;
+}
+.athlete-pass button:focus-visible {
+  outline: 2px solid #ffa4c4;
+}
+#athlete .athlete-pass footer button {
+  color: #f8c9da;
+}
+@media (max-width: 420px) {
+  .appbar .model-chip {
+    max-width: 25vw;
+  }
+  .athlete-art {
+    max-width: 302px;
+  }
+  .athlete-pass .pass-head strong {
+    font-size: 44px;
+  }
+  .activity-panel .metrics strong {
+    font-size: 14px;
+  }
+}

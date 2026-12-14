@@ -260,7 +260,15 @@ function inputSize(videoEl) {
 function detectOn(canvas, kitRef, ts) {
   try {
     const res = kitRef.landmarker.detectForVideo(canvas, ts);
-    const arr = res?.landmarks?.length===1 && res.landmarks[0];
+    const poses=res?.landmarks||[];
+    let arr=poses[0];
+    // A distant bystander should not erase the foreground athlete.
+    if(poses.length>1){
+      const size=p=>Math.max(...[11,12].map(i=>Math.hypot((p[i].x-p[i+12].x)*canvas.width,(p[i].y-p[i+12].y)*canvas.height)));
+      const sorted=poses.slice().sort((a,b)=>size(b)-size(a));
+      if(!(size(sorted[0])>1.65*size(sorted[1])))return null;
+      arr=sorted[0];
+    }
     if (arr && arr.length >= 33) {
       return arr.map((p) => ({ x: p.x, y: p.y, z: p.z || 0, v: p.visibility == null ? 1 : p.visibility }));
     }
@@ -414,7 +422,7 @@ async function sampleBySeek(videoEl, kitRef, { cv, cx, startSec, dur, stepFps, o
     };
     const tm = setTimeout(fin, 900);
     videoEl.addEventListener('seeked', fin);
-    try { videoEl.currentTime = Math.max(0, Math.min(t, dur - 0.03)); } catch (e) { fin(); }
+    try { videoEl.currentTime = Math.max(0, Math.min(t, endT - 0.03)); } catch (e) { fin(); }
   });
 
   onProgress(0, 0);
@@ -485,12 +493,12 @@ export async function analyzeVideoFile(file, videoEl, kitRef, opts = {}) {
 
 async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
   const {
-    onProgress = () => {}, maxSeconds = 10, stepFps = 30, rate = 1.5, signal,
+    onProgress = () => {}, maxSeconds = 10, stepFps = 30, rate = 0.8, signal,
     metadataMs = 7000,
     attempts = 3,
   } = opts;
 
-  const deadline = Date.now() + 60000;
+  const deadline = Date.now() + (opts.uniform?100000:60000);
   const guard = () => {
     if (signal && signal.aborted) throw new Error('已取消');
     if (Date.now() > deadline) throw new Error('解析超时了，换一段更短（5–10 秒）的视频试试');
@@ -564,6 +572,14 @@ async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
   let frames = [];
   let viaSeek = false;
 
+  // Short running clips need a uniform time grid, independent of GPU speed.
+  if(opts.uniform){
+    try{
+      frames=await sampleBySeek(videoEl,kitRef,{cv,cx,startSec,dur,stepFps,onProgress,signal});
+      viaSeek=frames.length>=15;
+    }catch(e){if(signal?.aborted)throw e;}
+  }
+  if(!viaSeek){
   const played = await sampleByPlayback(videoEl, kitRef, { cv, cx, startSec, dur, stepFps, rate, onProgress, signal });
   frames = played.frames;
 
@@ -576,6 +592,7 @@ async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
     const bySeek = await sampleBySeek(videoEl, kitRef, { cv, cx, startSec, dur, stepFps, onProgress, signal });
     // 两次结果取更完整的
     if (bySeek.length > frames.length) frames = bySeek;
+  }
   }
 
   guard();
