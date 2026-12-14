@@ -8,7 +8,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Inf
 /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$app/Info.plist"
 bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
 test "$bundle" = com.achen4314.runningworld
-for file in index.html js/core/{sets,budget}.js js/ui/{cloud,assistant}.js; do
+for file in index.html css/first.css js/core/{sets,budget,atlas-map}.js js/ui/{cloud,assistant,atlas}.js; do
   cmp "$file" "$app/public/$file"
 done
 device=$(xcrun simctl list devices available -j | node -e '
@@ -42,9 +42,24 @@ retry xcrun simctl install "$device" "$app"
 echo "Launching app"
 launch=$(retry xcrun simctl launch "$device" "$bundle")
 echo "$launch"
-sleep 20
-kill -0 "${launch##* }"
-echo "Capturing running app"
-retry xcrun simctl io "$device" screenshot running-world-ios.png
-test -s running-world-ios.png
-kill -0 "${launch##* }"
+# WebKit's first launch can finish well after simctl returns a process ID.
+# A blank frame must never count as a successful launch.
+verify_render() {
+  local attempt
+  for attempt in {1..20}; do
+    sleep 6
+    kill -0 "${launch##* }" 2>/dev/null || return 1
+    if xcrun simctl io "$device" screenshot running-world-ios.png &&
+       node mobile/verify-graph.mjs running-world-ios.png; then
+      kill -0 "${launch##* }"
+      return
+    fi
+  done
+  return 1
+}
+if ! verify_render; then
+  echo "First launch did not render the graph. Retrying after startup."
+  launch=$(retry xcrun simctl launch --terminate-running-process "$device" "$bundle")
+  echo "$launch"
+  verify_render
+fi
