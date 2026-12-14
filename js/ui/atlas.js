@@ -194,7 +194,7 @@ export function atlas(root, visit, theme, info, records = []) {
   ${groups.map((k, g) => `<details ${g === 0 ? 'open' : ''}><summary><i class="g${g}"></i>${nodes[k][1]}</summary>${nodes.map(([id, label, , , , , group], i) => (group === g ? `<button data-to="${id}">${label}</button>` : '')).join('')}</details>`).join('')}<p hidden>没有匹配的功能</p></div>
   <button class="account" data-to="profile">${icon('user')}<span></span> ›</button></aside>
   <div class="workspace"><header><button id="fold" aria-label="展开或收起目录">${icon('menu')}</button><b>${icon('graph')} 运动图谱</b><button id="add-note" aria-label="添加知识节点">＋</button><button id="find" aria-label="查找节点">${icon('search')}</button><button id="motion" aria-label="动态背景">≈</button><button id="light" aria-label="切换深浅色">${icon('sun')}</button></header>
-  <div class="atlas-launch"><button data-to="train">今日训练</button><button data-to="camera">拍摄分析</button><button data-to="library">动作库</button></div><div class="field"><div class="network"><svg class="links" width="100%" height="100%">${edges.map(() => '<line/>').join('')}</svg>
+  <div class="atlas-launch"><button data-to="train">今日训练</button><button data-to="camera">拍摄分析</button><button data-to="library">动作库</button><button class="open-lab">图表库</button></div><div class="field"><div class="network"><svg class="links" width="100%" height="100%">${edges.map(() => '<line/>').join('')}</svg>
   ${nodes.map(([id, label, , , , , g], i) => `<button data-to="${id}" class="orb g${g} ${groups.includes(i) ? 'hub' : ''} ${i === 0 ? 'core' : ''}"><i>${i ? '' : pixel(partner())}</i><span>${label}</span></button>`).join('')}</div></div>
   <div class="tools"><button aria-label="缩小">−</button><output>100%</output><button aria-label="放大">+</button><button aria-label="重置视图">${icon('center')}</button></div>
   <button class="pass-shortcut" data-to="profile" aria-label="个人中心"><span class="mini-face">${pixel(partner())}</span> 我的</button></div>`;
@@ -202,6 +202,7 @@ export function atlas(root, visit, theme, info, records = []) {
     field = $('.field'),
     net = $('.network'),
     input = $('input');
+  $('.open-lab').onclick=()=>{visit('profile');document.querySelector('.lab-entry')?.click()};
   $('.account span').textContent = info;
   const orbs = [...net.querySelectorAll('button')],
     lines = [...net.querySelectorAll('line')];

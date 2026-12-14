@@ -1,3 +1,23 @@
+function distance(a, b) {
+  const rad = Math.PI / 180;
+  if (Number.isFinite(a.d) && Number.isFinite(b.d)) return Math.max(0, b.d - a.d);
+  if ([a.x, a.y, b.x, b.y].every(Number.isFinite)) {
+    const v =
+      Math.sin(((b.y - a.y) * rad) / 2) ** 2 +
+      Math.cos(a.y * rad) * Math.cos(b.y * rad) * Math.sin(((b.x - a.x) * rad) / 2) ** 2;
+    return 12742000 * Math.asin(Math.sqrt(Math.max(0, Math.min(1, v))));
+  }
+}
+function sample(points, receive) {
+  if (!receive) return;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i ? i - 1 : 0],
+      b = points[i || 1];
+    if (!Number.isFinite(points[i].speed) && b && b.t > a.t)
+      points[i].speed = (3600 * distance(a, b)) / (b.t - a.t);
+  }
+  receive(points);
+}
 export function summarize(points, name) {
   const valid = points.filter((p) => Number.isFinite(p.t));
   let meters = 0,
@@ -16,18 +36,11 @@ export function summarize(points, name) {
   }
   for (let i = 1; i < valid.length; i++) {
     const a = valid[i - 1],
-      b = valid[i],
-      rad = Math.PI / 180;
+      b = valid[i];
     if (b.t < a.t) throw Error('活动时间顺序错误');
     const dt = (b.t - a.t) / 1000,
       prev = meters;
-    if (Number.isFinite(a.d) && Number.isFinite(b.d)) meters += Math.max(0, b.d - a.d);
-    else if ([a.x, a.y, b.x, b.y].every(Number.isFinite)) {
-      const v =
-        Math.sin(((b.y - a.y) * rad) / 2) ** 2 +
-        Math.cos(a.y * rad) * Math.cos(b.y * rad) * Math.sin(((b.x - a.x) * rad) / 2) ** 2;
-      meters += 12742000 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, v))));
-    }
+    meters += distance(a, b) ?? 0;
     const length = meters - prev;
     if (!Number.isFinite(length) || meters > 1000000) throw Error('距离数据异常');
     let done = 0;
@@ -61,25 +74,27 @@ export function summarize(points, name) {
     hr: hr.length ? Math.round(hr.reduce((a, b) => a + b) / hr.length) : null,
   };
 }
-export function xmlActivity(xml, name) {
+export function xmlActivity(xml, name, receive) {
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   if (doc.querySelector('parsererror')) throw Error('文件格式错误');
-  return summarize(
-    [...doc.querySelectorAll('trkpt, Trackpoint')].map((p) => {
-      const get = (tag) => p.getElementsByTagNameNS('*', tag)[0]?.textContent;
-      return {
-        t: Date.parse(get('time') || get('Time')),
-        x: parseFloat(p.getAttribute('lon') || get('LongitudeDegrees')),
-        y: parseFloat(p.getAttribute('lat') || get('LatitudeDegrees')),
-        d: parseFloat(get('DistanceMeters')),
-        hr: parseFloat(get('hr') || get('HeartRateBpm')),
-      };
-    }),
-    name,
-  );
+  const points = [...doc.querySelectorAll('trkpt, Trackpoint')].map((p) => {
+    const get = (tag) => p.getElementsByTagNameNS('*', tag)[0]?.textContent;
+    return {
+      t: Date.parse(get('time') || get('Time')),
+      x: parseFloat(p.getAttribute('lon') || get('LongitudeDegrees')),
+      y: parseFloat(p.getAttribute('lat') || get('LatitudeDegrees')),
+      d: parseFloat(get('DistanceMeters')),
+      alt: parseFloat(get('ele') || get('AltitudeMeters')),
+      speed: parseFloat(get('Speed') || get('speed')) * 3.6,
+      power: parseFloat(get('Watts') || get('power')),
+      hr: parseFloat(get('hr') || get('HeartRateBpm')),
+    };
+  });
+  sample(points, receive);
+  return summarize(points, name);
 }
 // Decode record messages. Other message types and developer fields are skipped by size.
-export function fitActivity(buf, name) {
+export function fitActivity(buf, name, receive) {
   const v = new DataView(buf),
     u = (i) => v.getUint8(i);
   if (buf.byteLength < 14 || String.fromCharCode(...new Uint8Array(buf, 8, 4)) !== '.FIT')
@@ -115,6 +130,7 @@ export function fitActivity(buf, name) {
     for (const [key, size] of def.fields) {
       if (compressed && key === 253) continue;
       if (size === 1) data[key] = u(i);
+      if (size === 2) data[key] = v.getUint16(i, def.le);
       if (size === 4) data[key] = def.g === 20 && key < 2 ? v.getInt32(i, def.le) : v.getUint32(i, def.le);
       i += size;
     }
@@ -126,8 +142,12 @@ export function fitActivity(buf, name) {
         x: data[1] === 2147483647 ? NaN : (data[1] * 180) / 2 ** 31,
         y: data[0] === 2147483647 ? NaN : (data[0] * 180) / 2 ** 31,
         d: data[5] === 4294967295 ? NaN : data[5] / 100,
-        hr: data[3],
+        hr: data[3] === 255 ? undefined : data[3],
+        power: data[7] === 65535 ? undefined : data[7],
+        speed: data[6] === 65535 ? undefined : data[6] * 0.0036,
+        alt: data[2] === 65535 ? undefined : data[2] / 5 - 500,
       });
   }
+  sample(points, receive);
   return summarize(points, name);
 }
