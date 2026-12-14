@@ -92,7 +92,7 @@ export function bench(t, video, canvas, box, notify, redraw) {
     return true;
   }
   $('[data-cal]').onclick = () => {
-    if (!t.mediaUrl || !video.videoWidth) return notify('请先拍摄或导入视频，示例和历史仅有骨架');
+    if (!t.mediaUrl || !video.videoWidth) return notify('请先拍摄或导入原始视频');
     if (Number($('[data-length]').value) <= 0) return notify('请填写正数长度');
     if (t.playing) document.querySelector('#test-play').click();
     buffer.width = 420;

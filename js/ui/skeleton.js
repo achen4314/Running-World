@@ -1,4 +1,5 @@
 // Canvas 骨骼渲染器
+import { drawCoach } from './coach.js';
 import { EDGES, LM } from '../core/landmarks.js';
 
 const COL = {
@@ -48,6 +49,11 @@ export function createRenderer(canvas) {
   function resize() {
     const rect = canvas.getBoundingClientRect();
     dpr = window.devicePixelRatio || 1;
+    if (
+      canvas.width === Math.max(1, Math.round(rect.width * dpr)) &&
+      canvas.height === Math.max(1, Math.round(rect.height * dpr))
+    )
+      return;
     canvas.width = Math.max(1, Math.round(rect.width * dpr));
     canvas.height = Math.max(1, Math.round(rect.height * dpr));
   }
@@ -71,6 +77,8 @@ export function createRenderer(canvas) {
     const h = canvas.height / dpr;
     ctx.clearRect(0, 0, w, h);
 
+    const demo = opts.coach && !opts.video && frame;
+    if (demo && !opts.angles) return drawCoach(ctx, w, h, opts.coach);
     let map;
     if (opts.video && opts.video.videoWidth) {
       const vw = opts.video.videoWidth;
@@ -111,7 +119,8 @@ export function createRenderer(canvas) {
 
     const lm = frame.lm;
 
-    if (opts.groundY != null) {
+    if (demo) map = drawCoach(ctx, w, h, opts.coach);
+    if (!demo && opts.groundY != null) {
       const gy = map({ x: 0.5, y: opts.groundY }).y;
       ctx.strokeStyle = 'rgba(255,255,255,.18)';
       ctx.lineWidth = 1;
@@ -176,78 +185,97 @@ export function createRenderer(canvas) {
     // 骨骼：先画一层深色描边，再画亮色本体。
     // 视频背景可能是白墙、天空或浅色地面，纯亮色线条会直接糊掉。
     ctx.lineCap = 'round';
-    const drawn = [];
-    for (const [a, b] of EDGES) {
-      const pa = lm[a];
-      const pb = lm[b];
-      if (!pa || !pb || !Number.isFinite(pa.x) || !Number.isFinite(pb.x)) continue;
-      const isLeft = a % 2 === 1 && a >= 23;
-      const isRight = a % 2 === 0 && a >= 23;
-      const isStanceLeg = stanceSide && ((stanceSide === 'left' && isLeft) || (stanceSide === 'right' && isRight));
-      const vis = Math.min(pa.v ?? 1, pb.v ?? 1);
-      drawn.push({ A: map(pa), B: map(pb), vis, highlight: isStanceLeg && opts.highlightStance });
-    }
+    if (!demo) {
+      const drawn = [];
+      for (const [a, b] of EDGES) {
+        const pa = lm[a];
+        const pb = lm[b];
+        if (!pa || !pb || !Number.isFinite(pa.x) || !Number.isFinite(pb.x)) continue;
+        const isLeft = a % 2 === 1 && a >= 23;
+        const isRight = a % 2 === 0 && a >= 23;
+        const isStanceLeg =
+          stanceSide && ((stanceSide === 'left' && isLeft) || (stanceSide === 'right' && isRight));
+        const vis = Math.min(pa.v ?? 1, pb.v ?? 1);
+        drawn.push({ A: map(pa), B: map(pb), vis, highlight: isStanceLeg && opts.highlightStance });
+      }
 
-    for (const d of drawn) {
-      ctx.strokeStyle = `rgba(9,11,15,${0.22 + 0.28 * d.vis})`;
-      ctx.lineWidth = (d.highlight ? 6 : 5) + 1.4;
-      ctx.beginPath();
-      ctx.moveTo(d.A.x, d.A.y);
-      ctx.lineTo(d.B.x, d.B.y);
-      ctx.stroke();
-    }
-    for (const d of drawn) {
-      const base = d.highlight ? sideColor[stanceSide] : '#eef2f7';
-      ctx.globalAlpha = 0.45 + 0.55 * d.vis;
-      ctx.strokeStyle = base;
-      ctx.lineWidth = d.highlight ? 4.2 : 2.8;
-      ctx.beginPath();
-      ctx.moveTo(d.A.x, d.A.y);
-      ctx.lineTo(d.B.x, d.B.y);
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-    }
-
-    // 关节
-    const joints = [LM.lShoulder, LM.rShoulder, LM.lElbow, LM.rElbow, LM.lWrist, LM.rWrist,
-      LM.lHip, LM.rHip, LM.lKnee, LM.rKnee, LM.lAnkle, LM.rAnkle, LM.lHeel, LM.rHeel, LM.lToe, LM.rToe];
-    for (const i of joints) {
-      const p = lm[i];
-      if (!p || !Number.isFinite(p.x)) continue;
-      const q = map(p);
-      const vis = p.v ?? 1;
-      const isKnee = i === LM.lKnee || i === LM.rKnee;
-      const isStanceKnee = isKnee && ((i === LM.lKnee && stanceSide === 'left') || (i === LM.rKnee && stanceSide === 'right'));
-      const rad = isKnee ? 4.4 : 2.9;
-      // 深色底盘：保证在亮背景上也看得见
-      ctx.fillStyle = 'rgba(9,11,15,.42)';
-      ctx.beginPath();
-      ctx.arc(q.x, q.y, rad + 1.6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = isStanceKnee ? sideColor[stanceSide] : `rgba(255,255,255,${0.55 + 0.45 * vis})`;
-      ctx.beginPath();
-      ctx.arc(q.x, q.y, rad, 0, Math.PI * 2);
-      ctx.fill();
-      if (isStanceKnee) {
-        ctx.strokeStyle = 'rgba(255,255,255,.55)';
-        ctx.lineWidth = 1;
+      for (const d of drawn) {
+        ctx.strokeStyle = `rgba(9,11,15,${0.22 + 0.28 * d.vis})`;
+        ctx.lineWidth = (d.highlight ? 6 : 5) + 1.4;
         ctx.beginPath();
-        ctx.arc(q.x, q.y, rad + 5, 0, Math.PI * 2);
+        ctx.moveTo(d.A.x, d.A.y);
+        ctx.lineTo(d.B.x, d.B.y);
         ctx.stroke();
       }
-      if (opts.focus === i) {
-        ctx.strokeStyle = 'rgba(127,178,255,.95)';
-        ctx.lineWidth = 1.6;
+      for (const d of drawn) {
+        const base = d.highlight ? sideColor[stanceSide] : '#eef2f7';
+        ctx.globalAlpha = 0.45 + 0.55 * d.vis;
+        ctx.strokeStyle = base;
+        ctx.lineWidth = d.highlight ? 4.2 : 2.8;
         ctx.beginPath();
-        ctx.arc(q.x, q.y, rad + 9, 0, Math.PI * 2);
+        ctx.moveTo(d.A.x, d.A.y);
+        ctx.lineTo(d.B.x, d.B.y);
         ctx.stroke();
-        ctx.fillStyle = 'rgba(127,178,255,.18)';
+        ctx.globalAlpha = 1;
+      }
+
+      // 关节
+      const joints = [
+        LM.lShoulder,
+        LM.rShoulder,
+        LM.lElbow,
+        LM.rElbow,
+        LM.lWrist,
+        LM.rWrist,
+        LM.lHip,
+        LM.rHip,
+        LM.lKnee,
+        LM.rKnee,
+        LM.lAnkle,
+        LM.rAnkle,
+        LM.lHeel,
+        LM.rHeel,
+        LM.lToe,
+        LM.rToe,
+      ];
+      for (const i of joints) {
+        const p = lm[i];
+        if (!p || !Number.isFinite(p.x)) continue;
+        const q = map(p);
+        const vis = p.v ?? 1;
+        const isKnee = i === LM.lKnee || i === LM.rKnee;
+        const isStanceKnee =
+          isKnee && ((i === LM.lKnee && stanceSide === 'left') || (i === LM.rKnee && stanceSide === 'right'));
+        const rad = isKnee ? 4.4 : 2.9;
+        // 深色底盘：保证在亮背景上也看得见
+        ctx.fillStyle = 'rgba(9,11,15,.42)';
         ctx.beginPath();
-        ctx.arc(q.x, q.y, rad + 9, 0, Math.PI * 2);
+        ctx.arc(q.x, q.y, rad + 1.6, 0, Math.PI * 2);
         ctx.fill();
+        ctx.fillStyle = isStanceKnee ? sideColor[stanceSide] : `rgba(255,255,255,${0.55 + 0.45 * vis})`;
+        ctx.beginPath();
+        ctx.arc(q.x, q.y, rad, 0, Math.PI * 2);
+        ctx.fill();
+        if (isStanceKnee) {
+          ctx.strokeStyle = 'rgba(255,255,255,.55)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(q.x, q.y, rad + 5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        if (opts.focus === i) {
+          ctx.strokeStyle = 'rgba(127,178,255,.95)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(q.x, q.y, rad + 9, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(127,178,255,.18)';
+          ctx.beginPath();
+          ctx.arc(q.x, q.y, rad + 9, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
-
     // 角度弧线：在关节处画出「两段肢体之间的夹角」，比只写一个数字直观
     if (opts.arcs && opts.arcFocus) {
       const tri = {
@@ -257,9 +285,10 @@ export function createRenderer(canvas) {
       }[opts.arcFocus];
       if (tri) {
         for (const side of ['left', 'right']) {
-          const idx = side === 'left'
-            ? { shoulder: LM.lShoulder, hip: LM.lHip, knee: LM.lKnee, ankle: LM.lAnkle, toe: LM.lToe }
-            : { shoulder: LM.rShoulder, hip: LM.rHip, knee: LM.rKnee, ankle: LM.rAnkle, toe: LM.rToe };
+          const idx =
+            side === 'left'
+              ? { shoulder: LM.lShoulder, hip: LM.lHip, knee: LM.lKnee, ankle: LM.lAnkle, toe: LM.lToe }
+              : { shoulder: LM.rShoulder, hip: LM.rHip, knee: LM.rKnee, ankle: LM.rAnkle, toe: LM.rToe };
           const A = lm[idx[tri[0]]];
           const B = lm[idx[tri[1]]];
           const C = lm[idx[tri[2]]];
@@ -315,7 +344,8 @@ export function createRenderer(canvas) {
     return map;
   }
 
-  const observer = new ResizeObserver(resize); observer.observe(canvas);
+  const observer = new ResizeObserver(resize);
+  observer.observe(canvas);
   resize();
   return { draw, resize, canvas, ctx, dispose: () => observer.disconnect() };
 }

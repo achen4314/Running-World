@@ -475,6 +475,8 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   $('#run-badge').textContent = `${SRC_LABEL[source] || source} · ${viewBadge(S.run)}`;
   renderViewSwitch();
   const tip = $('#run-tip');
+  tip.classList.toggle('demo-hint',source==='demo');
+  tip.textContent=source==='demo'?'点关节看曲线':'点画面上的关节切换曲线';
   tip.style.opacity = '1';
   clearTimeout(hintTimer);
   hintTimer = setTimeout(() => { if (tip) tip.style.opacity = '0'; }, 5200);
@@ -605,6 +607,7 @@ function drawRun() {
   const arcFocus = sag && ['knee', 'hip', 'ankle'].includes(joint) ? joint : null;
 
   r.lastMap = runRenderer.draw(fr, {
+    coach:r.source==='demo'?{frames:r.frames,ms:r.tMs,front:!sag}:null,
     video: useVideo ? runVideo : null,
     fit: r.fit,
     groundY: r.pre ? Math.max(r.pre.ground.left, r.pre.ground.right) + 0.012 : null,
@@ -1238,7 +1241,7 @@ function renderOnboard() {
     <div class="ob-head">三步看到自己的跑姿</div>
     <ol class="ob-list">
       <li><b>选数据来源</b>：手机拍一段（6–10 秒、全身入镜），或先用「示例」看看效果</li>
-      <li><b>看骨架和曲线</b>：点画面上的关节，曲线跟着换；按住曲线左右拖，视频会定格到那一帧</li>
+      <li><b>查看动作</b>　点关节切换曲线，左右拖动曲线逐帧查看。</li>
       <li><b>生成报告</b>：底部「报告」里有左右腿对照、风险点和接下来怎么练</li>
     </ol>
     <button class="btn block sm" id="ob-ok">知道了</button>`;
@@ -1664,6 +1667,7 @@ function openTest(id,replay=null) {
     $$('#test-src-row .chip-btn').forEach(b=>b.classList.remove('active'));
     loadTestFrames(replay.frames,def,null,replay);
   } else runTestDemo(id);
+  window.scrollTo({top:0,behavior:"instant"});
 }
 
 $('#test-back').addEventListener('click', () => {
@@ -1809,6 +1813,7 @@ function drawTest() {
     $$('.reps button').forEach((b,k)=>b.classList.toggle('current',i>=lift.reps[k].start&&i<=lift.reps[k].end));
   }
   testRenderer.draw(t.frames[i], {
+    coach:t.source==='demo'?{frames:t.frames,ms:t.tMs,id:t.active,front:TESTS.find(d=>d.id===t.active)?.view==='frontal'}:null,
     trail:lift?t.frames.slice(Math.max(0,i-20),i+1).map(f=>f.lm[15+lift.side]).filter(p=>p.v>.35):null,
     video: useVideo ? testVideo : null,
     fit: t.fit,
@@ -2067,6 +2072,7 @@ function drawCompareSide(side, renderer) {
   const st = cmpStanceAt(side, i);
   const ps = (side.result.load && side.result.load.perSide) || {};
   renderer.draw(fr, {
+    coach:String(side.rec?.id).startsWith('demo:')?{frames:side.frames,ms:fr.t-side.frames[0].t,front:side.rec.view==='frontal'}:null,
     fit: side.fit,
     stanceSide: st ? st.side : null,
     sideLoad: { left: ps.left && ps.left.kli, right: ps.right && ps.right.kli },
@@ -2533,6 +2539,8 @@ async function init() {
     clearTimeout(rt);
     rt = setTimeout(() => {
       if (S.run.frames) renderChart();
+      if (S.page === 'test' && S.test.active) drawTest();
+      if (S.page === 'run' && S.run.frames) drawRun();
       if (S.page === 'compare') drawCompare();
     }, 180);
   });
