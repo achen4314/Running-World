@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "cd ../.. && node --test tools/wechat/*test*"
+  },
+  "dependencies": {
+    "esbuild": "0.27.3",
+    "sharp": "^0.34.5"
+  }
+}

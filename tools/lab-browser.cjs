@@ -242,8 +242,8 @@ const { chromium } = require('playwright'),
     });
     assert.equal(
       await p.evaluate(async () => {
-        const cache = await caches.open('achen-studio-v4-10-1');
-        const assets = ['index.html', 'js/ui/lab.js', 'js/core/lab.js', 'css/lab.css'];
+        const cache = await caches.open('achen-studio-v4-10-2');
+        const assets = ['index.html', 'js/ui/lab.js', 'js/core/lab.js', 'css/lab.css', 'css/first.css', 'js/core/atlas-map.js'];
         return (await Promise.all(assets.map((path) => cache.match(new URL(path, location.href))))).every(
           (r) => r?.ok,
         );

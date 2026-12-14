@@ -1,6 +1,26 @@
-# Achen Running · 4.1.0
+# Running World · 4.1.0
 
 本地优先的跑步与动作分析工作台。访问仓库的默认分支 hawkin 获取开发版本。GitHub Pages 由单独的 gh-pages 分支发布，版本可能不同。
+
+## 微信小程序和网站
+
+[打开 Running World](https://achen4314.github.io/Running-World/?v=4102)。小程序和网站共用 `js/core/atlas-map.js` 的 30 个节点、关系及原项目的像素角色。启动进入运动图谱，下方可在图谱、跑步、测试、训练、报告、记录和我的之间切换。轻点角色进入功能，长按编辑或拖动布局，点击加号建立关联笔记。最近两类实测会出现在图上。
+
+在仓库根目录使用 Node 22 或更新版本构建小程序。
+
+```sh
+npm --prefix tools/wechat ci
+npm --prefix tools/wechat run build
+npm --prefix tools/wechat test
+```
+
+微信开发者工具打开 `miniprogram/`。构建会根据网站的动作库、运动分析引擎、图表及角色源文件生成 engine.js、shards.js 和 art 目录。仓库使用游客配置。如已在本机配置环境变量 `WX_APP_ID`，运行 `WX_PREVIEW_DIR="$HOME/Desktop/Running-World-小程序" npm --prefix tools/wechat run build` 可生成独立预览项目。全程保留请求域名校验。微信后台的 request 域名应与 `js/ui/cloud.js` 中的 Supabase 地址一致。
+
+- **训练与分析**　从图谱进入动作库或肌群，选择组合、计时、记录组次和休息。训练模板预览需确认后才会替换原计划。仅今日调整保留其余周期。个人中心的训练总结和评分趋势按周期和测量方式筛选。
+- **数据**　登录后主动上传、恢复快照。也可以在备份恢复页导出或读入 JSON。确认时检查范围。微信设备空间不足时保留本机旧数据。视频识别仅保存报告，不能通过备份还原原视频。网页已有的动捕帧保留在云端快照的 records 中。
+- **教练**　训练记录和计划草稿在本机解析。云端语义检索为单次可选项，需要用户登录、确认查询摘要，以及配置并部署带 `WECHAT_APP_ID` 的 `supabase/functions/achen`。未启用时使用本地教练。
+- **硬件验收**　开发者工具可检查图谱和主要页面。上架前请分别在支持微信视觉能力的 iOS 和 Android 手机上验证媒体授权、相册解码、机位、蓝牙心率、前后台恢复以及实拍测速。对照原始计时或标定设备验证，不用示例动画的数值推算真实精度。
+
 
 ## 4.1.0 版本说明
 

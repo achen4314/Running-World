@@ -1,0 +1,68 @@
+<view class="motion">
+  <view class="label">动作实验室<text class="small">跑姿 + 25 项测试</text></view>
+  <picker range="{{options}}" value="{{testIndex}}" bindchange="project" disabled="{{loading}}">
+    <view class="pick"><text>{{option.name}}</text><text>切换项目　⌄</text></view>
+  </picker>
+  <picker wx:if="{{!testIndex}}" range="{{presets}}" value="{{preset}}" bindchange="preset" disabled="{{loading}}">
+    <view class="pick lite">跑姿示例 · {{presets[preset]}}　⌄</view>
+  </picker>
+  <view class="help">{{option.cue}}</view>
+  <block wx:if="{{start}}">
+    <canvas type="2d" class="stage"></canvas>
+    <view class="play">
+      <button class="compact" bindtap="toggle">{{playing?'暂停':'播放'}}</button>
+      <slider class="slider" value="{{progress}}" min="0" max="1000" block-size="15" activeColor="#1f2236" backgroundColor="#d6cdb4" bindchange="scrub" />
+      <button class="compact" bindtap="slow">{{slow?'0.5×':'1×'}}</button>
+      <text class="clock">{{time}} / {{duration}} s</text>
+    </view>
+  </block>
+  <view class="box">
+    <view class="subtitle">视频姿态分析</view>
+    <view class="help">选择 30 秒内的单人原速视频。使用微信人体检测在本机提取关节，按上方所选项目分析。</view>
+    <view class="play">
+      <label class="param">身高 cm<input class="entry" type="number" maxlength="3" value="{{height}}" data-field="height" bindinput="field" disabled="{{loading}}"/></label>
+      <picker class="param" wx:if="{{!testIndex}}" range="{{views}}" value="{{viewIndex}}" bindchange="view" disabled="{{loading}}">机位<view class="entry">{{views[viewIndex]}}⌄</view></picker>
+    </view>
+    <block wx:if="{{detecting}}">
+      <view class="name">正在识别 · {{percent}}%</view>
+      <progress percent="{{percent}}" activeColor="#384470" backgroundColor="#d6cdb4" stroke-width="5"/>
+      <button class="btn cancel" bindtap="cancelVideo">取消识别</button>
+    </block>
+    <block wx:else>
+    <view class="play">
+      <button class="btn green" data-from="album" bindtap="chooseVideo" disabled="{{loading}}">从相册分析</button>
+      <button class="btn" data-from="camera" bindtap="chooseVideo" disabled="{{loading}}">拍摄并分析</button>
+    </view>
+    <view class="help">也可从微信聊天导入 JSON、MediaPipe、freeMoCap 或 33 点 CSV。</view>
+    <label class="param">文件无时间戳时使用的帧率 fps<input class="entry" type="digit" maxlength="6" value="{{fps}}" data-field="fps" bindinput="field" disabled="{{loading}}"/></label>
+    <view class="play">
+      <button class="btn" bindtap="pickFile" disabled="{{loading}}" loading="{{loading}}">导入动捕</button>
+      <button class="btn" bindtap="demo" disabled="{{loading}}">{{start?'重新示范':'查看示范'}}</button>
+    </view>
+    </block>
+    <view class="issue" wx:if="{{error}}">{{error}}</view>
+  </view>
+  <view class="card" wx:if="{{report}}">
+    <view class="band">{{origin}} · {{angle}}</view>
+    <view class="body">
+      <view class="subtitle">{{report.label}} · {{report.score}} 分</view>
+      <view class="small">{{report.frames}} 帧 · {{report.fps}} fps · {{report.heightCm}} cm</view>
+      <view class="help">{{summary}}</view>
+      <block wx:if="{{clip}}">
+        <button class="btn" bindtap="reviewClip">{{showClip?'关闭回看':'回看原视频'}}</button>
+        <video wx:if="{{showClip}}" class="replay" src="{{clip}}" object-fit="contain" controls></video>
+        <view class="help">仅保存分析摘要，原视频只在本次回看中使用。</view>
+      </block>
+      <block wx:if="{{chart.curves.length}}">
+        <view class="name">{{chart.title}}</view>
+        <view wx:for="{{chart.curves}}" wx:key="label">
+          <view class="small">{{item.label}}　{{item.lo}} 至 {{item.hi}} {{chart.unit}}</view>
+          <view class="bars"><view class="bar" wx:for="{{item.bars}}" wx:for-item="n" wx:key="index" style="height:{{n.height}}%"></view></view>
+        </view>
+      </block>
+      <view class="metric" wx:for="{{report.metrics}}" wx:key="label"><text>{{item.label}}</text><text class="number">{{item.value}} {{item.unit}}</text></view>
+      <button class="btn green" wx:if="{{report.source==='import'}}" disabled="{{saved}}" bindtap="save">{{saved?'已记录':'保存报告'}}</button>
+      <view class="small" wx:else>示例数据，仅供预览。</view>
+    </view>
+  </view>
+</view>

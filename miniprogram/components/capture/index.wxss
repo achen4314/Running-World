@@ -1,0 +1,461 @@
+.capture {
+  color: #171927;
+  margin: 48rpx 0 16rpx;
+  font-size: 28rpx;
+}
+.heading,
+.metric,
+.field,
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14rpx;
+}
+.heading {
+  font-weight: 900;
+  font-size: 35rpx;
+}
+.badge {
+  font-size: 23rpx;
+  color: #545043;
+  font-weight: 500;
+}
+.row {
+  margin: 22rpx 0;
+}
+.capture .btn {
+  border: 3rpx solid #171927;
+  border-radius: 5rpx;
+  background: #fffef7;
+  box-shadow: 3rpx 5rpx #171927;
+  flex: 1;
+  width: 100%;
+  margin: 0;
+  line-height: 1.4;
+  padding: 18rpx 4rpx;
+  min-height: 82rpx;
+  color: #171927;
+  font-size: 27rpx;
+  font-weight: 750;
+}
+.btn.green {
+  background: #c1f56e;
+}
+.btn.small {
+  font-size: 24rpx;
+}
+.btn.dark {
+  background: #24273a;
+  color: #fff;
+}
+.btn:active {
+  box-shadow: 0 1rpx #171927;
+  transform: translate(2rpx, 4rpx);
+}
+.btn.saved {
+  opacity: 0.64;
+}
+.capture .clear {
+  background: none;
+  font-size: 26rpx;
+  line-height: 2.6;
+  font-weight: 600;
+}
+.clear::after,
+.btn::after {
+  border: none;
+}
+.guide,
+.summary {
+  background: #fffdf6;
+  box-shadow: 4rpx 6rpx #171927;
+  border: 4rpx solid #171927;
+  border-radius: 5rpx;
+  overflow: hidden;
+}
+.copy,
+.fine {
+  font-size: 26rpx;
+  line-height: 1.6;
+}
+.guide .copy,
+.summary {
+  padding: 22rpx;
+}
+.clip {
+  background: #181c2a;
+  width: 100%;
+  height: 470rpx;
+  display: block;
+}
+.counter,
+.stamp {
+  font: 600 25rpx monospace;
+  text-align: center;
+  padding-top: 10rpx;
+}
+.field {
+  margin: 26rpx 0;
+  font-size: 26rpx;
+}
+.input {
+  width: 170rpx;
+  border: 3rpx solid;
+  border-radius: 4rpx;
+  background: #fffdf5;
+  padding: 15rpx;
+  text-align: center;
+}
+.metric {
+  padding: 8rpx 0;
+  font-size: 26rpx;
+}
+.number {
+  font-size: 32rpx;
+  font-weight: 900;
+}
+.summary .btn {
+  margin-top: 16rpx;
+}
+.fine {
+  font-size: 23rpx;
+  color: #625d52;
+  margin: 18rpx 0;
+}
+.scene {
+  position: relative;
+  height: 268rpx;
+  overflow: hidden;
+  background: linear-gradient(#68c3ff, #c4eeff 89%, #dafa92 89%, #dafa92 93%, #a1cf62 93%);
+  border-bottom: 4rpx solid;
+}
+.angle,
+.sun,
+.cloud,
+.camera,
+.lens,
+.line,
+.athlete,
+.face,
+.cap,
+.torso,
+.bar,
+.eye,
+.leg,
+.arm {
+  position: absolute;
+  box-sizing: border-box;
+}
+.angle {
+  top: 20rpx;
+  left: 22rpx;
+  font-size: 24rpx;
+  font-weight: 800;
+  color: #1b395c;
+}
+.sun {
+  width: 46rpx;
+  height: 46rpx;
+  background: #fff194;
+  top: 33rpx;
+  right: 8%;
+  border: 6rpx solid #fff8c8;
+}
+.cloud {
+  top: 90rpx;
+  left: 39%;
+  width: 74rpx;
+  height: 14rpx;
+  background: #fff;
+}
+.cloud:before {
+  content: "";
+  position: absolute;
+  bottom: 100%;
+  left: 16rpx;
+  width: 32rpx;
+  height: 15rpx;
+  background: #fff;
+}
+.line {
+  top: 61%;
+  left: 24%;
+  width: 32%;
+  border-top: 4rpx dashed #1e466f;
+}
+.camera {
+  top: 52%;
+  left: 14%;
+  width: 58rpx;
+  height: 44rpx;
+  background: #4c6488;
+  border: 6rpx solid;
+  box-shadow: inset 0 6rpx #9eb4cc;
+}
+.lens {
+  left: 100%;
+  top: 3rpx;
+  border: 5rpx solid #171927;
+  width: 20rpx;
+  height: 26rpx;
+  background: #c0f96b;
+}
+.camera:after,
+.camera:before {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 20rpx;
+  width: 6rpx;
+  height: 62rpx;
+  background: #171927;
+  transform-origin: top;
+  transform: rotate(16deg);
+}
+.camera:after {
+  transform: rotate(-16deg);
+}
+.jump .camera {
+  top: 67%;
+}
+.jump .camera:before,
+.jump .camera:after {
+  height: 23rpx;
+}
+.jump .line {
+  top: 74%;
+}
+.athlete {
+  width: 120rpx;
+  height: 160rpx;
+  bottom: 11%;
+  left: 61%;
+  animation: stride 1s ease-in-out infinite;
+}
+.face,
+.cap,
+.torso,
+.leg,
+.arm,
+.bar {
+  border: 6rpx solid #181c31;
+}
+.face {
+  width: 78rpx;
+  height: 70rpx;
+  left: 22rpx;
+  top: 11rpx;
+  background: #ffcd9d;
+  border-radius: 20rpx 22rpx 24rpx 14rpx;
+  box-shadow: inset -15rpx 8rpx #482a31;
+}
+.cap {
+  left: -18rpx;
+  top: -17rpx;
+  width: 89rpx;
+  height: 29rpx;
+  background: #ff7649;
+  border-radius: 18rpx 22rpx 1rpx 1rpx;
+  box-shadow: inset 0 6rpx #ffb651;
+}
+.eye {
+  left: 9rpx;
+  top: 17rpx;
+  width: 8rpx;
+  height: 12rpx;
+  background: #171927;
+  box-shadow: 19rpx 0 #171927;
+}
+.eye:after {
+  content: "";
+  position: absolute;
+  top: 17rpx;
+  left: 9rpx;
+  width: 12rpx;
+  height: 4rpx;
+  background: #171927;
+}
+.torso {
+  top: 71rpx;
+  left: 34rpx;
+  width: 55rpx;
+  height: 57rpx;
+  background: linear-gradient(#ff7249 45%, #fff4bf 45%, #fff4bf 64%, #ff7249 64%);
+  border-radius: 16rpx 15rpx 3rpx 4rpx;
+}
+.arm {
+  left: 25rpx;
+  top: 86rpx;
+  width: 49rpx;
+  height: 25rpx;
+  transform-origin: right;
+  border-radius: 12rpx;
+  background: linear-gradient(90deg, #ffce92 45%, #f86446 45%);
+  transform: rotate(-15deg);
+}
+.leg {
+  top: 115rpx;
+  left: 51rpx;
+  width: 24rpx;
+  height: 42rpx;
+  transform-origin: top;
+  background: #334669;
+  transform: rotate(-18deg);
+}
+.front {
+  transform: rotate(18deg);
+}
+.leg:after {
+  content: "";
+  position: absolute;
+  bottom: -10rpx;
+  right: -6rpx;
+  width: 25rpx;
+  height: 9rpx;
+  background: #ff7548;
+  border: 5rpx solid #171927;
+}
+.bar {
+  top: 87rpx;
+  left: 3rpx;
+  width: 43rpx;
+  height: 43rpx;
+  border-radius: 50%;
+  background: #fff5b2;
+  box-shadow: inset 0 0 0 9rpx #fb6045;
+}
+.jump .athlete {
+  animation: hop 1.8s infinite;
+}
+.speed .athlete {
+  animation: none;
+}
+.upper {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 126rpx;
+  transform-origin: 50% 90%;
+}
+.speed .upper {
+  animation: squat 2.6s ease-in-out infinite;
+}
+.boot,
+.shin,
+.thigh {
+  position: absolute;
+  box-sizing: border-box;
+  border: 5rpx solid #171927;
+}
+.boot {
+  bottom: 0;
+  left: 36rpx;
+  width: 34rpx;
+  height: 16rpx;
+  background: #ff7548;
+}
+.boot.rear {
+  left: 61rpx;
+}
+.shin,
+.thigh {
+  width: 22rpx;
+  height: 28rpx;
+  background: #334669;
+}
+.shin {
+  left: 49rpx;
+  bottom: 9rpx;
+  transform-origin: bottom center;
+  animation: knee 2.6s ease-in-out infinite;
+}
+.thigh {
+  left: 49rpx;
+  top: 111rpx;
+  transform-origin: top center;
+  animation: hip 2.6s ease-in-out infinite;
+}
+.speed .arm {
+  transform: rotate(4deg);
+}
+.speed .bar {
+  top: 76rpx;
+  left: 11rpx;
+}
+.cadence .leg {
+  animation: swing 0.75s infinite;
+}
+.cadence .front {
+  animation-delay: -0.375s;
+}
+.cadence .arm {
+  animation: pump 0.75s infinite;
+}
+@keyframes squat {
+  0%,
+  85%,
+  100% {
+    transform: translate(0, 0) rotate(0deg);
+  }
+  45% {
+    transform: translate(11rpx, 18rpx) rotate(-8deg);
+  }
+}
+@keyframes knee {
+  0%,
+  85%,
+  100% {
+    transform: rotate(0deg);
+  }
+  45% {
+    transform: rotate(-27deg);
+  }
+}
+@keyframes hip {
+  0%,
+  85%,
+  100% {
+    transform: translate(0, 0) rotate(0deg);
+  }
+  45% {
+    transform: translate(11rpx, 18rpx) rotate(55deg);
+  }
+}
+@keyframes hop {
+  0%,
+  25%,
+  78%,
+  100% {
+    transform: translateY(0);
+    animation-timing-function: ease-out;
+  }
+  51% {
+    transform: translateY(-58rpx);
+    animation-timing-function: ease-in;
+  }
+}
+@keyframes stride {
+  50% {
+    transform: translateY(-6rpx);
+  }
+}
+@keyframes swing {
+  0%,
+  100% {
+    transform: rotate(43deg);
+  }
+  50% {
+    transform: rotate(-38deg);
+  }
+}
+@keyframes pump {
+  0%,
+  100% {
+    transform: rotate(-33deg);
+  }
+  50% {
+    transform: rotate(31deg);
+  }
+}

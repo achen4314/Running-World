@@ -1,0 +1,96 @@
+<view class="lab">
+  <block wx:if="{{!detail}}">
+    <view class="row">
+      <text class="title">运动图表库</text><text class="tag">{{count}} 项</text>
+    </view>
+    <input class="input searchbox" value="{{q}}" placeholder="查找指标、编号、数据来源" bindinput="search" confirm-type="search"/>
+    <view class="row filters">
+      <button wx:for="{{groups}}" wx:key="key" class="control btn {{group===item.key?'active':''}}" data-key="{{item.key}}" bindtap="group">{{item.label}}</button>
+    </view>
+    <view class="empty" wx:if="{{!count}}">没有匹配的图表</view>
+    <button wx:for="{{list}}" wx:key="id" class="control line" data-id="{{item.id}}" bindtap="select">
+      <text class="tag">{{item.id}}</text>
+      <view class="grow"><view>{{item.title}}</view><view class="sub">{{item.subtitle}}</view></view>
+      <text>›</text>
+    </button>
+    <button wx:if="{{count>limit}}" class="control btn wide" bindtap="more">加载更多</button>
+  </block>
+  <block wx:elif="{{!source}}">
+    <view class="row">
+      <button class="control btn" bindtap="home">‹ 图表库</button>
+      <text class="tag">{{detail.id}}</text>
+    </view>
+    <view class="title">{{detail.title}}</view>
+    <view class="sub" wx:if="{{detail.note}}">{{detail.note}}</view>
+    <picker wx:if="{{raceDates.length>1}}" range="{{raceDates}}" value="{{raceIndex}}" bindchange="racePick"><view class="input">截至比赛日 {{raceDates[raceIndex]}} ▾</view></picker>
+    <view class="row filters wrap">
+      <button wx:for="{{detail.sources}}" wx:key="key" class="control btn primary" bindtap="edit" data-key="{{item.key}}">{{item.key==='sessions'?'去训练':'＋ '+item.name}}</button>
+    </view>
+    <view class="error" wx:if="{{error}}">{{error}}</view>
+    <view wx:elif="{{!panels.length}}" class="empty">暂无可绘制的数据，请补充上方记录。</view>
+    <view wx:else class="chart">
+      <picker wx:if="{{panels.length>1}}" range="{{panels}}" value="{{panel}}" bindchange="panelPick"><view class="input">{{panels[panel]}} ▾</view></picker>
+      <view wx:else class="caption">{{panels[panel]}}</view>
+      <picker wx:if="{{seriesLabels.length>1}}" range="{{seriesLabels}}" value="{{series}}" bindchange="seriesPick">
+        <view class="input">{{seriesLabels[series]}} {{unit}} ▾</view>
+      </picker>
+      <view wx:else class="sub">{{seriesLabels[series]}} {{unit}}</view>
+      <canvas wx:if="{{!plotError}}" class="plot" type="2d" id="lab-plot"/>
+      <view class="sub" wx:else>图形暂时不可用，可在下方查看各项数据。</view>
+      <view class="range">最小 {{minimum}}　最大 {{maximum}}</view>
+      <button wx:for="{{points}}" wx:key="key" class="control bar" bindtap="inspect" data-index="{{item.key}}">
+        <text class="label">{{item.label}}</text>
+        <view class="track">
+          <view class="axis" style="left:{{barBase}}%"></view>
+          <view class="fill {{item.negative?'neg':''}}" style="left:{{item.left}}%;width:{{item.span}}%"></view>
+        </view>
+        <text class="number">{{item.text}}</text>
+      </button>
+      <view class="sub">轻触数据行查看全部指标</view>
+      <view class="sub" wx:if="{{panelNote}}">{{panelNote}}</view>
+      <block wx:if="{{count>12}}">
+        <view class="range">{{from}}–{{to}} / {{count}}</view>
+        <view class="row filters">
+          <button class="control btn {{from===1?'muted':''}}" disabled="{{from===1}}" data-next="first" bindtap="turn">首批</button>
+          <button class="control btn {{from===1?'muted':''}}" disabled="{{from===1}}" data-next="prev" bindtap="turn">上一批</button>
+          <button class="control btn {{to===count?'muted':''}}" disabled="{{to===count}}" data-next="next" bindtap="turn">下一批</button>
+          <button class="control btn {{to===count?'muted':''}}" disabled="{{to===count}}" data-next="last" bindtap="turn">末批</button>
+        </view>
+      </block>
+    </view>
+  </block>
+  <block wx:else>
+    <view class="row">
+      <button class="control btn" bindtap="back">‹ {{detail.id}}</button>
+      <button class="control btn" wx:if="{{allowCSV}}" bindtap="mode">{{mode==='single'?'粘贴 CSV':'逐项填写'}}</button>
+    </view>
+    <view class="title">{{sourceTitle}}</view>
+    <view wx:if="{{hint}}" class="sub">{{hint}}</view>
+    <view class="sub" wx:if="{{local}}">专项记录保存在本机</view>
+    <block wx:if="{{mode==='single'}}">
+      <picker wx:if="{{allowCSV}}" mode="date" value="{{date}}" bindchange="changeDate"><view class="input">{{date}} ▾</view></picker>
+      <block wx:if="{{sampleCount}}">
+        <button class="control btn wide" bindtap="takeSamples">填入当天 {{sampleCount}} 条视频标记读数</button>
+        <view class="sub">{{source==='jump'?'核对当天仅包含 CMJ，再保存。':'核对动作和顺序，再填写对应参考速度。'}}</view>
+      </block>
+      <view wx:for="{{fields}}" wx:key="label" class="field">
+        <view>{{item.label}}</view>
+        <picker wx:if="{{item.options}}" range="{{item.options}}" data-i="{{index}}" value="{{choice[index]}}" bindchange="changeField"><view class="input">{{values[index]}} ▾</view></picker>
+        <textarea wx:else class="input text" maxlength="99999" auto-height placeholder="{{item.placeholder}}" data-i="{{index}}" value="{{values[index]}}" bindinput="changeField"/>
+      </view>
+    </block>
+    <block wx:else>
+      <view class="field">日期 YYYY-MM-DD<text wx:for="{{fields}}" wx:key="label">，{{item.label}}</text></view>
+      <view class="sub">每行一条记录，用英文逗号分列。多个数值用空格分隔。</view>
+      <textarea class="input csv" maxlength="99999" value="{{batch}}" placeholder="粘贴记录" bindinput="inputCSV"/>
+    </block>
+    <view class="error" wx:if="{{error}}">{{error}}</view>
+    <button class="control btn wide primary" bindtap="save">保存并查看图表</button>
+    <view class="caption" wx:if="{{recent.length}}">最近记录</view>
+    <view class="line" wx:for="{{recent}}" wx:key="i">
+      <view class="grow"><view>{{item.day}}</view><view class="sub">{{item.value}}</view></view>
+      <button class="control btn" wx:if="{{item.editable}}" bindtap="fill" data-i="{{item.i}}">编辑</button>
+      <button class="control btn" bindtap="remove" data-i="{{item.i}}">删除</button>
+    </view>
+  </block>
+</view>

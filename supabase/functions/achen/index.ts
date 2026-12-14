@@ -93,9 +93,14 @@ async function retrieve(body: any) {
 }
 Deno.serve(async (req) => {
   const origin = req.headers.get('origin') || '';
-  if (!origin || !origins.includes(origin)) return new Response(null, { status: 403 });
+  // Native wx.request supplies a WeChat page Referer. Account authentication
+  // below is mandatory for both clients. Only the coach is available natively.
+  const wxAppId = env('WECHAT_APP_ID') || '';
+  const native = !origin && /^wx[0-9a-f]{16}$/.test(wxAppId)
+    && (req.headers.get('referer') || '').startsWith('https://servicewechat.com/' + wxAppId + '/');
+  if (!native && (!origin || !origins.includes(origin))) return new Response(null, { status: 403 });
   const headers = {
-    'Access-Control-Allow-Origin': origin,
+    ...(!native && { 'Access-Control-Allow-Origin': origin }),
     Vary: 'Origin',
     'Access-Control-Allow-Headers': 'authorization, apikey, content-type',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
@@ -111,6 +116,7 @@ Deno.serve(async (req) => {
     const text = await req.text();
     if (text.length > 16000) return send({ error: '请求过长' }, 413);
     const body = JSON.parse(text);
+    if (native && body.action !== 'coach') return send({ error: '仅支持教练查询' }, 403);
     if (body.action === 'coach') {
       if (typeof body.question !== 'string' || !body.question.trim() || body.question.length > 500)
         return send({ error: '问题无效' }, 400);

@@ -1,0 +1,153 @@
+.gym {
+  margin: 24rpx 0;
+  background: #fffdf6;
+  color: #1d2031;
+  border: 4rpx solid #1d2031;
+  border-radius: 12rpx;
+  box-shadow: 5rpx 6rpx #1d2031;
+  overflow: hidden;
+  font-size: 27rpx;
+}
+.gym .control {
+  box-sizing: border-box;
+  margin: 0;
+  width: auto;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+  font-weight: 700;
+  line-height: 1.4;
+  color: inherit;
+  background: transparent;
+  transition: transform 0.1s;
+}
+.gym .control::after {
+  border: 0;
+}
+.gym .control:active {
+  transform: translateY(3rpx);
+}
+.gym .muted {
+  opacity: 0.45;
+}
+.gym .hero,
+.line,
+.bodies,
+.chips {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+}
+.gym .hero {
+  width: 100%;
+  text-align: left;
+  font-size: 35rpx;
+  font-weight: 900;
+  padding: 18rpx;
+  background: linear-gradient(125deg, #88cfff, #d2efff);
+  border-bottom: 9rpx solid #c4f979;
+}
+.hero .partner {
+  width: 108rpx;
+  height: 125rpx;
+}
+.small {
+  display: block;
+  font-size: 22rpx;
+  font-weight: 500;
+  line-height: 1.45;
+  color: #354359;
+  margin-top: 6rpx;
+}
+.gym .key {
+  display: block;
+  flex: none;
+  text-align: center;
+  padding: 16rpx;
+  background: #fffef7;
+  border: 3rpx solid #212338;
+  border-radius: 8rpx;
+  box-shadow: 2rpx 4rpx #212338;
+  font-weight: 700;
+  font-size: 25rpx;
+}
+.hero .key {
+  margin-left: auto;
+  font-size: 34rpx;
+}
+.gym .lime {
+  background: #bcf56e;
+}
+.picker {
+  padding: 20rpx;
+}
+.bodies {
+  justify-content: space-evenly;
+  text-align: center;
+  background: #eef5fe;
+  border-radius: 13rpx;
+  padding: 20rpx 0;
+  box-shadow: inset 0 0 0 2rpx #c9d4de;
+}
+.body {
+  position: relative;
+  width: 207rpx;
+  height: 387rpx;
+}
+.tile,
+.gym .zone {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.tile {
+  width: 9rpx;
+  height: 9rpx;
+  transition: color 0.14s;
+}
+.gym .zone {
+  min-width: 0;
+  min-height: 0;
+}
+.chips {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin: 22rpx 0;
+}
+.line {
+  justify-content: space-between;
+  margin: 20rpx 0;
+}
+.line .search {
+  min-width: 0;
+  flex: 1;
+  border: 2rpx solid #9d9e99;
+  border-radius: 7rpx;
+  padding: 14rpx;
+}
+.line .equipment {
+  max-width: 50%;
+  overflow-wrap: anywhere;
+}
+.chosen {
+  background: #e9f6d1;
+  padding: 12rpx 16rpx;
+  border-radius: 9rpx;
+}
+.gym .remove,
+.gym .name {
+  min-width: 0;
+  text-align: left;
+  word-break: break-word;
+  padding: 12rpx 0;
+}
+.row {
+  margin: 0;
+  border-top: 2rpx solid #dbdbc8;
+  padding: 12rpx 0;
+}
+.empty {
+  text-align: center;
+  color: #555;
+  padding: 40rpx 0;
+}

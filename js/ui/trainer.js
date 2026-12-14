@@ -193,7 +193,7 @@ export function showStudio(page, api) {
         exerciseId: m.id,
         exerciseName: m.name,
         setType,
-        ...linksFor(data.plan, localDay(Date.now()), m.id),
+        ...linksFor(data.plan, localDay(Date.now()), m.id, data.dayPlan),
         ...(sessionId ? { sessionId } : {}),
         reps: reps ? Number(reps) : null,
         kg: kg ? Number(kg) : null,

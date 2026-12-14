@@ -1,0 +1,53 @@
+<view class="activity">
+ <view class="title">运动记录<text class="mini">设备与活动</text></view>
+ <view class="line">
+  <button class="tab {{index===mode?'selected':''}}" wx:for="{{modes}}" wx:key="*this" bindtap="mode" data-mode="{{index}}" disabled="{{busy||phase!==''}}">{{item}}</button>
+ </view>
+ <block wx:if="{{mode===0}}">
+  <view class="hint">在微信聊天中选择 FIT、GPX 或 TCX，最多 16 MB。保存分段和逐秒数据，忽略原始坐标。</view>
+  <button class="action" loading="{{busy}}" disabled="{{busy}}" bindtap="pick">选择活动文件</button>
+ </block>
+ <block wx:elif="{{mode===1}}">
+  <label class="cell">活动名称<input class="field" value="{{name}}" maxlength="30" data-field="name" bindinput="field"/></label>
+  <view class="line">
+   <picker class="cell" mode="date" end="{{today}}" value="{{day}}" data-field="day" bindchange="field">活动日期<view class="field">{{day}} ⌄</view></picker>
+   <picker class="cell" mode="time" value="{{time}}" data-field="time" bindchange="field">开始时间<view class="field">{{time}} ⌄</view></picker>
+  </view>
+  <view class="line">
+   <label class="cell">分钟<input class="field" type="number" maxlength="4" value="{{min}}" placeholder="0" data-field="min" bindinput="field"/></label>
+   <label class="cell">秒<input class="field" type="number" maxlength="2" value="{{sec}}" placeholder="0–59" data-field="sec" bindinput="field"/></label>
+  </view>
+  <view class="line">
+   <label class="cell">距离 km<input class="field" type="digit" maxlength="8" value="{{km}}" placeholder="选填" data-field="km" bindinput="field"/></label>
+   <label class="cell">平均心率 bpm<input class="field" type="number" maxlength="3" value="{{hr}}" placeholder="选填" data-field="hr" bindinput="field"/></label>
+  </view>
+  <button class="action" bindtap="check">核对记录</button>
+ </block>
+ <block wx:else>
+  <view class="hint">佩戴蓝牙心率带，选择设备后开始记录。请保持页面在前台，离开时会结束本次采集。</view>
+  <view wx:if="{{phase}}">
+   <view class="meter">
+    <view>{{phase}}</view>
+    <view class="pulse">{{live}} <text class="unit">bpm</text></view>
+    <view>{{elapsed}}</view>
+   </view>
+   <button class="action" wx:for="{{devices}}" wx:key="index" data-index="{{index}}" bindtap="connect">{{item.name}}　›</button>
+   <button class="action" bindtap="stop">{{live==='—'?'取消':'结束采集'}}</button>
+  </view>
+  <button wx:else class="action" bindtap="scan">搜索心率带</button>
+ </block>
+ <view class="issue" wx:if="{{error}}">{{error}}</view>
+ <view class="card" wx:if="{{preview}}">
+  <view class="headline">{{preview.name}}</view>
+  <view class="mini">{{preview.at}}</view>
+  <view class="stats">
+   <view>{{preview.duration}}<view class="mini">时长</view></view>
+   <view wx:if="{{preview.km}}">{{preview.km}}<view class="mini">公里</view></view>
+   <view wx:if="{{preview.hr}}">{{preview.hr}}<view class="mini">平均心率</view></view>
+  </view>
+  <view class="mini" wx:if="{{preview.splits}}">{{preview.splits}} 个分段</view>
+  <view class="mini" wx:if="{{preview.channels}}">{{preview.channels}}</view>
+  <view class="mini" wx:if="{{preview.notice}}">{{preview.notice}}</view>
+  <button class="action green" bindtap="save" disabled="{{saved||busy}}">{{saved?'已提交':'保存活动'}}</button>
+ </view>
+</view>

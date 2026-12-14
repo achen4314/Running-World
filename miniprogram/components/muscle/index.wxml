@@ -1,0 +1,28 @@
+<view class="gym">
+ <button class="control hero" bindtap="toggle" aria-expanded="{{open}}"><image class="partner" src="/art/kit3.png" mode="aspectFit"/><view>肌群训练<text class="small">选择肌群，组合动作</text></view><text class="key">{{open?'−':'＋'}}</text></button>
+ <view class="picker" wx:if="{{open}}">
+  <view class="bodies">
+   <view wx:for="{{figures}}" wx:key="label" wx:for-item="fig">
+    <view class="body" aria-label="{{fig.label}}肌群">
+     <view class="tile" wx:for="{{fig.layers}}" wx:key="id" style="color:{{item.part===part?'#adef44':item.color}};box-shadow:{{item.shadow}}"></view>
+     <button class="control zone" wx:for="{{fig.zones}}" wx:key="id" style="{{item.style}}" data-part="{{item.part}}" bindtap="pickPart" aria-label="{{fig.label}}{{item.label}}"></button>
+    </view>
+    <text class="small">{{fig.label}}</text>
+   </view>
+  </view>
+  <view class="chips"><button wx:for="{{parts}}" wx:key="key" data-part="{{item.key}}" class="control key {{part===item.key?'lime':''}}" bindtap="pickPart">{{item.name}}</button></view>
+  <view class="line"><input class="search" value="{{q}}" placeholder="搜索动作或肌群" bindinput="search"/><picker class="equipment" value="{{gear}}" range="{{gears}}" bindchange="equipment"><view class="key">{{gears[gear]}} ▾</view></picker></view>
+  <view class="line"><text>{{heading}} · {{count}} 项</text><button class="control key {{canAdd?'':'muted'}}" bindtap="auto" disabled="{{!canAdd}}">智能组合 ＋</button></view>
+  <view class="chosen" wx:if="{{picked.length}}">
+   <text class="small">已选 {{picked.length}} / 6</text>
+   <button class="control remove" wx:for="{{picked}}" wx:key="id" data-id="{{item.id}}" bindtap="add">{{index+1}}　{{item.name}}　×</button>
+   <view class="line"><button class="control key" bindtap="clear">清空</button><button class="control key lime" bindtap="train">▶ 开始训练 · {{picked.length}} 项</button></view>
+  </view>
+  <view wx:if="{{!count}}" class="empty">试试其他器械或关键词</view>
+  <view wx:for="{{rows}}" wx:key="id" class="line row">
+   <button class="control name" data-id="{{item.id}}" bindtap="train">{{item.name}}<text class="small">{{item.cue}} · 开练 ›</text></button>
+   <button class="control key {{item.selected?'lime':(picked.length>=6?'muted':'')}}" data-id="{{item.id}}" bindtap="add" disabled="{{!item.selected && picked.length>=6}}">{{item.selected?'移除':'＋ 加入'}}</button>
+  </view>
+  <button class="control key" wx:if="{{count>rows.length}}" bindtap="more">加载更多</button>
+ </view>
+</view>

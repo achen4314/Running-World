@@ -1,0 +1,38 @@
+<view class="live">
+ <view class="title">实时杠铃测速<text class="badge">后置相机</text></view>
+ <block wx:if="{{phase==='idle'||phase==='asking'}}">
+  <view class="guide">正侧面固定手机，镜头对准杠铃行程中点。近侧圆片外缘要清晰，全程留在画面内。</view>
+  <label class="row">实测圆片外径 · cm<input class="input" type="digit" maxlength="5" value="{{diameter}}" placeholder="如 45" bindinput="edit" disabled="{{phase==='asking'}}"/></label>
+  <button class="btn green" bindtap="open" disabled="{{phase==='asking'}}" loading="{{phase==='asking'}}">打开相机</button>
+  <view class="issue" wx:if="{{error}}">{{error}}</view>
+  <button wx:if="{{settings}}" class="btn" bindtap="permissions">打开权限设置</button>
+ </block>
+ <block wx:elif="{{phase==='review'}}">
+  <view class="card">
+   <view class="sub">{{result.diameterCm}} cm · {{result.frames}} 帧 · {{result.fps}} fps</view>
+   <view class="row" wx:for="{{result.metrics}}" wx:key="label">{{item.label}}<text>{{item.value}} {{item.unit}}</text></view>
+   <view class="row rep" wx:for="{{result.reps}}" wx:key="index">
+    <text>第 {{item.index}} 次</text><text>{{item.cm}} cm</text><text>{{item.seconds}} s</text><text>{{item.speed}} m/s</text>
+   </view>
+  </view>
+  <view class="row">
+   <button class="btn" bindtap="reset">再测一组</button>
+   <button class="btn green" disabled="{{saved}}" bindtap="save">{{saved?'已提交':'保存测量'}}</button>
+  </view>
+ </block>
+ <block wx:else>
+  <view class="guide">{{status}}<text wx:if="{{fps}}"> · {{fps}} fps</text></view>
+  <view class="lens" style="width:{{width}}rpx;height:{{height}}rpx">
+   <camera class="native" device-position="back" flash="off" frame-size="medium" bindinitdone="init" bindstop="stopped" binderror="failed" bindtap="select"></camera>
+   <cover-view wx:if="{{ring}}" class="ring" bindtap="select" style="left:{{ring.left}}px;top:{{ring.top}}px;width:{{ring.diameter}}px;height:{{ring.diameter}}px"></cover-view>
+  </view>
+  <view class="feedback" wx:if="{{feedback}}">{{feedback}}</view>
+  <view class="row">
+   <button class="btn" bindtap="close">{{phase==='record'?'放弃本组':'关闭'}}</button>
+   <button wx:if="{{phase==='record'}}" class="btn green" bindtap="finish">结束采集</button>
+   <button wx:else class="btn green" disabled="{{!ready||phase==='count'}}" bindtap="start">开始采集</button>
+  </view>
+  <view class="sub">绿环须贴合外缘，可重新点选。倒计时 3 秒，采集最长 30 秒。每次上升后在顶端停稳。</view>
+ </block>
+ <view class="sub">按圆片尺寸和到帧时间估算垂直向心均速。只保存测量摘要。</view>
+</view>

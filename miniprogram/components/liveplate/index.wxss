@@ -1,0 +1,111 @@
+.live {
+  color: #171927;
+  font-size: 27rpx;
+  margin: 38rpx 0;
+}
+.title,
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14rpx;
+  font-weight: 700;
+}
+.title {
+  font-size: 34rpx;
+  font-weight: 900;
+}
+.badge,
+.sub,
+.guide {
+  font-size: 24rpx;
+  color: #535347;
+  line-height: 1.6;
+  font-weight: 500;
+}
+.guide {
+  margin: 18rpx 0;
+  font-size: 26rpx;
+}
+.sub {
+  margin-top: 16rpx;
+}
+.live .btn,
+.input,
+.card {
+  border: 3rpx solid #171927;
+  background: #fffef7;
+  color: #171927;
+  box-sizing: border-box;
+  border-radius: 6rpx;
+}
+.card {
+  padding: 4rpx 26rpx 11rpx;
+  margin-top: 19rpx;
+}
+.card .row {
+  padding: 16rpx 0;
+  border-bottom: 1rpx solid #ccc5ad;
+}
+.card .rep {
+  font-size: 23rpx;
+  font-weight: 500;
+}
+.input {
+  width: 192rpx;
+  height: 74rpx;
+  padding: 0 18rpx;
+  text-align: right;
+}
+.live .btn {
+  margin: 20rpx 0 0;
+  flex: 1;
+  width: 100%;
+  line-height: 1.35;
+  font-size: 28rpx;
+  font-weight: 800;
+  box-shadow: 4rpx 6rpx #171927;
+  padding: 20rpx 5rpx;
+}
+.btn::after {
+  border: none;
+}
+.live .green {
+  background: #c1f56e;
+}
+.live .btn[disabled] {
+  background: #eee8d7;
+  color: #797566;
+}
+.btn:active {
+  box-shadow: 1rpx 2rpx #171927;
+  transform: translateY(3rpx);
+}
+.lens {
+  position: relative;
+  max-width: 100%;
+  overflow: hidden;
+  background: #171927;
+  margin: 0 auto;
+}
+.native {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.ring {
+  position: absolute;
+  border: 3px solid #42ffa4;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.feedback {
+  font-size: 34rpx;
+  text-align: center;
+  font-weight: 850;
+  margin-top: 18rpx;
+}
+.issue {
+  color: #9a2f1d;
+  margin-top: 20rpx;
+}

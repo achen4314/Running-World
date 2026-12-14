@@ -1,0 +1,58 @@
+<view class="capture">
+  <view class="heading">拍摄与测量 <text class="badge">手动标记</text></view>
+  <view class="row">
+    <button class="btn {{item.kind===profile.kind?'green':''}}" wx:for="{{profiles}}" wx:key="kind" data-index="{{index}}" bindtap="mode">{{item.short}}</button>
+  </view>
+  <view wx:if="{{!path}}" class="guide">
+    <view class="scene {{profile.kind}}">
+      <view class="sun"></view><view class="cloud"></view>
+      <view class="camera"><view class="lens"></view></view>
+      <view class="line"></view>
+      <view class="athlete">
+        <block wx:if="{{profile.kind==='speed'}}">
+          <view class="boot"></view><view class="boot rear"></view>
+          <view class="shin"></view><view class="thigh"></view>
+        </block>
+        <block wx:else><view class="leg rear"></view><view class="leg front"></view></block>
+        <view class="upper">
+        <view class="torso"></view><view class="arm"></view>
+        <view class="face"><view class="eye"></view><view class="cap"></view></view>
+        <view wx:if="{{profile.kind==='speed'}}" class="bar"></view>
+        </view>
+      </view>
+      <text class="angle">正侧面</text>
+    </view>
+    <view class="copy">{{profile.setup}}</view>
+  </view>
+  <block wx:else>
+    <video id="rw-replay" class="clip" src="{{path}}" object-fit="contain" controls="{{false}}" show-center-play-btn="{{false}}" bindloadedmetadata="metadata" bindtimeupdate="clock" bindplay="onPlay" bindpause="onPause" bindended="onEnd" binderror="failed" />
+    <view class="counter">{{time}} / {{total}} 秒</view>
+    <slider min="0" max="{{duration || 1}}" step="1" value="{{cursor}}" block-size="18" activeColor="#1d2135" backgroundColor="#cdcabd" bindchange="scrub" />
+    <view class="row">
+      <button class="btn small" data-step="-50" bindtap="nudge">−0.05s</button>
+      <button class="btn small dark" bindtap="toggle">{{playing?'暂停':'播放'}}</button>
+      <button class="btn small" bindtap="rate">{{slow?'0.5×':'1×'}}</button>
+      <button class="btn small" data-step="50" bindtap="nudge">+0.05s</button>
+    </view>
+    <view class="copy">{{profile.tip}}</view>
+    <view class="row">
+      <button class="btn" data-key="a" bindtap="mark">{{profile.start}}<view class="stamp">{{aText}} s</view></button>
+      <button class="btn" data-key="b" bindtap="mark">{{profile.end}}<view class="stamp">{{bText}} s</view></button>
+    </view>
+    <view class="field" wx:if="{{profile.field}}">
+      <text>{{profile.field}}</text>
+      <input class="input" type="{{profile.kind==='speed'?'digit':'number'}}" maxlength="6" value="{{field}}" placeholder="{{profile.example}}" bindinput="input" />
+    </view>
+    <view class="copy" wx:if="{{hint}}">{{hint}}</view>
+    <view class="summary" wx:if="{{result}}">
+      <view class="metric" wx:for="{{result.metrics}}" wx:key="label">{{item.label}}<text class="number">{{item.value}} {{item.unit}}</text></view>
+      <button class="btn green {{saved?'saved':''}}" disabled="{{saved}}" bindtap="save">{{saved?'已记录':'保存测量'}}</button>
+    </view>
+    <view class="fine">按标记时间估算，仅适用原速视频。刻度为定位参考，画面受视频帧率与播放器影响。</view>
+  </block>
+  <view class="row">
+    <button class="btn dark" disabled="{{loading}}" data-from="camera" bindtap="choose">{{path?'重拍':'拍摄视频'}}</button>
+    <button class="btn" disabled="{{loading}}" data-from="album" bindtap="choose">从相册选</button>
+  </view>
+  <button wx:if="{{path}}" class="clear" bindtap="reset">结束回看</button>
+</view>

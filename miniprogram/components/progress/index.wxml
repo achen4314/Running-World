@@ -1,0 +1,89 @@
+<view class="progress">
+ <view class="tabs">
+  <button class="btn tab {{selected==='summary'?'on':''}}" data-target="summary" bindtap="section">训练总结</button>
+  <button class="btn tab {{selected==='trend'?'on':''}}" data-target="trend" bindtap="section">评分趋势</button>
+ </view>
+ <view class="period">
+  <button wx:for="{{ranges}}" wx:key="days" data-days="{{item.days}}" class="btn slice {{range===item.days?'on':''}}" bindtap="period">{{item.title}}</button>
+ </view>
+ <view class="card">
+  <block wx:if="{{selected==='summary'}}">
+   <view class="stats">
+    <view wx:for="{{stats}}" wx:key="label" class="stat">
+     <text class="sub">{{item.label}}</text>
+     <view><text class="num">{{item.value}}</text> {{item.unit}}</view>
+    </view>
+   </view>
+   <view wx:if="{{activeDays}}" class="row heading">
+    <text>{{range?'每日趋势':'运动日趋势'}}</text>
+    <picker range="{{chartNames}}" value="{{chartKey}}" bindchange="chooseMetric"><view class="choice">{{label}} · {{unit}} ▾</view></picker>
+   </view>
+   <view wx:else class="empty">
+    <image class="avatar" src="/art/train.png" mode="aspectFit"/>
+    <view>本期还没有训练或活动</view>
+    <view class="row actions">
+     <button class="btn lime" bindtap="go" data-id="train">今日训练</button>
+     <button class="btn" bindtap="go" data-id="activity">导入活动</button>
+    </view>
+   </view>
+  </block>
+  <block wx:elif="{{comparison}}">
+   <picker range="{{groups}}" value="{{comparison.groupIndex}}" bindchange="chooseGroup"><view class="choice project">{{groups[comparison.groupIndex]}} ▾</view></picker>
+   <view class="row heading">
+    <text>{{comparison.count}} 次记录</text>
+    <picker class="metric" range="{{comparison.metricNames}}" value="{{comparison.metricIndex}}" bindchange="chooseMetric"><view class="choice">{{comparison.metricNames[comparison.metricIndex]}} ▾</view></picker>
+   </view>
+   <view class="featured">
+    <view>
+     <text class="caption">最近一次</text>
+     <view><text class="big">{{comparison.latest}}</text> {{comparison.unit}}</view>
+    </view>
+    <view wx:if="{{comparison.count>1}}" class="right">
+     <text class="caption">较期初 {{comparison.baseline}} {{comparison.unit}}</text>
+     <view class="delta">{{comparison.change}} {{comparison.unit}}</view>
+    </view>
+    <image wx:else class="avatar" src="/art/report.png" mode="aspectFit"/>
+   </view>
+  </block>
+  <view wx:else class="empty">
+   <image class="avatar" src="/art/test.png" mode="aspectFit"/>
+   <view>本期还没有实测报告</view>
+   <view class="row actions">
+    <button class="btn lime" bindtap="go" data-id="test">动作测试</button>
+    <button class="btn" bindtap="go" data-id="run">跑姿分析</button>
+   </view>
+  </view>
+  <block wx:if="{{chart}}">
+   <view class="plot">
+    <view class="baseline" style="bottom:{{chart.zero}}%"></view>
+    <button wx:for="{{chart.bars}}" wx:key="index" bindtap="select" data-index="{{index}}" class="btn column {{chart.active===index?'selected':''}}" aria-label="{{item.label}}，{{item.number}}">
+     <view class="bar {{item.negative?'neg':''}}" style="height:{{item.height}}%;bottom:{{item.bottom}}%"></view>
+    </button>
+   </view>
+   <view class="row sub"><text>{{chart.first}}</text><text wx:if="{{chart.bars.length>1}}">{{chart.last}}</text></view>
+   <view class="row cursor">
+    <button class="btn square {{!chart.active?'end':''}}" bindtap="move" data-step="-1" disabled="{{!chart.active}}" aria-label="前一项">‹</button>
+    <text>{{detail}}</text>
+    <button class="btn square {{chart.active+1===chart.bars.length?'end':''}}" bindtap="move" data-step="1" disabled="{{chart.active+1===chart.bars.length}}" aria-label="后一项">›</button>
+   </view>
+   <view wx:if="{{chart.pages>1}}" class="row nav">
+    <button class="btn {{chart.offset+1===chart.pages?'end':''}}" bindtap="turn" data-step="1" disabled="{{chart.offset+1===chart.pages}}">更早</button>
+    <text class="sub">{{chart.offset+1}} / {{chart.pages}}</text>
+    <button class="btn {{!chart.offset?'end':''}}" bindtap="turn" data-step="-1" disabled="{{!chart.offset}}">更近</button>
+   </view>
+   <block wx:if="{{selected==='summary'}}">
+    <view class="sub" wx:if="{{chartKey===2}}">训练量按各组重量 × 次数累加，含负重热身组。</view>
+    <view class="item row" wx:for="{{items}}" wx:key="index"><text>{{item.name}}</text><text class="sub right">{{item.text}}</text></view>
+    <view wx:if="{{!items.length}}" class="sub">当天没有训练或活动记录</view>
+    <button class="btn link" data-id="me" bindtap="go">{{rest?'另有 '+rest+' 条 · ':''}}历史记录 ›</button>
+   </block>
+   <block wx:else>
+    <view wx:if="{{comparison.count===1}}" class="sub">用相同机位和方法再测一次，即可查看变化。</view>
+    <view class="row actions">
+     <button class="btn" bindtap="go" data-id="report">分析报告</button>
+     <button class="btn lime" bindtap="go" data-id="{{comparison.next}}">再次测量</button>
+    </view>
+   </block>
+  </block>
+ </view>
+</view>

@@ -2,79 +2,7 @@ import {charts,legacy} from '../core/lab-data.js';
 import {catalog} from '../core/training.js';
 import {openGuide} from './journey.js';
 import {pixel,partner,character} from './pixels.js';
-const base = [
-  ['run', '跑姿分析', 48, 44, 49, 42, 0],
-  ['camera', '拍摄视频', 30, 25, 23, 27, 0],
-  ['video', '导入视频', 14, 33, 15, 42, 0],
-  ['import', '导入动捕', 12, 15, 13, 11, 0],
-  ['tips', '拍摄指南', 38, 9, 40, 10, 0],
-  ['demo', '示例跑姿', 23, 49, 37, 56, 0],
-  ['test', '动作测试', 72, 31, 73, 26, 1],
-  ['squat', '过头深蹲', 63, 12, 65, 9, 1],
-  ['posture', '站立体态', 80, 9, 87, 10, 1],
-  ['balance', '单腿站立', 90, 23, 88, 39, 1],
-  ['calf', '提踵测试', 89, 40, 70, 50, 1],
-  ['strength', '力量分析', 77, 64, 77, 70, 2],
-  ['press', '哑铃推举', 91, 57, 90, 57, 2],
-  ['curl', '哑铃弯举', 90, 78, 88, 85, 2],
-  ['row', '哑铃划船', 74, 87, 68, 91, 2],
-  ['report', '分析报告', 45, 75, 44, 77, 3],
-  ['compare', '两次对比', 58, 61, 56, 63, 3],
-  ['profile', '个人中心', 56, 90, 44, 93, 3],
-  ['me', '历史记录', 22, 71, 17, 68, 4],
-  ['calendar', '训练日历', 10, 59, 13, 56, 4],
-  ['trend', '评分趋势', 11, 86, 14, 86, 4],
-  ['backup', '备份恢复', 32, 90, 29, 94, 4],
-  ['train', '今日训练', 35, 59, 36, 64, 5],
-  ['library', '动作库', 35, 40, 34, 38, 5],
-  ['plan', '训练计划', 27, 80, 23, 77, 5],
-  ['summary', '训练总结', 44, 91, 56, 85, 5],
-  ['learn', '运动科学', 57, 25, 56, 23, 6],
-  ['coach', '智能教练', 64, 44, 61, 36, 6],
-  ['activity', '运动导入', 20, 10, 26, 18, 6],
-  ['cloud', '账号同步', 66, 77, 58, 74, 6],
-];
-const links = [
-  [0, 1],
-  [0, 2],
-  [0, 4],
-  [0, 5],
-  [0, 6],
-  [0, 15],
-  [0, 16],
-  [0, 18],
-  [1, 2],
-  [1, 3],
-  [1, 4],
-  [2, 3],
-  [2, 5],
-  [6, 7],
-  [6, 8],
-  [6, 9],
-  [6, 10],
-  [6, 11],
-  [6, 16],
-  [7, 8],
-  [9, 10],
-  [11, 12],
-  [11, 13],
-  [11, 14],
-  [11, 15],
-  [11, 16],
-  [12, 13],
-  [13, 14],
-  [15, 16],
-  [15, 17],
-  [15, 18],
-  [16, 18],
-  [18, 19],
-  [18, 20],
-  [18, 21],
-  [19, 20],
-  [20, 21],
-  [5, 18],
-];
-const groups = [0, 6, 11, 15, 18, 22, 26];
+import {base,groups,edges as mapEdges} from '../core/atlas-map.js';
 const paths = {
   search: 'M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
   menu: 'M3 4h18v16H3zM9 4v16',
@@ -90,24 +18,7 @@ const icon = (k) =>
 let observer;
 export function atlas(root, visit, theme, info, records = []) {
   const nodes = base.map((n) => n.slice()),
-    edges = links.concat([
-      [22, 0],
-      [22, 23],
-      [22, 24],
-      [22, 25],
-      [22, 18],
-      [22, 15],
-      [23, 11],
-      [23, 6],
-      [24, 25],
-      [26, 27],
-      [26, 6],
-      [26, 0],
-      [27, 15],
-      [28, 3],
-      [28, 18],
-      [29, 17],
-    ]);
+    edges = mapEdges.slice();
   const config = JSON.parse(localStorage.getItem('achen.graph') || '{"notes":[],"styles":{}}');
   const save = () => localStorage.setItem('achen.graph', JSON.stringify(config));
   const safe = (x) => String(x).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
@@ -140,7 +51,8 @@ export function atlas(root, visit, theme, info, records = []) {
       base[parent][6],
     ]);
   });
-  const compact = innerWidth < 700;
+  const narrow = () => innerWidth < 700 || innerHeight < 500;
+  const compact = narrow();
   const prefs = JSON.parse(localStorage.getItem('achen.journey') || '{}');
   const team = nodes.map(([id],i)=> config.simple && i ? '' : character(id));
   const focusIds = new Set([prefs.focus || 'run', 'coach', 'train', 'profile','plan','me','report']);
@@ -326,7 +238,11 @@ export function atlas(root, visit, theme, info, records = []) {
     orbs.forEach((b, k) => (b.hidden = !adjacent.has(k)));
     settle();
   }
-  observer = new ResizeObserver(layout);
+  observer = new ResizeObserver(() => {
+    if (!net.isConnected || !field.clientWidth) return;
+    if (compact !== narrow()) { cancelAnimationFrame(raf); again(); return; }
+    layout();
+  });
   observer.observe(field);
   layout();
   function transform() {

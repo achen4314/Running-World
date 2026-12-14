@@ -1,0 +1,246 @@
+.progress {
+  margin: 32rpx 0;
+  color: #191927;
+  font-size: 27rpx;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+.row,
+.tabs,
+.period,
+.featured {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14rpx;
+}
+.progress .btn,
+.choice,
+.card {
+  box-sizing: border-box;
+  border: 3rpx solid #191927;
+  background: #fffdf6;
+  border-radius: 8rpx;
+  box-shadow: 3rpx 4rpx #191927;
+}
+.progress .btn,
+.choice {
+  display: block;
+  font-size: 26rpx;
+  font-weight: 680;
+  text-align: center;
+  line-height: 1.4;
+  padding: 17rpx 13rpx;
+  color: #191927;
+  width: auto;
+  margin: 0;
+  transition:
+    transform 0.12s,
+    box-shadow 0.12s;
+}
+.progress .btn::after {
+  border: none;
+}
+.progress .btn:active,
+.choice:active {
+  transform: translate(2rpx, 3rpx);
+  box-shadow: none;
+}
+.progress .tab,
+.progress .slice,
+.actions .btn {
+  flex: 1;
+}
+.progress .tab {
+  font-weight: 850;
+  font-size: 31rpx;
+  padding: 19rpx 0;
+}
+.progress .tab.on,
+.progress .lime {
+  background: #bdf46b;
+}
+.period {
+  margin: 23rpx 0 18rpx;
+  padding: 6rpx;
+  background: #e3dece;
+  border-radius: 9rpx;
+  gap: 4rpx;
+}
+.progress .slice,
+.progress .link {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 15rpx 6rpx;
+}
+.progress .slice.on {
+  color: #fffdf6;
+  background: #272b40;
+}
+.card {
+  padding: 24rpx;
+  border-width: 4rpx;
+  box-shadow: 5rpx 6rpx #191927;
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  row-gap: 20rpx;
+  padding-bottom: 20rpx;
+  border-bottom: 2rpx solid #e2ddd0;
+}
+.stat {
+  font-size: 21rpx;
+  word-break: break-all;
+}
+.sub {
+  font-size: 23rpx;
+  color: #555567;
+  line-height: 1.5;
+  font-weight: 500;
+}
+.num,
+.big,
+.delta {
+  font-weight: 870;
+  letter-spacing: -1rpx;
+  font-size: 38rpx;
+}
+.heading {
+  margin: 22rpx 0;
+  font-weight: 800;
+  font-size: 30rpx;
+}
+.choice {
+  padding: 13rpx 16rpx;
+  background: #fffef9;
+}
+.metric {
+  max-width: 68%;
+}
+.project {
+  font-size: 28rpx;
+  background: #d0ecff;
+}
+.featured {
+  margin-top: 24rpx;
+  background: #21263a;
+  color: #fffef1;
+  padding: 20rpx 26rpx;
+  border-radius: 9rpx;
+}
+.caption {
+  font-size: 23rpx;
+  color: #d2ddf4;
+}
+.right {
+  text-align: right;
+}
+.big {
+  font-size: 54rpx;
+}
+.delta {
+  color: #c5fa74;
+}
+.plot {
+  display: flex;
+  align-items: stretch;
+  position: relative;
+  height: 208rpx;
+  margin: 28rpx 0 12rpx;
+  border-radius: 5rpx;
+  background: repeating-linear-gradient(0deg, #e5e3d9 0 2rpx, #f6f4eb 2rpx 52rpx);
+}
+.baseline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2rpx;
+  background: #66687b;
+}
+.progress .column {
+  display: block;
+  background: none;
+  box-shadow: none;
+  border: 0;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 0;
+  padding: 0;
+  position: relative;
+  overflow: visible;
+}
+.progress .column.selected {
+  background: #c2dfeb66;
+}
+.bar {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 74%;
+  max-width: 48rpx;
+  min-height: 3rpx;
+  box-sizing: border-box;
+  background: #70b8ee;
+  border: 1rpx solid #364466;
+  transition:
+    height 0.18s,
+    bottom 0.18s;
+}
+.bar.neg {
+  background: #f8a379;
+}
+.selected .bar {
+  background: #b6ef65;
+  box-shadow: 0 0 0 2rpx #191927;
+}
+.cursor {
+  margin: 20rpx 0;
+  text-align: center;
+  font-weight: 680;
+}
+.progress .square {
+  width: 64rpx;
+  height: 64rpx;
+  line-height: 54rpx;
+  flex: none;
+  padding: 0;
+  font-size: 40rpx;
+}
+.progress .end {
+  opacity: 0.38;
+  box-shadow: none;
+}
+.nav {
+  margin: 24rpx 0;
+}
+.progress .nav .btn {
+  padding: 12rpx 24rpx;
+}
+.item {
+  padding: 18rpx 0;
+  border-bottom: 2rpx solid #e2ddd0;
+}
+.item .sub {
+  min-width: 36%;
+}
+.progress .link {
+  margin: 10rpx auto 0;
+  color: #224b75;
+}
+.empty {
+  padding: 28rpx 0 12rpx;
+  text-align: center;
+  font-weight: 650;
+}
+.avatar {
+  width: 94rpx;
+  height: 112rpx;
+  flex: none;
+}
+.actions {
+  margin-top: 23rpx;
+}

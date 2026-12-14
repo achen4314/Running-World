@@ -8,3 +8,7 @@ _*.jpg
 mobile/www/
 mobile/ios/
 mobile/android/
+miniprogram/engine.js
+miniprogram/shards.js
+miniprogram/project.private.config.json
+miniprogram/art/

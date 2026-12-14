@@ -63,7 +63,10 @@ export const topics = [
     'posture',
   ],
 ];
-export const localDay = (d) => new Date(d).toLocaleDateString('sv-SE');
+export const localDay = (d) => {
+  const t = new Date(d);
+  return [t.getFullYear(), String(t.getMonth()+1).padStart(2,'0'), String(t.getDate()).padStart(2,'0')].join('-');
+};
 export function schedule(plan, offset, temporary) {
   const slot = plan.order?.[offset] ?? offset;
   const weekday = slot % 7;

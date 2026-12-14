@@ -1,0 +1,12 @@
+{
+  "navigationStyle": "custom",
+  "usingComponents": {
+    "capture": "/components/capture/index",
+    "lab": "/components/lab/index",
+    "motion": "/components/motion/index",
+    "activity": "/components/activity/index",
+    "muscle": "/components/muscle/index",
+    "liveplate": "/components/liveplate/index",
+    "rw-progress": "/components/progress/index"
+  }
+}

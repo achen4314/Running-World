@@ -1,0 +1,24 @@
+{
+  "description": "Running-World",
+  "projectname": "Running-World",
+  "appid": "touristappid",
+  "compileType": "miniprogram",
+  "setting": {
+    "es6": true,
+    "minified": true,
+    "urlCheck": true,
+    "postcss": true
+  },
+  "packOptions": {
+    "ignore": [
+      {
+        "type": "file",
+        "value": "entry.js"
+      },
+      {
+        "type": "file",
+        "value": "motion-entry.js"
+      }
+    ]
+  }
+}

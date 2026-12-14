@@ -1,0 +1,127 @@
+.activity {
+  color: #171927;
+  font-size: 26rpx;
+  margin: 36rpx 0 30rpx;
+}
+.title,
+.line,
+.stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14rpx;
+}
+.title {
+  font-size: 34rpx;
+  font-weight: 900;
+  margin-bottom: 20rpx;
+}
+.mini,
+.hint,
+.cell {
+  font-size: 24rpx;
+  color: #555049;
+  font-weight: 500;
+  line-height: 1.6;
+}
+.hint {
+  margin-top: 19rpx;
+}
+.activity .tab,
+.activity .action,
+.field,
+.card,
+.meter {
+  background: #fffef7;
+  color: #171927;
+  border: 3rpx solid #171927;
+  border-radius: 6rpx;
+  box-sizing: border-box;
+}
+.activity .tab,
+.activity .action {
+  margin: 0;
+  line-height: 1.35;
+  font-size: 26rpx;
+  font-weight: 750;
+  padding: 20rpx 5rpx;
+}
+.activity .tab {
+  flex: 1;
+  font-size: 25rpx;
+  padding: 17rpx 6rpx;
+}
+.activity .selected {
+  background: #171927;
+  color: #fff;
+}
+.activity .action {
+  width: 100%;
+  margin-top: 20rpx;
+  box-shadow: 4rpx 5rpx #171927;
+}
+.activity .green {
+  background: #bdf478;
+}
+.tab::after,
+.action::after {
+  border: none;
+}
+.action:active {
+  box-shadow: 1rpx 2rpx #171927;
+  transform: translateY(3rpx);
+}
+.cell {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  margin-top: 17rpx;
+}
+.field {
+  display: block;
+  font-size: 26rpx;
+  border-width: 2rpx;
+  margin-top: 7rpx;
+  padding: 0 14rpx;
+  width: 100%;
+  height: 72rpx;
+  line-height: 69rpx;
+}
+.meter {
+  margin-top: 20rpx;
+  padding: 26rpx;
+  text-align: center;
+  font-size: 27rpx;
+  font-weight: 600;
+  background: #1e253d;
+  color: #fff;
+}
+.pulse {
+  font-size: 68rpx;
+  color: #c5fb83;
+  font-weight: 850;
+}
+.unit {
+  font-size: 26rpx;
+}
+.issue {
+  margin-top: 20rpx;
+  color: #922917;
+}
+.card {
+  margin-top: 28rpx;
+  padding: 22rpx 24rpx 29rpx;
+  box-shadow: 5rpx 7rpx #171927;
+}
+.headline {
+  font-size: 31rpx;
+  font-weight: 850;
+  word-break: break-all;
+}
+.stats {
+  padding: 19rpx 0;
+  margin: 12rpx 0;
+  border-top: 2rpx solid #cec7b3;
+  font-size: 32rpx;
+  font-weight: 750;
+}
