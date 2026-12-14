@@ -1,10 +1,11 @@
+import { mountLab } from './lab.js';
 import { weekHeader } from './insights.js';
 import { timeline } from '../core/performance.js';
 import { pixel, partner } from './pixels.js';
 import { dashboard } from './performance.js';
 import { localDay } from '../core/training.js';
 const photoKey = 'achen.portrait';
-const colors = ['#ff88b2', '#82c8ff', '#66e4bf', '#ffbb79', '#c3a6ff', '#fae274','#f9ac62','#d0eaff'];
+const colors = ['#ff88b2', '#82c8ff', '#66e4bf', '#ffbb79', '#c3a6ff', '#fae274', '#f9ac62', '#d0eaff'];
 const axes = [
   ['run', '跑姿'],
   ['balance', '平衡'],
@@ -12,8 +13,8 @@ const axes = [
   ['pushup', '俯卧撑'],
   ['pullup', '引体'],
   ['calf', '提踵'],
-  ['posture','体态'],
-  ['situp','仰卧'],
+  ['posture', '体态'],
+  ['situp', '仰卧'],
 ];
 export function series(state, records, n, now = new Date()) {
   const days = Array.from({ length: n }, (_, i) =>
@@ -27,9 +28,12 @@ export function series(state, records, n, now = new Date()) {
   return { days, values: [km, mins, count] };
 }
 const sum = (arr) => arr.reduce((a, b) => a + b, 0);
-const point = (i, r) => [100 + Math.sin((i * Math.PI*2) / axes.length) * r, 100 - Math.cos((i * Math.PI*2) / axes.length) * r];
+const point = (i, r) => [
+  100 + Math.sin((i * Math.PI * 2) / axes.length) * r,
+  100 - Math.cos((i * Math.PI * 2) / axes.length) * r,
+];
 const poly = (rs) => rs.map((r, i) => point(i, r).join(',')).join(' ');
-function radar(values,history) {
+function radar(values, history) {
   const xy = values.map((n) => (n ?? 0) * 0.67);
   return `<svg viewBox="0 0 200 200" role="img" aria-label="八项能力分布，缺项留空">
  ${[17, 34, 51, 67].map((r) => `<polygon points="${poly(Array(axes.length).fill(r))}" stroke="#ffffff32" fill="#ffffff04"/>`).join('')}
@@ -40,11 +44,21 @@ function radar(values,history) {
      return `<path d="M100 100L${a} ${b}" stroke="#ffffff25"/><text text-anchor="middle" x="${x}" y="${y + 5}" fill="#f5eaf4" font-size="12">${title}</text>`;
    })
    .join('')}
- ${history.map((past,k)=>{
- const col=k?'#ffcc70':'#7ee2ff'
- const pos=past.map(v=>(v??0)*.67)
- return past.every(Number.isFinite)?`<polygon points="${poly(pos)}" fill="none" stroke="${col}" stroke-dasharray="3 2"/>`:past.map((n,i)=>{if(n===null)return '';const [x,y]=point(i,pos[i]);return `<circle cx="${x}" cy="${y}" r="2.5" stroke="${col}" fill="none"/>`}).join('')
- }).join('')}
+ ${history
+   .map((past, k) => {
+     const col = k ? '#ffcc70' : '#7ee2ff';
+     const pos = past.map((v) => (v ?? 0) * 0.67);
+     return past.every(Number.isFinite)
+       ? `<polygon points="${poly(pos)}" fill="none" stroke="${col}" stroke-dasharray="3 2"/>`
+       : past
+           .map((n, i) => {
+             if (n === null) return '';
+             const [x, y] = point(i, pos[i]);
+             return `<circle cx="${x}" cy="${y}" r="2.5" stroke="${col}" fill="none"/>`;
+           })
+           .join('');
+   })
+   .join('')}
  ${values.every(Number.isFinite) ? `<polygon points="${poly(xy)}" fill="#fa71a440" stroke="#ff86ae" stroke-width="2"/>` : ''}
  ${xy
    .map((r, i) => {
@@ -57,24 +71,28 @@ function radar(values,history) {
 export function athlete(root, { profile, state, records, go, esc, toast, openTest }) {
   let period = 7,
     metric = 0;
-  const snapshot = cutoff => axes.map(([id]) => {
-    const r = records.find(
-      (r) =>
-        (id === 'run' ? r.kind === 'run' || !r.kind : r.type === id) &&
-        r.at<=cutoff && Number.isFinite(r.score) && r.result?.quality?.sufficient!==false &&
-        r.result?.valid !== false &&
-        !r.result?.quality?.limited,
-    );
-    return r ? Math.min(100, Math.max(0, Math.round(r.score))) : null;
-  });
-  const scores=snapshot(Date.now()),prior=[30,90].map(n=>snapshot(Date.now()-n*86400000))
+  const snapshot = (cutoff) =>
+    axes.map(([id]) => {
+      const r = records.find(
+        (r) =>
+          (id === 'run' ? r.kind === 'run' || !r.kind : r.type === id) &&
+          r.at <= cutoff &&
+          Number.isFinite(r.score) &&
+          r.result?.quality?.sufficient !== false &&
+          r.result?.valid !== false &&
+          !r.result?.quality?.limited,
+      );
+      return r ? Math.min(100, Math.max(0, Math.round(r.score))) : null;
+    });
+  const scores = snapshot(Date.now()),
+    prior = [30, 90].map((n) => snapshot(Date.now() - n * 86400000));
   const runs = records.filter((r) => r.kind === 'run' || !r.kind);
   const distance = sum(state.activities.map((a) => Number(a.km) || 0));
   root.innerHTML = `<div class="athlete-top"><h2>运动名片</h2><button class="btn sm" data-edit>编辑档案</button></div>
  <div class="hero-grid"><section class="athlete-pass">
  <div class="pass-lead"><div><small>RUNNING WORLD</small><h2>${esc(profile.nickname || '跑者')}</h2><div class="motto">${esc(profile.goal || '改善跑姿')} · ${runs.length} 次跑姿分析</div><button class="switch-kit" type="button">换个形象 ↻</button></div><button class="portrait" aria-label="选择本机封面照片"></button></div>
  <div class="pass-head"><div><strong>${scores[0] ?? '—'}</strong> <small>跑姿评分</small></div><button data-radar>能力雷达 ↗</button></div>
- <div class="athlete-art" hidden>${radar(scores,prior)}<small>实心为最近评分，蓝色为 30 天前，橙色为 90 天前。各取当时最近记录。</small></div>
+ <div class="athlete-art" hidden>${radar(scores, prior)}<small>实心为最近评分，蓝色为 30 天前，橙色为 90 天前。各取当时最近记录。</small></div>
  <div class="ratings">${axes.map(([id, title], i) => `<button data-axis="${id}" style="--tone:${colors[i]}"><span>${title}</span><b>${scores[i] ?? '—'}</b><i><em style="width:${scores[i] ?? 0}%"></em></i></button>`).join('')}</div>
  <footer><span>最近有效评分</span><button data-photo>更换照片</button><button data-clear hidden>移除</button></footer><input class="file-input" type="file" accept="image/*" aria-label="封面照片"></section>
  <section class="card activity-panel"><div class="flex"><h3>运动趋势</h3><div class="switcher"><button data-days="7">7 天</button><button data-days="30">30 天</button></div></div>
@@ -127,13 +145,41 @@ export function athlete(root, { profile, state, records, go, esc, toast, openTes
   };
   $('.switch-kit').onclick = () => {
     if (photo.querySelector('img')) return toast('移除照片后可切换像素形象');
-    localStorage.setItem('achen.partner', String((partner() + 1) % 6));
-    show();
-    const face = document.querySelector('.goal-art .pixel-art');
-    if (face) face.outerHTML = pixel(partner());
-    document
-      .querySelectorAll('#atlas .core i,#atlas .mini-face')
-      .forEach((el) => (el.innerHTML = pixel(partner())));
+    const picker = document.createElement('dialog');
+    picker.className = 'lab kit-picker';
+    picker.innerHTML =
+      '<header><b>选择像素伙伴</b><button>取消</button></header><div>' +
+      Array.from(
+        { length: 12 },
+        (_, i) =>
+          '<button aria-label="形象 ' +
+          (i + 1) +
+          '" aria-pressed="' +
+          (i === partner()) +
+          '">' +
+          pixel(i) +
+          '</button>',
+      ).join('') +
+      '</div>';
+    picker.querySelector('header button').onclick = () => picker.close();
+    picker.onclose = () => picker.remove();
+    picker.querySelectorAll('div button').forEach(
+      (item, i) =>
+        (item.onclick = () => {
+          localStorage.setItem('achen.partner', String(i));
+          picker.close();
+          show();
+          const companion = document.querySelector('.lab-entry svg');
+          if (companion) companion.outerHTML = pixel(partner() + 6);
+          const face = document.querySelector('.goal-art .pixel-art');
+          if (face) face.outerHTML = pixel(partner());
+          document
+            .querySelectorAll('#atlas .core i,#atlas .mini-face')
+            .forEach((el) => (el.innerHTML = pixel(partner())));
+        }),
+    );
+    document.body.append(picker);
+    picker.showModal();
   };
   photo.onclick = $('[data-photo]').onclick = () => file.click();
   remove.onclick = () => {
@@ -225,5 +271,6 @@ export function athlete(root, { profile, state, records, go, esc, toast, openTes
   };
   $('.athlete-top').after(nav);
   nav.insertAdjacentHTML('afterend', weekHeader(state, timeline(state, 14)));
+  mountLab($('.week-peek'), state, perf, go, records);
   $('.week-peek').onclick = () => nav.firstElementChild.click();
 }

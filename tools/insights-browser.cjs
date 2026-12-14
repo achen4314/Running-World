@@ -63,6 +63,8 @@ const { chromium } = require('playwright'),
       root = p.locator('#athlete .perf'),
       tab = (t) => root.locator('.perf-nav button').getByText(t, { exact: true }).click();
     await click('.switch-kit');
+    await click('.kit-picker [aria-label="形象 9"]');
+    assert.equal(await p.evaluate(()=>localStorage.getItem('achen.partner')),'8');
     await click('[data-radar]');
     await p.waitForSelector('.athlete-art:visible');
     await click('[data-radar]');
