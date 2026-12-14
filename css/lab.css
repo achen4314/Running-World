@@ -517,3 +517,15 @@ dialog.lab.kit-picker {
     transform: translateY(-3px) scale(1.1);
   }
 }
+#run-tip.demo-hint {
+  top: 9px;
+  left: auto;
+  right: 9px;
+  transform: none;
+  color: white;
+  background: #203256bf;
+}
+#run-stage:has(.demo-hint) .pill.ghost {
+  background: #203256bf;
+  color: #fff;
+}

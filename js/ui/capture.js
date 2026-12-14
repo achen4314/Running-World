@@ -63,9 +63,15 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
     phase,
     selection,
     frameId;
+  let redraw;
+  const demoSize = new ResizeObserver(() => {
+    if (phase === 'setup') redraw?.();
+  });
+  demoSize.observe(illustration);
   if (vbt)
     vbt.onchange = () => {
       $('[data-scale]').hidden = !vbt.checked;
+      redraw?.();
     };
   function release() {
     serial++;
@@ -92,6 +98,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
   function close() {
     if (!d.isConnected) return;
     release();
+    demoSize.disconnect();
     renderer.dispose();
     document.removeEventListener('visibilitychange', hidden);
     d.close();
@@ -128,9 +135,11 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
     $('small').textContent = '01 / 03　拍摄准备';
     d.scrollTop = 0;
     badge.textContent = '动作示意 · ' + (front ? '正面' : '侧面');
-    const animate = (now) => {
-      const f = demo[Math.floor(now * 0.03) % demo.length];
-      const map = renderer.draw(f, { fit, grid: true });
+    const start = performance.now();
+    const drawDemo = (now) => {
+      const ms = now % (demo.at(-1).t - demo[0].t || 1);
+      const f = demo[Math.floor(ms * 0.03) % demo.length];
+      const map = renderer.draw(f, { fit, coach: { frames: demo, id: def?.id || 'run', front, ms } });
       const g = renderer.ctx;
       const shoulder = map(f.lm[11]),
         hip = map(f.lm[23]);
@@ -139,12 +148,6 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
         g.save();
         g.strokeStyle = '#89f2cb';
         g.lineWidth = 2;
-        g.beginPath();
-        const face = map(f.lm[0]);
-        g.arc(face.x, face.y, size * 0.14, 0, Math.PI * 2);
-        g.fillStyle = '#204b42';
-        g.fill();
-        g.stroke();
         if (vbt?.checked) {
           const hub = map(f.lm[def.id === 'backSquat' ? 11 : def.id === 'thrust' ? 23 : 15]);
           g.beginPath();
@@ -159,9 +162,14 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
         }
         g.restore();
       }
+    };
+    const animate = (now) => {
+      if (phase !== 'setup') return;
+      drawDemo(Math.max(0, now - start));
       if (!matchMedia('(prefers-reduced-motion: reduce)').matches) raf = requestAnimationFrame(animate);
     };
-    animate(0);
+    redraw = () => drawDemo(0);
+    animate(start);
   }
   async function open() {
     if (vbt?.checked && !diam.reportValidity()) return;
