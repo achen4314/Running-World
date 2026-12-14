@@ -171,5 +171,11 @@ console.log('== 视频解析链路 ==');
   ok('取消有明确提示', !!r.error && /取消/.test(r.error.message), r.error ? r.error.message : 'no error');
 }
 
+{
+  const r = await run(makeVideo({play:'reject',seek:'ok',duration:9}), {uniform:true,startSec:5,maxSeconds:1});
+  ok('中段取帧从实际起点开始',r.frames[0]?.t===5000);
+  ok('中段取帧连续递增',r.frames.length===20 && r.frames.at(-1).t===5950);
+}
+
 console.log(`\n== 结果：${pass} 通过，${fail} 失败 ==`);
 process.exit(fail ? 1 : 0);

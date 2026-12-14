@@ -16,7 +16,7 @@ const base = [
   ['row', '哑铃划船', 74, 87, 68, 91, 2],
   ['report', '分析报告', 45, 75, 44, 77, 3],
   ['compare', '两次对比', 58, 61, 56, 63, 3],
-  ['profile', '运动档案', 56, 90, 44, 93, 3],
+  ['profile', '个人中心', 56, 90, 44, 93, 3],
   ['me', '历史记录', 22, 71, 17, 68, 4],
   ['calendar', '训练日历', 10, 59, 13, 56, 4],
   ['trend', '评分趋势', 11, 86, 14, 86, 4],
@@ -190,7 +190,7 @@ export function atlas(root, visit, theme, info, records = []) {
   <div class="field"><div class="network"><svg class="links" width="100%" height="100%">${edges.map(() => '<line/>').join('')}</svg>
   ${nodes.map(([id, label, , , , , g], i) => `<button data-to="${id}" class="orb g${g} ${groups.includes(i) ? 'hub' : ''} ${i === 0 ? 'core' : ''}"><i>${i ? '' : icon('runner')}</i><span>${label}</span></button>`).join('')}</div></div>
   <div class="tools"><button aria-label="缩小">−</button><output>100%</output><button aria-label="放大">+</button><button aria-label="重置视图">${icon('center')}</button></div>
-  <div class="hint">拖动布局 · 双击展开关系 · 右键编辑节点</div></div>`;
+  <button class="pass-shortcut" data-to="profile" aria-label="个人中心">${icon('user')} 我的</button></div>`;
   const $ = (s) => root.querySelector(s),
     field = $('.field'),
     net = $('.network'),

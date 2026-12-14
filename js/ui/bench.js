@@ -42,10 +42,10 @@ export function bench(t, video, canvas, box, notify, redraw) {
   <label>本组负重（kg） <input type="number" min="0" max="999" step=".1" placeholder="手动记录"></label>
   <button class="btn sm" data-csv>导出分次表</button>
   <details><summary>器械追踪与速度标定</summary>
-  <p>固定镜头，在器械运动平面内选一段已知长度。依次点击两端，再点击有清晰纹理的器械标记。播放时追踪该标记，遮挡、变焦或透视会影响结果。</p>
+  <p>点选同平面标尺两端，再点器械上的清晰标记。</p>
   <label>参照长度（cm） <input data-length type="number" min="1" value="50"></label>
   <button class="btn sm" data-cal>开始标定</button><p data-track></p></details>
-  <button class="btn block" data-export>录制标注回放</button><small>从当前位置录制，保留骨架与数据，不含声音。</small>`;
+  <button class="btn block" data-export>录制标注回放</button><small>从当前帧开始 · 无声</small>`;
   box.querySelector('.reps').after(panel);
   const $ = (s) => panel.querySelector(s);
   const comment = $('[data-comment]'),

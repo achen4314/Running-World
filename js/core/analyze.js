@@ -104,13 +104,13 @@ export function analyzeSession(frames, opts = {}) {
     score: NaN,
   };
 
-  if (coverage < 0.5) result.quality.warnings.push('关键点可见率偏低（<50%），请确保全身入镜且光线充足。');
-  if (allCycles.length < 2) result.quality.warnings.push('检测到的完整步态周期少于 2 个，步频与对称性等指标不可靠。');
+  if (coverage < 0.5) result.quality.warnings.push('关键点可见率低于 50%，请全身入镜。');
+  if (allCycles.length < 2) result.quality.warnings.push('步态周期不足 2 个。');
   if (view === 'oblique') {
-    result.quality.warnings.push(`斜向拍摄（约 ${yawDeg}°）：跨步与膝角已按夹角做投影校正，趋势可用，绝对值仍可能有偏差。`);
-    result.quality.warnings.push('斜向视角无法可靠评估膝内扣与骨盆下沉，建议补拍正面。');
-  } else if (view === 'sagittal') result.quality.warnings.push('侧面视角无法评估膝内扣，需补拍正面视角。');
-  else result.quality.warnings.push('正面视角无法评估跨步与触地角，需补拍侧面视角。');
+    result.quality.warnings.push(`斜向约 ${yawDeg}° · 已校正跨步与膝角。`);
+    result.quality.warnings.push('膝内扣与骨盆下沉需正面拍摄。');
+  } else if (view === 'sagittal') result.quality.warnings.push('评估膝内扣需正面拍摄。');
+  else result.quality.warnings.push('评估跨步与触地角需侧面拍摄。');
 
   // ---- 逐侧指标 ----
   const sideMetrics = {};

@@ -4,7 +4,7 @@ import { createRenderer } from './skeleton.js';
 import { bodyFit } from './compare.js';
 
 export function speedText(reps) {
-  if (!reps?.length) return '没有可靠的完整上升段，请检查圆环、光线和帧率，顶端停留片刻后再结束。';
+  if (!reps?.length) return '未识别完整上升段，请检查圆环和帧率。';
   const best = Math.max(...reps.map((r) => r.speed));
   return (
     '垂直上升均速估算 · ' +
@@ -23,14 +23,14 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
   d.innerHTML = `<header><b id="lens-title">${def?.name || '跑姿分析'} · ${front ? '正面' : '侧面'}</b><button aria-label="关闭拍摄" data-close>×</button></header>
  <div class="lens-grid"><div class="finder"><canvas data-demo></canvas><canvas data-live hidden></canvas><video muted playsinline></video><span></span><strong></strong></div>
  <div class="lens-controls"><small>01 / 03　拍摄准备</small>
- <div data-setup><h2>先试好机位</h2>
- <p>① ${front ? '正对镜头，左右留出移动空间' : '从正侧方拍摄，镜头垂直于运动平面'}。固定手机，镜头保持水平。</p>
- <p>② 顺光、单人，全程保留头顶与脚下空间。${def?.cue || '先站稳，再开始动作。'}</p>
+ <div data-setup><h2>调整机位</h2>
+ <p>① ${front ? '正对镜头' : '正侧方拍摄'}。水平固定手机。</p>
+ <p>② 单人顺光，全身入镜。</p>
  <div class="lens-options">
- <label>镜头<select name="face"><option value="environment">后置优先</option><option value="user">前置优先</option></select></label>
+ <label>镜头<select name="face"><option value="environment">后置</option><option value="user">前置</option></select></label>
  <label>倒计时<select name="delay"><option>3</option><option>5</option><option>10</option><option>0</option></select></label>
  <label>最长秒数<select name="duration"><option>${def ? 20 : 10}</option><option>15</option><option>30</option></select></label></div>
- ${bar ? '<label><input type="checkbox" name="vbt"> 杠铃片测速 · 实验功能</label><div data-scale hidden><label>近侧杠铃片实测直径（厘米）<input name="diameter" type="number" min="10" max="80" step="0.1" required></label><p>让片面正对镜头，整片与背景形成明显反差。预览时点圆心，确认圆环沿外缘。保持机位和距离不变。</p></div>' : ''}
+ ${bar ? '<label><input type="checkbox" name="vbt"> 杠铃片测速 · 实验功能</label><div data-scale hidden><label>近侧杠铃片实测直径（厘米）<input name="diameter" type="number" min="10" max="80" step="0.1" required></label><p>正对杠铃片，轻点圆心，核对绿环。</p></div>' : ''}
  </div>
  <p role="status"></p><button data-go>打开相机预览</button>
  <button data-back hidden>重新设置</button><button data-file>导入已有视频</button></div></div>`;
@@ -124,7 +124,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
     back.textContent = '重新设置';
     go.textContent = '打开相机预览';
     go.onclick = open;
-    status.textContent = message || '仅在本机处理，不录音。确认后才分析并保存有效记录。';
+    status.textContent = message || '本机分析 · 不录音';
     $('small').textContent = '01 / 03　拍摄准备';
     d.scrollTop = 0;
     badge.textContent = '动作示意 · ' + (front ? '正面' : '侧面');
@@ -302,7 +302,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
           const poses = kit.landmarker.detectForVideo(work, Math.round(time * 1000)).landmarks || [];
           const problem =
             time < unstableUntil
-              ? '画面边缘变化较大，请固定手机并避开人流'
+              ? '画面晃动，请固定手机'
               : light < 35
                 ? '环境偏暗，请补光'
                 : light > 235
@@ -324,7 +324,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
                 ? '保持位置…'
                 : tracking
                   ? '全身可见 · 确认绿环贴合外缘后开始'
-                  : '全身可见 · 光线合适，可以开始');
+                  : '取景就绪');
           } else if (phase === 'count') {
             counter.textContent = Math.ceil((deadline - lastFrame) / 1000);
             if (lastFrame >= deadline) {
@@ -431,8 +431,8 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
         : tracking
           ? speedText(reps)
           : recorder
-            ? '画面已采集。确认后分析，视频仅用于本次回放。'
-            : '此浏览器仅支持骨架回放。确认后分析。';
+            ? '采集完成 · 可回看'
+            : '采集完成 · 骨架回放';
       back.hidden = false;
       back.textContent = '舍弃并重拍';
       go.disabled = !ok;

@@ -13,7 +13,7 @@ window.__err = [];
 addEventListener('error', function (e) { window.__err.push('ERR ' + (e.message || '') + ' @' + (e.filename || '').split('/').pop() + ':' + (e.lineno || 0)); });
 addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' + String(e.reason && e.reason.message || e.reason)); });
 </script>
-<link rel="stylesheet" href="css/app.css?v=300" />
+<link rel="stylesheet" href="css/app.css?v=310" />
 <meta name="description" content="拍一段跑步视频，看清自己的落地方式、膝踝负担和需要改的地方。手机浏览器直接用，视频不出本机。" />
 <meta property="og:title" content="Achen Running · 跑步姿态分析" />
 <meta property="og:description" content="拍一段跑步视频，看清落地方式、膝踝负担与需要调整的地方。" />
@@ -21,6 +21,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <meta name="apple-mobile-web-app-title" content="Achen Running" />
 <link rel="stylesheet" href="css/studio.css">
 <link rel="stylesheet" href="css/lens.css">
+<link rel="stylesheet" href="css/refined.css?v=310">
 <link rel="apple-touch-icon" href="icon-192.png">
 </head>
 <body>
@@ -45,7 +46,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <section id="studio" class="page"></section>
 <section class="page active" data-page="home" id="atlas"></section>
 <section class="page" data-page="profile">
- <div class="page-head"><h2>运动档案</h2><p>默认保存在当前设备，手动上传快照后可跨设备恢复。</p></div>
+ <div id="athlete"></div><details class="card panel preferences"><summary>运动档案</summary>
  <form class="card panel profile" id="profile">
   <label>昵称<input name="nickname" maxlength="25" placeholder="跑者"></label>
   <label>身高 · cm<input name="height" type="number" min="120" max="220" required></label>
@@ -53,8 +54,8 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
   <label>每周跑量 · km<input name="weekly" type="number" min="0" max="500" step="0.1"></label>
   <label>训练目标<select name="goal"><option>改善跑姿</option><option>养成运动习惯</option><option>完成 5 公里</option><option>完成 10 公里</option><option>半程马拉松</option><option>全程马拉松</option></select></label>
   <button class="btn primary block">保存档案</button>
- </form>
- <div class="card panel"><h3>应用设置</h3><button class="btn" id="theme">切换深浅色</button> <button class="btn" id="install">安装到桌面</button><p id="offline"></p><p>分析在浏览器内完成。记录保存关键点和指标，不保留原始视频。备份含动作数据，请妥善保管。</p></div>
+ </form></details>
+ <div class="card panel settings"><h3>应用设置</h3><button class="btn" id="theme">切换外观</button> <button class="btn" id="install">添加到桌面</button><p id="offline"></p><p>原片不入库，封面仅存本机。</p></div>
 </section>
 
 <!-- ================= 跑步 ================= -->
@@ -62,8 +63,8 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 
   <div class="card source-card">
     <div class="card-head">
-      <h3>数据来源</h3>
-      <button class="link-btn" id="btn-shot-tip" style="margin-left:0">怎么拍</button>
+      <h3>跑姿分析</h3>
+      <button class="link-btn" id="btn-shot-tip" style="margin-left:0">拍摄指南</button>
     </div>
 
     <div class="src-grid">
@@ -180,7 +181,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
   <div id="run-summary"></div>
 
   <div class="actions">
-    <button class="btn primary block" id="run-to-report">生成我的报告</button>
+    <button class="btn primary block" id="run-to-report">查看报告</button>
     <button class="btn block" id="run-share">生成分享卡片</button>
   </div>
 </section>
@@ -190,7 +191,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
   <div id="test-list">
     <div class="page-head">
       <h2>动作测试</h2>
-      <p>选一项，跟着提示拍一段，几秒就能看到结果。</p>
+      <p></p>
     </div>
     <div class="test-grid" id="test-grid"></div>
     <div id="strength-list"></div><div class="card" id="test-summary-card" style="display:none"></div>
@@ -211,6 +212,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
       <button class="chip-btn" data-tsrc="camera">拍摄</button>
       <label class="chip-btn" data-tsrc="video" for="file-video">导入视频</label>
       <button class="chip-btn active" data-tsrc="demo">示例</button>
+      <button class="btn sm" id="plate-open" hidden>杠铃片计次</button><input id="plate-file" class="file-input" type="file" accept="video/*">
       <label class="voice"><input type="checkbox" id="speak">语音计数</label>
     </div>
 
@@ -309,14 +311,14 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <section class="page" data-page="me">
   <div class="page-head">
     <h2>历史记录</h2>
-    <p>存在这台设备上，换设备不会同步。</p>
+    <p>本机记录</p>
   </div>
   <div id="progress"></div><div id="history-body"></div>
   <div class="actions">
     <button class="btn block" id="btn-export-all">导出记录备份</button><label class="btn block">恢复备份<input hidden type="file" accept=".json" id="restore"></label>
     <button class="btn ghost block" id="btn-clear">清空跑步与测试记录</button>
   </div>
-  <p class="footnote">本应用仅提供运动姿态参考，不用于疾病诊断。关节或身体持续疼痛请及时就医。</p>
+  <p class="footnote">持续疼痛时请及时就医。</p>
 </section>
 
 </main>
@@ -337,9 +339,10 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
     <span>报告</span>
   </button>
   <button data-page="me">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
-    <span>进步</span>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h18M5 16v-5M12 16V4M19 16V8"/></svg>
+    <span>记录</span>
   </button>
+  <button data-page="profile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>我的</span></button>
 </nav>
 
 <div class="sheet-mask" id="sheet-mask"></div>
@@ -358,13 +361,13 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
       <button class="btn primary sm" id="share-save">保存图片</button>
       <button class="btn sm" id="share-share">分享</button>
     </div>
-    <p class="share-hint">手机上也可以长按图片保存</p>
+    <p class="share-hint">长按保存</p>
   </div>
 </div>
 
 <input type="file" id="file-video" class="file-input" accept="video/*" />
 <input type="file" id="file-pose" class="file-input" accept=".json,.csv" />
 
-<script type="module" src="js/app.js?v=300"></script>
+<script type="module" src="js/app.js?v=310"></script>
 </body>
 </html>
