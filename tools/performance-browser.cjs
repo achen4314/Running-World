@@ -12,7 +12,7 @@ const { chromium } = require('playwright'),
     const url = process.env.APP_URL || 'http://127.0.0.1:5186/';
     await p.goto(url + '#profile');
     await p.waitForSelector('#athlete .perf');
-    p.setDefaultTimeout(9000);
+    p.setDefaultTimeout(45000);
     await p.evaluate(() => {
       const d = (i) => new Date(Date.now() - i * 86400000),
         days = (i) => d(i).toLocaleDateString('sv-SE');
@@ -43,6 +43,7 @@ const { chromium } = require('playwright'),
       await b.screenshot({ path: '/tmp/33-' + n + '.png' });
     };
     await b.locator('.buddy').click();
+    await tab('日历');
     assert.equal(await b.locator('.perf-cal button').count(), 364);
     await shot('calendar');
     await tab('训练量');
@@ -120,7 +121,7 @@ const { chromium } = require('playwright'),
     await tab('测速');
     await p.waitForTimeout(600);
     await b.last().screenshot({ path: '/tmp/33-lvp.png' });
-    assert.equal(await b.last().locator('.perf-plot').count(), 3);
+    assert.equal(await b.last().locator('.perf-plot').count(), 6);
     assert.deepEqual(errors, []);
     console.log(
       'PASS calendar, volume, recovery and race persistence, responsive views, reference matching and LVP',

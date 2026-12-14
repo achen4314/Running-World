@@ -1,3 +1,17 @@
+import {
+  achievements,
+  wellnessExtra,
+  weeklyView,
+  splitView,
+  effortView,
+  surveyView,
+  strengthView,
+  testView,
+  baselinePoints,
+  racePlanner,
+  raceBreakdown,
+} from './insights.js';
+import { pixel } from './pixels.js';
 import { localDay } from '../core/training.js';
 import {
   sum,
@@ -19,39 +33,7 @@ const esc = (v) =>
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
 const time = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
-const avatars = [
-  [
-    '#ffa260',
-    'aa.......aa/awa.....awa/awaaaaaaawa/aaaaaaaaaaa/aaaaaaaaaaa/aakwaaawkaa/awwwwbwwwwa/.awwkwkwwa./..aaaaaaa../.bbbbbbbbb./aabbwwwbbaa/aabbwwwbbaa/..bbbbbbb../..aa...aa..',
-  ],
-  [
-    '#93baff',
-    '...aaaaa.../..aaaaaaa../.aaawwwaaa./.aawwwwwaa./.awkwawkwa./.awwwbwwwa./.awwwbwwwa./.aawwwwwaa./..bbbbbbb../.aawwwwwaa./aawwwwwwwaa/aawwwwwwwaa/..aaaaaaa../..bb...bb..',
-  ],
-  [
-    '#fca0c9',
-    '.aaa...aaa./.awa...awa./.awa...awa./.awa...awa./.aaaaaaaaa./aaaaaaaaaaa/aakwwwwwkaa/awwwwbwwwwa/.awwwwwwwa./..bbbbbbb../.abbwwwbba./.abbwwwbba./..bbbbbbb../..aa...aa..',
-  ],
-];
-function sprite(i) {
-  const [tone, raw] = avatars[i % 3];
-  const rows = raw.split('/');
-  return (
-    '<svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">' +
-    rows
-      .map((r, y) =>
-        [...r]
-          .map((c, x) =>
-            c === '.'
-              ? ''
-              : `<rect x="${Math.floor((16 - r.length) / 2) + x}" y="${y + 1}" width="1" height="1" fill="${{ a: tone, w: '#fff5db', b: '#30d6ae', k: '#1c233d' }[c]}"/>`,
-          )
-          .join(''),
-      )
-      .join('') +
-    '</svg>'
-  );
-}
+const sprite = pixel;
 const stats = (rows) =>
   '<div class="perf-stats">' + rows.map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join('') + '</div>';
 function head(root, title, sub, i) {
@@ -97,6 +79,16 @@ function plot(box, title, unit, points, options = {}) {
     format = (v) => fmt(v),
     fromZero = bars,
   } = options;
+  if (dots.length === 1 && !scatter && !bars && !lines.length) {
+    const p = dots[0];
+    section.classList.add('one-reading');
+    section.innerHTML = '<div class="perf-title"><b></b><small></small></div><output></output>';
+    section.querySelector('b').textContent = title;
+    section.querySelector('small').textContent = p.label;
+    section.querySelector('output').textContent = format(p.y) + ' ' + unit + (p.extra ? ' · ' + p.extra : '');
+    box.append(section);
+    return;
+  }
   const ys = [
     ...dots.map((p) => p.y),
     ...dots.map((p) => p.second).filter(Number.isFinite),
@@ -104,9 +96,14 @@ function plot(box, title, unit, points, options = {}) {
     ...(trend ? dots.map((p) => trend(p.x)) : []),
   ];
   const lo = Math.min(...ys, fromZero ? 0 : Infinity),
-    hi = Math.max(...ys);
-  const min = fromZero ? lo : lo - (hi - lo || 0.1) * 0.13,
-    max = hi + (hi - lo || 0.1) * 0.13;
+    hi = Math.max(...ys, fromZero ? 0 : -Infinity);
+  const padding = hi === lo ? Math.max(1, Math.abs(lo) * 0.05) : (hi - lo) * 0.13;
+  const min = fromZero
+      ? lo
+      : format === time
+        ? Math.max(0, lo - padding)
+        : lo - padding,
+    max = hi + padding;
   const start = Math.min(...dots.map((p) => p.x)),
     end = Math.max(...dots.map((p) => p.x));
   const width = Math.min(26, 243 / dots.length);
@@ -147,8 +144,8 @@ function plot(box, title, unit, points, options = {}) {
             `<circle cx="${x}" cy="${y}" r="${scatter ? 4 : 2.7}" fill="var(--accent)" stroke="var(--card)"/>`,
         )
         .join('');
-  section.innerHTML = `<div class="perf-title"><b>${title}</b><small>${unit}</small></div><output></output><svg viewBox="0 0 340 146" role="img" aria-label="${title}">${grid}${lines.map((v) => line(start, v, end, v)).join('')}${trend ? line(start, trend(start), end, trend(end)) : ''}<g class="marks">${markers}${overlay}</g><circle class="focus" r="6" stroke="var(--accent)" fill="var(--card)" stroke-width="2.5"/>${bars && dots.length <= 6 ? dots.map((p) => `<text x="${X(p.x)}" y="139" text-anchor="middle">${esc(p.label)}</text>`).join('') : `<text x="42" y="139">${esc(options.xTitle ? fmt(start) : dots[0].label)}</text><text x="186" text-anchor="middle" y="139">${options.xTitle || ''}</text><text text-anchor="end" x="324" y="139">${end === start ? '' : esc(options.xTitle ? fmt(end) : dots.at(-1).label)}</text>`}</svg>
- <input type="range" aria-label="${title} 数据点" min="0" max="${dots.length - 1}" value="${dots.length - 1}" ${dots.length === 1 ? 'hidden' : ''}>`;
+  section.innerHTML = `<div class="perf-title"><b>${esc(title)}</b><small>${esc(unit)}</small></div><output></output><svg viewBox="0 0 340 146" role="img" aria-label="${esc(title)}">${grid}${lines.map((v) => line(start, v, end, v)).join('')}${trend ? line(start, trend(start), end, trend(end)) : ''}<g class="marks">${markers}${overlay}</g><circle class="focus" r="6" stroke="var(--accent)" fill="var(--card)" stroke-width="2.5"/>${bars && dots.length <= 6 && dots.every((p) => p.label.length <= 4) ? dots.map((p) => `<text x="${X(p.x)}" y="139" text-anchor="middle">${esc(p.label)}</text>`).join('') : `<text x="42" y="139">${esc(options.xTitle ? fmt(start) : dots[0].label)}</text><text x="186" text-anchor="middle" y="139">${options.xTitle || ''}</text><text text-anchor="end" x="324" y="139">${end === start ? '' : esc(options.xTitle ? fmt(end) : dots.at(-1).label)}</text>`}</svg>
+ <input type="range" aria-label="${esc(title)} 数据点" min="0" max="${dots.length - 1}" value="${dots.length - 1}" ${dots.length === 1 ? 'hidden' : ''}>`;
   const svg = section.querySelector('svg'),
     ring = section.querySelector('.focus'),
     slider = section.querySelector('input');
@@ -418,6 +415,20 @@ function velocityHistory(body, records) {
         extra: positive(r.weight) ? r.weight + ' kg' : '未记负重',
       })),
     );
+    if (group.length > 1) {
+      for (const [key, name, u] of [
+        ['avg', '组内平均速度', 'm/s'],
+        ['loss', '末次速度损失', '%'],
+        ['cv', '组内速度变异系数', '%'],
+      ]) {
+        const series = group.map((r, x) => ({
+          x,
+          y: velocityStats(r.speeds.map((p) => p.speed))?.[key],
+          label: localDay(r.at),
+        }));
+        if (series.some((p) => Number.isFinite(p.y))) plot(target, name, u, series);
+      }
+    }
     if (dots.length)
       plot(
         target,
@@ -450,6 +461,7 @@ function activities(body, state, records) {
     .slice()
     .sort((a, b) => a.at - b.at)
     .map((a) => ({ ...a, day: localDay(a.at) }));
+  splitView(body, rows.slice().reverse(), plot, stats, time);
   const timed = rows.filter((a) => positive(a.km) && positive(a.seconds));
   if (timed.length)
     plot(
@@ -487,6 +499,8 @@ const wellness = [
   ['晨间静息心率', 'bpm', 250],
   ['HRV · rMSSD', 'ms', 500],
   ['体重', 'kg', 500],
+  ['卧床时长', 'h', 24],
+  ['体脂率', '%', 99.99],
 ];
 function journal(body, state, mode, toast) {
   const race = mode === 'races',
@@ -512,7 +526,7 @@ function journal(body, state, mode, toast) {
         ([day, v]) =>
           /^\d{4}-\d\d-\d\d$/.test(day) &&
           Array.isArray(v) &&
-          v.length === fields.length &&
+          (race ? v.length === 16 : v.length >= 4 && v.length <= fields.length) &&
           (!race || raceStats(v)),
       )
       .sort(([a], [b]) => a.localeCompare(b))
@@ -532,9 +546,12 @@ function journal(body, state, mode, toast) {
             out,
             name,
             u,
-            list.map((r) => ({ x: Date.parse(r.day) / 86400000, y: r.v[i], label: r.day })),
+            baselinePoints(
+              list.map((r) => ({ x: Date.parse(r.day) / 86400000, day: r.day, y: r.v[i], label: r.day })),
+            ),
           );
       });
+      wellnessExtra(out, rows, state, plot);
       return;
     }
     const selected = rows.find((r) => r.day === date.value) || rows.at(-1),
@@ -556,6 +573,8 @@ function journal(body, state, mode, toast) {
         ['后四段变化', fmt(s.fade, 1) + '%'],
       ]),
     );
+    racePlanner(out, state, toast, selected.v, fields, plot, time);
+    raceBreakdown(out, rows, selected, s, plot, time);
     const points = (arr) =>
       arr.map((y, x) => ({ x, y, label: fields[x][0], tone: x % 2 ? '#968ae8' : 'var(--accent)' }));
     plot(out, '跑段与体能站 · 不含转换', '分:秒', points(selected.v), { bars: true, format: time });
@@ -596,6 +615,7 @@ function journal(body, state, mode, toast) {
   form.onsubmit = (e) => {
     e.preventDefault();
     const v = inputs.map((input) => input.valueAsNumber || null);
+    if (!race && v[4] && v[0] > v[4]) return toast('睡眠时长不能超过卧床时长');
     if (!v.some(positive)) return toast('请填写至少一个指标');
     commit(v);
   };
@@ -616,13 +636,23 @@ export function dashboard(root, state, records, toast, summary = false) {
   const history = timeline(state);
   if (summary) loading(panel, state, history);
   else
-    tabs(panel, ['日历', '训练量', '测速', '活动', '恢复', 'HYROX'], (body, i) => {
-      if (!i) calendar(body, history);
-      else if (i === 1) loading(body, state, history);
-      else if (i === 2) velocityHistory(body, records);
-      else if (i === 3) activities(body, state, records);
-      else journal(body, state, i === 4 ? 'wellness' : 'races', toast);
-    });
+    tabs(
+      panel,
+      ['本周', '训练量', '测速', '负荷', '活动', '力量', '测评', '日历', '恢复', '体感', 'HYROX', '成就'],
+      (body, i) => {
+        if (i === 0) weeklyView(body, state, history, toast, plot);
+        if (i === 1) loading(body, state, history);
+        if (i === 2) velocityHistory(body, records);
+        if (i === 3) effortView(body, state, toast, plot, stats);
+        if (i === 4) activities(body, state, records);
+        if (i === 5) strengthView(body, state, plot, stats);
+        if (i === 6) testView(body, records, plot);
+        if (i === 7) calendar(body, history);
+        if (i === 8 || i === 10) journal(body, state, i === 8 ? 'wellness' : 'races', toast);
+        if (i === 11) achievements(body, state, history, records, toast, stats);
+        if (i === 9) surveyView(body, state, toast, plot, stats);
+      },
+    );
   root.append(panel);
 }
 

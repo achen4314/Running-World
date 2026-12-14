@@ -1,4 +1,5 @@
-import {dashboard} from './performance.js';
+import { pixel } from './pixels.js';
+import { dashboard } from './performance.js';
 import { gymImport } from '../io/gym.js';
 import { mountGym } from './gym.js';
 import { types } from '../core/gym.js';
@@ -70,9 +71,9 @@ export function showStudio(page, api) {
     go(page);
   };
   const subtitle = {
-    train: '今天的练习和训练反馈',
+    train: '完成今日计划，记录每一组',
     plan: '安排四周训练，每周留一次复测',
-    library: '选择动作，查看示范或录制分析',
+    library: '示范、计时与拍摄分析',
     summary: '回看训练频率和同机位跑姿变化',
     learn: '从概念到测量，了解数字的来源',
     activity: '从手表和跑步平台补充训练记录',
@@ -85,7 +86,7 @@ export function showStudio(page, api) {
         `<button data-page-link="${k}" class="${page === k ? 'on' : ''}">${glyph(i)}${label}</button>`,
     )
     .join('')}</nav>
- <div class="studio-title"><span>ACHEN / ${String(Object.keys(routes).indexOf(page) + 1).padStart(2, '0')}</span><h1>${routes[page]}</h1><p>${subtitle[page]}</p></div><div class="studio-body"></div>`;
+ <div class="studio-title"><div class="studio-art">${pixel(page === 'library' ? 5 : Object.keys(routes).indexOf(page) + 1)}</div><span>ACHEN / ${String(Object.keys(routes).indexOf(page) + 1).padStart(2, '0')}</span><h1>${routes[page]}</h1><p>${subtitle[page]}</p></div><div class="studio-body"></div>`;
   root.onclick = (e) => {
     const b = e.target.closest('[data-page-link]');
     if (b) go(b.dataset.pageLink);
@@ -231,7 +232,10 @@ export function showStudio(page, api) {
    <section class="card panel"><h3>最近反馈</h3>${
      logs
        .slice(0, 3)
-       .map((l) => `<p>${l.day} · ${esc(findMove(l.move)?.name || l.exerciseName || "训练")} · ${esc(l.feel)}<br>${esc(l.note)}</p>`)
+       .map(
+         (l) =>
+           `<p>${l.day} · ${esc(findMove(l.move)?.name || l.exerciseName || '训练')} · ${esc(l.feel)}<br>${esc(l.note)}</p>`,
+       )
        .join('') || '<p>完成一项练习后，记录训练感受与备注。</p>'
    }${button('library', '浏览动作库')} ${button('coach', '咨询教练')}</section></div>`;
     if ($('#resume'))
@@ -357,23 +361,39 @@ export function showStudio(page, api) {
     actions();
   }
   if (page === 'activity') {
-    area.innerHTML = `<section class="card panel"><h3>导入运动文件</h3><p>支持 GPX、TCX、FIT 记录。保留距离、时间和平均心率，不保存路线坐标。</p><label class="btn primary">选择文件<input type="file" accept=".fit,.gpx,.tcx" hidden multiple></label> ${button('cloud', '连接 Strava')}</section>
+    area.innerHTML = `<section class="card panel"><h3>导入运动文件</h3><p>支持 GPX、TCX、FIT 记录。保存公里分段和心率，不保留坐标。重新导入可补全旧记录。</p><label class="btn primary">选择文件<input type="file" accept=".fit,.gpx,.tcx" hidden multiple></label> ${button('cloud', '连接 Strava')}</section>
    <section class="card panel"><h3>活动 · ${activities.length}</h3>${activities.map((a, i) => `<article class="task"><div><b>${esc(a.name)}</b><p>${localDay(a.at)} · ${a.km.toFixed(2)} km · ${clock(a.seconds)} ${a.hr ? '· ' + a.hr + ' bpm' : ''}</p></div><button data-delete="${i}">删除</button></article>`).join('')}</section>`;
     $('input').onchange = async (e) => {
-      let count = 0;
+      let count = 0,
+        enriched = 0;
       for (const file of e.target.files) {
         try {
           const a = /\.fit$/i.test(file.name)
             ? fitActivity(await file.arrayBuffer(), file.name)
             : xmlActivity(await file.text(), file.name);
-          if (!activities.some((x) => x.at === a.at)) {
+          const old = activities.find((x) => x.at === a.at);
+          if (
+            old &&
+            !old.splits?.length &&
+            a.splits.length &&
+            Math.abs(old.km - a.km) < 0.01 &&
+            old.seconds === a.seconds
+          ) {
+            old.splits = a.splits;
+            enriched++;
+          } else if (!old) {
             activities.unshift(a);
             count++;
           }
         } catch {}
       }
-      persist();
-      toast('新增 ' + count + ' 项活动，已跳过重复或无效文件');
+      try {
+        persist();
+        toast('新增 ' + count + ' 项 · 补充分段 ' + enriched + ' 项');
+      } catch {
+        go(page);
+        toast('存储空间不足，导入未保存');
+      }
     };
     all('[data-delete]').forEach(
       (b) =>
@@ -422,7 +442,7 @@ export function showStudio(page, api) {
       if ($('.conversation')) display();
     };
   }
-  if(page==='summary')dashboard(area,data,records,toast,true);
+  if (page === 'summary') dashboard(area, data, records, toast, true);
   if (page === 'cloud') account(area, api);
   if (page === 'activity') gymImport(area, { data, write, go });
   if (page === 'train' || page === 'library') mountGym(area, { data, write, openTimer, esc });

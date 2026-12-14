@@ -1,7 +1,10 @@
-import {dashboard} from './performance.js';
+import { weekHeader } from './insights.js';
+import { timeline } from '../core/performance.js';
+import { pixel, partner } from './pixels.js';
+import { dashboard } from './performance.js';
 import { localDay } from '../core/training.js';
 const photoKey = 'achen.portrait';
-const colors = ['#ff88b2', '#82c8ff', '#66e4bf', '#ffbb79', '#c3a6ff', '#fae274'];
+const colors = ['#ff88b2', '#82c8ff', '#66e4bf', '#ffbb79', '#c3a6ff', '#fae274','#f9ac62','#d0eaff'];
 const axes = [
   ['run', '跑姿'],
   ['balance', '平衡'],
@@ -9,6 +12,8 @@ const axes = [
   ['pushup', '俯卧撑'],
   ['pullup', '引体'],
   ['calf', '提踵'],
+  ['posture','体态'],
+  ['situp','仰卧'],
 ];
 export function series(state, records, n, now = new Date()) {
   const days = Array.from({ length: n }, (_, i) =>
@@ -22,12 +27,12 @@ export function series(state, records, n, now = new Date()) {
   return { days, values: [km, mins, count] };
 }
 const sum = (arr) => arr.reduce((a, b) => a + b, 0);
-const point = (i, r) => [100 + Math.sin((i * Math.PI) / 3) * r, 100 - Math.cos((i * Math.PI) / 3) * r];
+const point = (i, r) => [100 + Math.sin((i * Math.PI*2) / axes.length) * r, 100 - Math.cos((i * Math.PI*2) / axes.length) * r];
 const poly = (rs) => rs.map((r, i) => point(i, r).join(',')).join(' ');
-function radar(values) {
+function radar(values,history) {
   const xy = values.map((n) => (n ?? 0) * 0.67);
-  return `<svg viewBox="0 0 200 200" role="img" aria-label="最近六项测评分布">
- ${[17, 34, 51, 67].map((r) => `<polygon points="${poly(Array(6).fill(r))}" stroke="#ffffff32" fill="#ffffff04"/>`).join('')}
+  return `<svg viewBox="0 0 200 200" role="img" aria-label="八项能力分布，缺项留空">
+ ${[17, 34, 51, 67].map((r) => `<polygon points="${poly(Array(axes.length).fill(r))}" stroke="#ffffff32" fill="#ffffff04"/>`).join('')}
  ${axes
    .map(([, title], i) => {
      const [x, y] = point(i, 87),
@@ -35,6 +40,11 @@ function radar(values) {
      return `<path d="M100 100L${a} ${b}" stroke="#ffffff25"/><text text-anchor="middle" x="${x}" y="${y + 5}" fill="#f5eaf4" font-size="12">${title}</text>`;
    })
    .join('')}
+ ${history.map((past,k)=>{
+ const col=k?'#ffcc70':'#7ee2ff'
+ const pos=past.map(v=>(v??0)*.67)
+ return past.every(Number.isFinite)?`<polygon points="${poly(pos)}" fill="none" stroke="${col}" stroke-dasharray="3 2"/>`:past.map((n,i)=>{if(n===null)return '';const [x,y]=point(i,pos[i]);return `<circle cx="${x}" cy="${y}" r="2.5" stroke="${col}" fill="none"/>`}).join('')
+ }).join('')}
  ${values.every(Number.isFinite) ? `<polygon points="${poly(xy)}" fill="#fa71a440" stroke="#ff86ae" stroke-width="2"/>` : ''}
  ${xy
    .map((r, i) => {
@@ -44,28 +54,27 @@ function radar(values) {
    })
    .join('')}</svg>`;
 }
-const runner = `<svg viewBox="0 0 240 260" aria-hidden="true"><defs><linearGradient id="silk" x2="0" y2="1"><stop stop-color="#ffe5ee"/><stop offset="1" stop-color="#ef6d9d"/></linearGradient></defs>
-<g fill="none" stroke="#ff9ebc" opacity=".45"><circle cx="124" cy="122" r="94"/><circle cx="124" cy="122" r="103" stroke-dasharray="1 6" stroke-width="3"/><path d="M4 127H214M24 160H194M12 185H219"/></g>
-<g fill="url(#silk)"><path d="M149 43q8-13 23-6l7 10-4 5 1 6-6 9-11-4-6 7-12-8zM142 62l16 10-7 24-18 19-13 23-33-6 22-33 6-19-22 2-23 27-10-3 24-37 25-3z"/><path d="M150 77l9 26 29-11 8-8 10 5-12 12-39 20-14-18zM90 128l29 5 44 6q12 2 10 14l-13 51 11 17-8 3-21-15 12-49-51-2-21-11z"/><path opacity=".72" d="M89 132l26 14-35 36-52-2-13 15-4-7 12-25 46 1z"/></g></svg>`;
 export function athlete(root, { profile, state, records, go, esc, toast, openTest }) {
   let period = 7,
     metric = 0;
-  const scores = axes.map(([id]) => {
+  const snapshot = cutoff => axes.map(([id]) => {
     const r = records.find(
       (r) =>
         (id === 'run' ? r.kind === 'run' || !r.kind : r.type === id) &&
-        Number.isFinite(r.score) &&
-        r.result?.valid !== false && !r.result?.quality?.limited,
+        r.at<=cutoff && Number.isFinite(r.score) && r.result?.quality?.sufficient!==false &&
+        r.result?.valid !== false &&
+        !r.result?.quality?.limited,
     );
     return r ? Math.min(100, Math.max(0, Math.round(r.score))) : null;
   });
+  const scores=snapshot(Date.now()),prior=[30,90].map(n=>snapshot(Date.now()-n*86400000))
   const runs = records.filter((r) => r.kind === 'run' || !r.kind);
   const distance = sum(state.activities.map((a) => Number(a.km) || 0));
   root.innerHTML = `<div class="athlete-top"><h2>运动名片</h2><button class="btn sm" data-edit>编辑档案</button></div>
  <div class="hero-grid"><section class="athlete-pass">
- <div class="pass-head"><div><strong>${scores[0] ?? '—'}</strong> <small>跑姿评分</small></div><span>ACHEN　/　${new Date().getFullYear()}</span></div>
- <div class="athlete-art"><button class="portrait" aria-label="选择本机封面照片"></button><div>${radar(scores)}</div></div>
- <h2>${esc(profile.nickname || '跑者')}</h2><div class="motto">${esc(profile.goal || '改善跑姿')}　·　${runs.length} 次跑姿分析</div>
+ <div class="pass-lead"><div><small>RUNNING WORLD</small><h2>${esc(profile.nickname || '跑者')}</h2><div class="motto">${esc(profile.goal || '改善跑姿')} · ${runs.length} 次跑姿分析</div><button class="switch-kit" type="button">换个形象 ↻</button></div><button class="portrait" aria-label="选择本机封面照片"></button></div>
+ <div class="pass-head"><div><strong>${scores[0] ?? '—'}</strong> <small>跑姿评分</small></div><button data-radar>能力雷达 ↗</button></div>
+ <div class="athlete-art" hidden>${radar(scores,prior)}<small>实心为最近评分，蓝色为 30 天前，橙色为 90 天前。各取当时最近记录。</small></div>
  <div class="ratings">${axes.map(([id, title], i) => `<button data-axis="${id}" style="--tone:${colors[i]}"><span>${title}</span><b>${scores[i] ?? '—'}</b><i><em style="width:${scores[i] ?? 0}%"></em></i></button>`).join('')}</div>
  <footer><span>最近有效评分</span><button data-photo>更换照片</button><button data-clear hidden>移除</button></footer><input class="file-input" type="file" accept="image/*" aria-label="封面照片"></section>
  <section class="card activity-panel"><div class="flex"><h3>运动趋势</h3><div class="switcher"><button data-days="7">7 天</button><button data-days="30">30 天</button></div></div>
@@ -101,7 +110,7 @@ export function athlete(root, { profile, state, records, go, esc, toast, openTes
     try {
       url = localStorage.getItem(photoKey);
     } catch {}
-    photo.innerHTML = runner;
+    photo.innerHTML = pixel(partner());
     remove.hidden = true;
     if (url?.startsWith('data:image/jpeg;base64,')) {
       const img = new Image();
@@ -111,6 +120,21 @@ export function athlete(root, { profile, state, records, go, esc, toast, openTes
       remove.hidden = false;
     }
   }
+  $('[data-radar]').onclick = () => {
+    const radar = $('.athlete-art');
+    radar.hidden = !radar.hidden;
+    $('[data-radar]').textContent = radar.hidden ? '能力雷达 ↗' : '收起雷达';
+  };
+  $('.switch-kit').onclick = () => {
+    if (photo.querySelector('img')) return toast('移除照片后可切换像素形象');
+    localStorage.setItem('achen.partner', String((partner() + 1) % 6));
+    show();
+    const face = document.querySelector('.goal-art .pixel-art');
+    if (face) face.outerHTML = pixel(partner());
+    document
+      .querySelectorAll('#atlas .core i,#atlas .mini-face')
+      .forEach((el) => (el.innerHTML = pixel(partner())));
+  };
   photo.onclick = $('[data-photo]').onclick = () => file.click();
   remove.onclick = () => {
     localStorage.removeItem(photoKey);
@@ -183,5 +207,23 @@ export function athlete(root, { profile, state, records, go, esc, toast, openTes
     slider.oninput();
   }
   draw();
-  dashboard(root,state,records,toast);
+  dashboard(root, state, records, toast);
+  const perf = root.lastElementChild;
+  const nav = document.createElement('nav');
+  nav.className = 'insight-jump';
+  nav.innerHTML =
+    '<button>本周</button><button>负荷</button><button>测速</button><button>恢复</button><button>更多</button>';
+  nav.onclick = (e) => {
+    const index = [...nav.children].indexOf(e.target);
+    if (index < 0) return;
+    const name = ['本周', '负荷', '测速', '恢复', '日历'][index];
+    [...perf.querySelectorAll('.perf-nav button')].find((b) => b.textContent === name)?.click();
+    perf.scrollIntoView({
+      block: 'start',
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    });
+  };
+  $('.athlete-top').after(nav);
+  nav.insertAdjacentHTML('afterend', weekHeader(state, timeline(state, 14)));
+  $('.week-peek').onclick = () => nav.firstElementChild.click();
 }

@@ -1,22 +1,60 @@
-function summarize(points, name) {
+export function summarize(points, name) {
   const valid = points.filter((p) => Number.isFinite(p.t));
-  let meters = 0;
+  let meters = 0,
+    seconds = 0,
+    hrSeconds = 0,
+    beats = 0;
+  const splits = [];
+  function finish(length) {
+    if (splits.length >= 1000) throw Error('分段过多');
+    splits.push({
+      meters: +length.toFixed(2),
+      seconds: +seconds.toFixed(2),
+      hr: hrSeconds > 0 && hrSeconds >= seconds * 0.8 ? Math.round(beats / hrSeconds) : null,
+    });
+    seconds = hrSeconds = beats = 0;
+  }
   for (let i = 1; i < valid.length; i++) {
     const a = valid[i - 1],
       b = valid[i],
       rad = Math.PI / 180;
+    if (b.t < a.t) throw Error('活动时间顺序错误');
+    const dt = (b.t - a.t) / 1000,
+      prev = meters;
     if (Number.isFinite(a.d) && Number.isFinite(b.d)) meters += Math.max(0, b.d - a.d);
     else if ([a.x, a.y, b.x, b.y].every(Number.isFinite)) {
       const v =
         Math.sin(((b.y - a.y) * rad) / 2) ** 2 +
         Math.cos(a.y * rad) * Math.cos(b.y * rad) * Math.sin(((b.x - a.x) * rad) / 2) ** 2;
-      meters += 12742000 * Math.asin(Math.sqrt(Math.min(1, v)));
+      meters += 12742000 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, v))));
     }
+    const length = meters - prev;
+    if (!Number.isFinite(length) || meters > 1000000) throw Error('距离数据异常');
+    let done = 0;
+    const bpm = [a.hr, b.hr].filter((x) => Number.isFinite(x) && x > 0 && x < 255);
+    const rate = bpm.length ? bpm.reduce((a, b) => a + b, 0) / bpm.length : null;
+    const add = (t) => {
+      seconds += t;
+      if (rate) {
+        hrSeconds += t;
+        beats += rate * t;
+      }
+    };
+    while (length > 0 && (splits.length + 1) * 1000 <= meters) {
+      const offset = (splits.length + 1) * 1000 - prev;
+      add((dt * (offset - done)) / length);
+      done = offset;
+      finish(1000);
+    }
+    add(length > 0 ? (dt * (length - done)) / length : dt);
   }
+  const tail = meters - 1000 * splits.length;
+  if (tail >= 1 && seconds > 0) finish(tail);
   const hr = valid.map((p) => p.hr).filter((n) => n > 0 && n < 255);
   if (valid.length < 2 || valid.at(-1).t <= valid[0].t) throw Error('没有连续的有效时间点');
   return {
     name,
+    splits,
     at: valid[0].t,
     km: meters / 1000,
     seconds: Math.round((valid.at(-1).t - valid[0].t) / 1000),
@@ -85,8 +123,8 @@ export function fitActivity(buf, name) {
     if (def.g === 20 && last)
       points.push({
         t: (last + 631065600) * 1000,
-        x: (data[1] * 180) / 2 ** 31,
-        y: (data[0] * 180) / 2 ** 31,
+        x: data[1] === 2147483647 ? NaN : (data[1] * 180) / 2 ** 31,
+        y: data[0] === 2147483647 ? NaN : (data[0] * 180) / 2 ** 31,
         d: data[5] === 4294967295 ? NaN : data[5] / 100,
         hr: data[3],
       });

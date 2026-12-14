@@ -1,3 +1,4 @@
+import {pixel,partner} from './pixels.js';
 const base = [
   ['run', '跑姿分析', 48, 44, 49, 42, 0],
   ['camera', '拍摄视频', 30, 25, 23, 27, 0],
@@ -108,11 +109,17 @@ export function atlas(root, visit, theme, info, records = []) {
   const save = () => localStorage.setItem('achen.graph', JSON.stringify(config));
   const safe = (x) => String(x).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
   const again = () => atlas(root, visit, theme, info, records);
-  for (const r of records.slice(0, 6)) {
+  // Keep one shortcut per recent movement so repeated sets do not cover the graph.
+  const recent=[];
+  for (const row of records) {
+    if (!recent.some(r=>r.type===row.type && r.kind===row.kind)) recent.push(row);
+    if(recent.length===(innerWidth<700?2:6)) break;
+  }
+  for (const r of recent) {
     const idx = nodes.length;
     const related = nodes.findIndex((n) => n[0] === r.type);
     edges.push([18, idx], [related >= 0 ? related : r.kind === 'test' ? 6 : r.kind === 'task' ? 22 : 0, idx]);
-    nodes.push(['rec' + idx, safe(r.short), 14 + (idx % 5) * 9, 68, 18, 65, 4]);
+    nodes.push(['rec' + idx, safe(r.short), 14 + (idx % 5) * 9, 68, idx === base.length ? 23 : 72, idx === base.length ? 11 : 49, 4]);
   }
   config.notes.forEach((n, i) => {
     const parent = Math.max(
@@ -177,7 +184,7 @@ export function atlas(root, visit, theme, info, records = []) {
   }
   function enter(id) {
     if (id.startsWith('note')) editor(nodes.findIndex((n) => n[0] === id));
-    else if (id.startsWith('rec')) records[Number(id.slice(3)) - base.length].open();
+    else if (id.startsWith('rec')) recent[Number(id.slice(3)) - base.length].open();
     else visit(id);
   }
   observer?.disconnect();
@@ -187,10 +194,10 @@ export function atlas(root, visit, theme, info, records = []) {
   ${groups.map((k, g) => `<details ${g === 0 ? 'open' : ''}><summary><i class="g${g}"></i>${nodes[k][1]}</summary>${nodes.map(([id, label, , , , , group], i) => (group === g ? `<button data-to="${id}">${label}</button>` : '')).join('')}</details>`).join('')}<p hidden>没有匹配的功能</p></div>
   <button class="account" data-to="profile">${icon('user')}<span></span> ›</button></aside>
   <div class="workspace"><header><button id="fold" aria-label="展开或收起目录">${icon('menu')}</button><b>${icon('graph')} 运动图谱</b><button id="add-note" aria-label="添加知识节点">＋</button><button id="find" aria-label="查找节点">${icon('search')}</button><button id="motion" aria-label="动态背景">≈</button><button id="light" aria-label="切换深浅色">${icon('sun')}</button></header>
-  <div class="field"><div class="network"><svg class="links" width="100%" height="100%">${edges.map(() => '<line/>').join('')}</svg>
-  ${nodes.map(([id, label, , , , , g], i) => `<button data-to="${id}" class="orb g${g} ${groups.includes(i) ? 'hub' : ''} ${i === 0 ? 'core' : ''}"><i>${i ? '' : icon('runner')}</i><span>${label}</span></button>`).join('')}</div></div>
+  <div class="atlas-launch"><button data-to="train">今日训练</button><button data-to="camera">拍摄分析</button><button data-to="library">动作库</button></div><div class="field"><div class="network"><svg class="links" width="100%" height="100%">${edges.map(() => '<line/>').join('')}</svg>
+  ${nodes.map(([id, label, , , , , g], i) => `<button data-to="${id}" class="orb g${g} ${groups.includes(i) ? 'hub' : ''} ${i === 0 ? 'core' : ''}"><i>${i ? '' : pixel(partner())}</i><span>${label}</span></button>`).join('')}</div></div>
   <div class="tools"><button aria-label="缩小">−</button><output>100%</output><button aria-label="放大">+</button><button aria-label="重置视图">${icon('center')}</button></div>
-  <button class="pass-shortcut" data-to="profile" aria-label="个人中心">${icon('user')} 我的</button></div>`;
+  <button class="pass-shortcut" data-to="profile" aria-label="个人中心"><span class="mini-face">${pixel(partner())}</span> 我的</button></div>`;
   const $ = (s) => root.querySelector(s),
     field = $('.field'),
     net = $('.network'),
