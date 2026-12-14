@@ -1,4 +1,6 @@
-import { catalog, localDay, explain, findMove, schedule } from './training.js';
+import { parseSets, namedMove } from './sets.js';
+import { budget, describeBudget, planDiff } from './budget.js';
+import { localDay, explain, findMove, schedule } from './training.js';
 import { real, baseline, linksFor, proposePlan, planDay } from './journey.js';
 import { charts, legacy } from './lab-data.js';
 import { velocityStats } from './performance.js';
@@ -22,57 +24,7 @@ export function period(data, n, now = Date.now()) {
   };
 }
 export function draftSets(q, now = Date.now()) {
-  const name =
-    q.includes('深蹲') && !q.includes('过头') && !q.includes('单腿')
-      ? 'backSquat'
-      : q.includes('硬拉') && !/单腿|罗马尼亚/.test(q)
-        ? 'deadlift'
-        : null;
-  const m = name
-    ? findMove(name)
-    : catalog.filter((m) => q.includes(m.name)).sort((a, b) => b.name.length - a.name.length)[0];
-  const kg = q.match(/(\d+(?:\.\d+)?)\s*(?:kg|公斤|千克)/i),
-    rep = q.match(/(\d+)\s*次/),
-    sets = q.match(/(\d+)\s*组/);
-  if (
-    !m ||
-    !rep ||
-    !/(记录|记下|添加|保存)/.test(q) ||
-    /-\s*\d|负\s*\d|\d+\.\d+\s*[次组]/.test(q) ||
-    /不要|取消|删除/.test(q)
-  )
-    return;
-  const count = Number(sets?.[1] || 1),
-    reps = Number(rep[1]),
-    weight = kg ? Number(kg[1]) : null;
-  if (count < 1 || count > 30 || reps < 1 || reps > 999 || weight > 1000) return;
-  const day = localDay(now),
-    setType = q.includes('热身')
-      ? 'warmup'
-      : q.includes('递减')
-        ? 'drop'
-        : q.includes('力竭')
-          ? 'failure'
-          : 'normal';
-  return Array.from({ length: count }, () => {
-    const id = crypto.randomUUID();
-    return {
-      move: m.id,
-      exerciseId: m.id,
-      exerciseName: m.name,
-      id,
-      setId: id,
-      at: now,
-      day,
-      seconds: 0,
-      kg: weight,
-      reps,
-      setType,
-      source: 'manual',
-      feel: '',
-      note: '',
-    };
-  });
+  return parseSets(q, now)?.rows;
 }
 export function summarizeRecord(r) {
   if (!real(r)) return null;
@@ -112,15 +64,17 @@ export function coachData({ records, data, profile, prefs, context, lab }, histo
     }));
   return {
     goal: profile.goal,
-    gear: prefs.gear,
-    minutes: prefs.minutes,
-    days: prefs.days,
+    gear: data.plan?.gear ?? prefs.gear,
+    minutes:
+      data.dayPlan?.day === localDay(Date.now()) ? data.dayPlan.minutes : data.plan?.minutes || prefs.minutes,
+    days: data.plan?.days ?? prefs.days,
     week: period(data, 7),
     month: period(data, 30),
     paused: !!data.paused,
     plan: data.plan && {
       start: data.plan.start,
       days: data.plan.days,
+      minutes: data.plan.minutes,
       ids: data.plan.ids,
       seconds: data.plan.seconds,
     },
@@ -149,32 +103,92 @@ export function coachReply(q, env) {
   const records = env.records.filter(real),
     runs = records.filter((r) => r.kind !== 'test');
   const today = localDay(Date.now());
-  const rows = draftSets(q);
+  const draft = parseSets(q),
+    rows = draft?.rows;
+  if (draft?.error) return { text: draft.error, to: 'library' };
   if (rows) {
-    const x = rows[0];
     return {
-      text: `${x.exerciseName} · ${x.kg == null ? '未填重量' : x.kg + ' kg'} · ${x.reps} 次 × ${rows.length} 组`,
+      text: draft.text,
       patch: { logs: [...rows.map((r) => ({ ...r, ...linksFor(data.plan, today, r.move) })), ...data.logs] },
       action: '确认记录',
     };
   }
   if (/记录|记下/.test(q) && /次|组/.test(q))
     return { text: '请写明动作、次数和组数，如「记录深蹲 80kg 5次 3组」。', to: 'library' };
-  if (/(?:生成|创建|制定|安排|调整|做).*计划|只有.*分钟|安排训练/.test(q)) {
+  q = q.normalize('NFKC');
+  const timed = q.match(/(\d+)\s*分钟/);
+  const scopeToday = /今天|今日|本次|这次|仅剩/.test(q);
+  const scopeCycle = /每周|每次|四周|周期/.test(q);
+  if ((scopeToday && scopeCycle && timed) || q.match(/\d+\s*分钟/g)?.length > 1)
+    return { text: '请分开设置今天和周期的时长。', to: 'train' };
+  if (scopeToday && !scopeCycle && !timed && /调整|修改|替换|安排.*计划/.test(q))
+    return { text: '今天可以练几分钟？例如「今天只有 10 分钟」。', to: 'train' };
+  const temporary = !!timed && (scopeToday || /只有/.test(q)) && !scopeCycle;
+  if (
+    temporary ||
+    (timed && /周期|每次|四周/.test(q)) ||
+    /(?:生成|创建|制定|安排|调整|做|替换|修改).*计划|安排训练|每周.*分钟/.test(q)
+  ) {
     if (data.paused) return { text: '训练计划已暂停。', to: 'train' };
-    const minutes = Math.min(180, Math.max(2, Number(q.match(/(\d+)\s*分钟/)?.[1]) || prefs.minutes || 15));
-    const days = Math.min(4, Math.max(1, Number(q.match(/每周\s*(\d+)/)?.[1]) || prefs.days || 3));
+    if (/不要|取消|删除|不用|别改/.test(q)) return { text: '已保留原安排。', to: 'train' };
+    const minutes = Number(timed?.[1] ?? data.plan?.minutes ?? prefs.minutes ?? 15);
+    const days = Number(q.match(/每周\s*(\d+)/)?.[1] ?? data.plan?.days ?? prefs.days ?? 3);
+    if (minutes < 2 || minutes > 180 || days < 1 || days > 4 || /[-.]\d+\s*(分钟|天)/.test(q))
+      return { text: '每次可安排 2 至 180 分钟，每周 1 至 4 天。', to: 'plan' };
+    const old = data.plan;
+    const requested = q.replace(/(?:不用|不要用|没有|无)(?:杠铃|哑铃)/g, '');
+    const gear = /无器械|自重|徒手/.test(requested)
+      ? '徒手'
+      : requested.match(/哑铃|杠铃/)?.[0] || (requested !== q ? '徒手' : undefined);
     const plan = proposePlan(
-      /力量|深蹲/.test(q) ? '力量训练' : profile.goal,
+      gear || /力量|深蹲/.test(q) ? '力量训练' : profile.goal,
       runs,
       data,
       minutes,
       days,
       today,
+      gear || old?.gear || prefs.gear,
     );
+    if (old && !gear && !/力量|深蹲|生成|创建|替换/.test(q)) {
+      plan.title = old.title;
+      plan.ids = old.ids.slice();
+      plan.seconds = budget(minutes, plan.ids).seconds;
+    }
+    if (temporary) {
+      const n = planDay(old, today),
+        active = n >= 0 && n < 28;
+      const task = active ? schedule(old, n, data.dayPlan) : null;
+      if (task && task.kind !== '训练')
+        return { text: '今天是' + task.kind + '日，保留原安排。可以在日历调换日期。', to: 'plan' };
+      const ids =
+        !gear && data.dayPlan?.day === today ? data.dayPlan.ids : active && !gear ? old.ids : plan.ids;
+      const before =
+        !active && data.dayPlan?.day === today
+          ? describeBudget(budget(data.dayPlan.minutes, data.dayPlan.ids))
+          : task?.budget
+            ? describeBudget(task.budget)
+            : task
+              ? '单项 ' + task.seconds + ' 秒'
+              : '未安排定时训练';
+      const dayPlan = { day: today, minutes, ids, planId: active ? old.id || old.start : null };
+      return {
+        text:
+          '仅今天 · ' +
+          today +
+          '\n原安排　' +
+          before +
+          '\n调整后　' +
+          describeBudget(budget(minutes, ids)) +
+          '\n' +
+          ids.map((id) => findMove(id).name).join('、') +
+          '。明天恢复原安排。',
+        action: '仅调整今天',
+        patch: { dayPlan },
+      };
+    }
     return {
-      text: `${plan.title} · 每周 ${days} 天 · 单项 ${plan.seconds} 秒。${plan.ids.map((id) => findMove(id).name).join('、')}。从今天开始四周${data.plan ? '，将替换当前安排' : ''}。`,
-      patch: { plan },
+      text: planDiff(old, plan, findMove) + '\n' + describeBudget(budget(minutes, plan.ids)),
+      patch: { plan, dayPlan: null },
       action: '应用计划',
     };
   }
@@ -182,7 +196,7 @@ export function coachReply(q, env) {
     const n = planDay(data.plan, today);
     if (!(n >= 0 && n < 28)) return { text: '先创建四周计划，每周安排一次复测。', to: 'plan' };
     for (let i = n; i < 28; i++) {
-      const d = schedule(data.plan, i);
+      const d = schedule(data.plan, i, data.dayPlan);
       if (d.kind === '复测' && !runs.some((r) => localDay(r.at) === d.day))
         return { text: '下次复测在 ' + d.day + '，可以在四周日历调换日期。', to: 'plan' };
     }
@@ -198,29 +212,41 @@ export function coachReply(q, env) {
       to: 'summary',
     };
   }
-  if (/没有杠铃|替代/.test(q))
-    return { text: '可查看徒手深蹲或分腿蹲示范，确认场地和器械是否合适。', test: 'squat' };
+  if (/没有杠铃|替代/.test(q)) return { text: '可选徒手深蹲或分腿蹲。', libraryMove: '徒手深蹲' };
   if (/打开|开始|进入|查看/.test(q)) {
     const chart = [...charts, ...legacy].find(
       ([id, title]) => q.toUpperCase().includes(id) || q.includes(title),
     );
     if (chart) return { text: chart[1], chartId: chart[0] };
-    const move = catalog.find((m) => m.test && q.includes(m.name));
-    if (move) return { text: move.cue, test: move.id };
+    const alias = namedMove(q);
+    const move = findMove(alias?.id);
+    if (move?.test) return { text: move.cue, test: move.id };
+    if (alias && (!/测速|VBT/i.test(q) || /徒手|自重/.test(q)))
+      return {
+        text: alias.name + ' · ' + (move?.cue || alias.gear),
+        libraryMove: move?.name,
+        timerMove: move ? undefined : alias,
+      };
+    if (/壶铃|哑铃|史密斯/.test(q)) return { text: '请在动作库确认器械和动作。', to: 'library' };
 
     if (/跳跃|纵跳/.test(q)) return { text: '先看跳跃示范，再按提示拍摄。', test: 'jump' };
-    if (/测速|深蹲|VBT/i.test(q))
-      return { text: '从侧面拍摄，开启杠铃片测速并填写实测直径。', test: 'backSquat' };
+    if (/测速|VBT/i.test(q)) return { text: '从侧面拍摄，开启杠铃片测速并填写实测直径。', test: 'backSquat' };
     if (/跑姿/.test(q)) return { text: '选择拍摄或导入视频。', to: 'run' };
   }
   if (/今天|本周练|当前计划/.test(q)) {
     const n = planDay(data.plan, today),
-      task = n >= 0 && n < 28 ? schedule(data.plan, n) : null;
+      task =
+        n >= 0 && n < 28
+          ? schedule(data.plan, n, data.dayPlan)
+          : data.dayPlan?.day === today
+            ? { kind: '训练', ids: data.dayPlan.ids, budget: budget(data.dayPlan.minutes, data.dayPlan.ids) }
+            : null;
     return {
       text: data.paused
         ? '训练已暂停。'
         : task
-          ? task.kind +
+          ? (task.budget ? describeBudget(task.budget) + '\n' : '') +
+            task.kind +
             '日 · ' +
             (task.ids.map((id) => findMove(id)?.name || '跑姿复测').join('、') || '没有计划内任务')
           : '打开今日训练查看推荐，也可以让我生成计划。',

@@ -1,3 +1,4 @@
+import { budget } from './budget.js';
 import { localDay, schedule, findMove, templates, recommend } from './training.js';
 import { validate } from './lab-data.js';
 import { velocityStats, agreement, reference } from './performance.js';
@@ -63,6 +64,13 @@ export function restorePrefs(prefs) {
   )
     throw Error('训练记录格式错误');
   if (t) {
+    for (const p of [t.plan, t.dayPlan]) {
+      if (!p) continue;
+      if (p.minutes != null || p === t.dayPlan) {
+        if (!Array.isArray(p.ids) || p.ids.some((id) => !findMove(id))) throw Error('训练动作无效');
+        budget(p.minutes, p.ids);
+      }
+    }
     if (!t.favorites) t.favorites = [];
     if (t.logs.some((l) => typeof l.day !== 'string' || !Number.isFinite(l.at))) throw Error('训练日期无效');
   }
@@ -149,16 +157,20 @@ export function addSet(state, record, values, now = Date.now()) {
     logs: [row, ...state.logs].sort((a, b) => b.at - a.at),
   };
 }
-export function proposePlan(goal, runs, state, minutes, days, day) {
+export function proposePlan(goal, runs, state, minutes, days, day, gear) {
   const title =
     goal === '力量训练'
       ? '基础力量'
       : goal === '动作评估'
         ? '动作控制'
         : recommend(runs.find(real), goal, state.logs);
-  const ids = templates[title].slice();
-  const seconds = Math.max(10, Math.min(60, Math.floor((minutes * 60) / (ids.length + 2)) - 15));
-  return { id: crypto.randomUUID(), start: day, days, seconds, ids, title };
+  const strength = { 哑铃: ['dbBench', 'row', 'press'], 杠铃: ['backSquat', 'bench', 'deadlift'] };
+  const ids = (
+    (title === '基础力量' && Object.hasOwn(strength, gear) && strength[gear]) ||
+    templates[title]
+  ).slice();
+  const { seconds } = budget(minutes, ids);
+  return { id: crypto.randomUUID(), start: day, days, minutes, seconds, ids, title, gear };
 }
 export function validationGroups(records) {
   const groups = new Map();

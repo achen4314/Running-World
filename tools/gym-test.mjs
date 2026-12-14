@@ -8,8 +8,8 @@ const all = Object.keys(parts).flatMap((part) =>
   expand(part, JSON.parse(readFileSync('js/data/' + part + '.json'))),
 );
 test('original movements and all shards retain unique IDs', () => {
-  assert.equal(catalog.length, 35);
-  assert.equal(new Set([...catalog, ...all].map((m) => m.id)).size, 1357);
+  assert.equal(catalog.length, 36);
+  assert.equal(new Set([...catalog, ...all].map((m) => m.id)).size, 1358);
   assert.ok(all.every((m) => m.equipment && m.bodyPart && m.name && m.target && !m.test));
 });
 test('filter and compose without duplicate movements', () => {

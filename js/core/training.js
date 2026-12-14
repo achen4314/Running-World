@@ -1,6 +1,8 @@
+import { timedSession } from './budget.js';
 import { TESTS } from './tests.js';
 
 const extra = [
+  ['airSquat', '徒手深蹲', '双脚站稳，屈髋屈膝下蹲，再平稳起身。', '自重与哑铃'],
   ['march', '原地踏步', '两脚交替离地，保持自然摆臂。', '热身'],
   ['circle', '踝关节绕环', '坐姿抬起一脚，缓慢画圈，换向后换脚。', '热身'],
   ['arm', '原地摆臂', '站稳后交替前后摆臂，留意肩部起伏。', '技术'],
@@ -62,29 +64,32 @@ export const topics = [
   ],
 ];
 export const localDay = (d) => new Date(d).toLocaleDateString('sv-SE');
-export function schedule(plan, offset) {
-  const slot=plan.order?.[offset]??offset;
+export function schedule(plan, offset, temporary) {
+  const slot = plan.order?.[offset] ?? offset;
   const weekday = slot % 7;
   const date = new Date(plan.start + 'T12:00:00');
   date.setDate(date.getDate() + offset);
   const day = localDay(date),
     week = Math.floor(slot / 7);
+  if (temporary?.day === day && temporary.planId === (plan.id || plan.start))
+    return { ...timedSession(day, temporary.ids, temporary.minutes), temporary: true };
   if (weekday === 6) return { day, kind: '复测', ids: ['retest'] };
   if (![0, 2, 4, 5].slice(0, plan.days).includes(weekday)) return { day, kind: '休息', ids: [] };
+  if (plan.minutes) return timedSession(day, plan.ids, plan.minutes);
   const ids = ['march', ...plan.ids, 'walk'];
   return { day, kind: '训练', ids, seconds: plan.seconds + week * 5 };
 }
 export const templates = {
   动作控制: ['wall', 'balance', 'hip'],
   跑步节奏: ['arm', 'step', 'calf'],
-  基础力量: ['squat', 'glute', 'calf'],
+  基础力量: ['airSquat', 'glute', 'calf'],
   轻松活动: ['reach', 'circle', 'toe'],
 };
 export function recommend(run, goal, logs) {
   const keys = run?.result?.faults?.map((f) => f.id) || [];
   if (['吃力', '不适'].includes(logs[0]?.feel)) return '轻松活动';
-  if(goal==='力量训练')return '基础力量';
-  if(goal==='动作评估')return '动作控制';
+  if (goal === '力量训练') return '基础力量';
+  if (goal === '动作评估') return '动作控制';
   if (keys.some((k) => /cadence|overstride/i.test(k))) return '跑步节奏';
   if (keys.length || goal === '改善跑姿') return '动作控制';
   return goal === '养成运动习惯' ? '轻松活动' : '跑步节奏';

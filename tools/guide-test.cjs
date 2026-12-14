@@ -21,7 +21,7 @@ const { chromium } = require('playwright'),
     await p.goto(url + '#library');
     await p.waitForSelector('[data-analyze]');
     const list = await p.locator('[data-do]').evaluateAll((els) => els.map((el) => el.dataset.do));
-    assert.equal(list.length, 35);
+    assert.equal(list.length, 36);
     let guides = 0;
     for (const id of list) {
       const click = (s) => p.click(s);

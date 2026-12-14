@@ -104,14 +104,23 @@ export function timeline(state, n = 364, now = new Date()) {
   }
   const adherence = [];
   if (state.plan?.start && Array.isArray(state.plan.ids)) {
-    const done = new Set(state.logs.map((x) => x.day + '|' + x.move));
+    const done = new Map();
+    for (const l of state.logs) {
+      const k = l.day + '|' + l.move;
+      done.set(k, (done.get(k) || 0) + 1);
+    }
     for (let i = 0; i < 28; i++) {
-      const { day, kind, ids } = schedule(state.plan, i);
+      const { day, kind, ids, blocks } = schedule(state.plan, i, state.dayPlan);
       if (kind !== '训练' || day > days.at(-1).day) continue;
       const tasks = [...new Set(ids)];
       adherence.push({
         day,
-        percent: (100 * tasks.filter((id) => done.has(day + '|' + id)).length) / tasks.length,
+        percent:
+          (100 *
+            tasks.filter(
+              (id) => (done.get(day + '|' + id) || 0) >= (blocks?.find((b) => b.id === id)?.sets || 1),
+            ).length) /
+          tasks.length,
       });
     }
   }

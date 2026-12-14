@@ -19,7 +19,7 @@ for (const move of moves) {
   const missing = frames.map((f) => ({ ...f, lm: f.lm.map((p) => ({ ...p, v: 0 })) }));
   assert.equal(motion(missing, move).valid, false);
 }
-assert.equal(new Set(catalog.map((m) => m.id)).size, 35);
+assert.equal(new Set(catalog.map((m) => m.id)).size, 36);
 for (let n = 1; n <= 4; n++) {
   const days = Array.from({ length: 28 }, (_, i) =>
     schedule({ start: '2026-12-18', days: n, ids: ['calf'], seconds: 30 }, i),

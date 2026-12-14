@@ -1,22 +1,15 @@
-import {calendar,hint} from './journey.js';
-import {mountAssistant} from './assistant.js';
-import {channels} from '../io/sensors.js';
-import {validate} from '../core/lab-data.js';
-import {mergeActivity,read,savePrefs,retest,linksFor,real,baseline} from '../core/journey.js';
+import { timedSession, completedSets, describeBudget, planDiff } from '../core/budget.js';
+import { calendar, hint } from './journey.js';
+import { mountAssistant } from './assistant.js';
+import { channels } from '../io/sensors.js';
+import { validate } from '../core/lab-data.js';
+import { mergeActivity, read, savePrefs, retest, linksFor, real, baseline } from '../core/journey.js';
 import { pixel } from './pixels.js';
 import { dashboard } from './performance.js';
 import { gymImport } from '../io/gym.js';
 import { mountGym } from './gym.js';
 import { types } from '../core/gym.js';
-import {
-  catalog,
-  findMove,
-  topics,
-  localDay,
-  schedule,
-  templates,
-  recommend,
-} from '../core/training.js';
+import { catalog, findMove, topics, localDay, schedule, templates, recommend } from '../core/training.js';
 import { fitActivity, xmlActivity } from '../core/activity.js';
 import { account } from './cloud.js';
 
@@ -62,13 +55,26 @@ export function showStudio(page, api) {
     all = (s) => [...root.querySelectorAll(s)];
   const data = readState(),
     { logs, activities } = data,
-    runs = records.filter((x) => x.kind !== 'test'&&real(x));
+    runs = records.filter((x) => x.kind !== 'test' && real(x));
   const today = localDay(Date.now()),
     mode = recommend(runs[0], profile.goal, logs);
   const plan = data.plan || { start: today, days: 3, seconds: 30, ids: templates[mode], title: mode };
   const offset = Math.floor((Date.parse(today) - Date.parse(plan.start)) / 86400000);
-  const session = schedule(plan, Math.max(0, Math.min(27, offset)));
-  const done = (id, date = today) => id==='retest'?!!retest(runs,date):logs.some((x) => x.day === date && x.move === id);
+  const active = !!data.plan && offset >= 0 && offset < 28;
+  const temporary =
+    data.dayPlan?.day === today && data.dayPlan.planId === (active ? plan.id || plan.start : null);
+  const session =
+    temporary && !active
+      ? timedSession(today, data.dayPlan.ids, data.dayPlan.minutes)
+      : schedule(plan, Math.max(0, Math.min(27, offset)), data.dayPlan);
+  const done = (id, date = today) =>
+    id === 'retest'
+      ? !!retest(runs, date)
+      : completedSets(logs, date, id) >=
+        ((date === today
+          ? session
+          : schedule(plan, Math.round((Date.parse(date) - Date.parse(plan.start)) / 86400000), data.dayPlan)
+        ).blocks?.find((b) => b.id === id)?.sets || 1);
   const persist = () => {
     write(data);
     go(page);
@@ -95,9 +101,9 @@ export function showStudio(page, api) {
     if (b) go(b.dataset.pageLink);
   };
   const area = $('.studio-body');
-  hint(area,page);
-  function openTimer(m, seconds = 30, sessionId) {
-    if (!data.plan) data.plan = plan;
+  hint(area, page);
+  function openTimer(m, seconds = 30, sessionId, restSeconds = 30) {
+    if (page === 'train' && !data.plan && !temporary) data.plan = plan;
     let left = seconds,
       total = 0,
       end = 0,
@@ -106,7 +112,7 @@ export function showStudio(page, api) {
     const dialog = document.createElement('dialog');
     dialog.className = 'rw-dialog session';
     dialog.innerHTML = `<div class="flex"><small>专注训练</small><button data-x aria-label="关闭">✕</button></div><h2>${esc(m.name)}</h2><p>${esc(m.cue)}</p>
-  <div class="dial"><strong></strong><span>准备</span></div><div class="flex"><button data-reset class="btn">重置</button><button data-start class="btn primary">开始</button><button class="btn" data-rest>休息 30 秒</button></div>
+  <div class="dial"><strong></strong><span>准备</span></div><div class="flex"><button data-reset class="btn">重置</button><button data-start class="btn primary">开始</button><button class="btn" data-rest>休息 ${restSeconds} 秒</button></div>
   <form class="rw-form"><div class="set-inputs"><label>组别<select name="setType">${Object.entries(types)
     .slice(0, 4)
     .map(([k, v]) => '<option value="' + k + '">' + v + '</option>')
@@ -120,7 +126,7 @@ export function showStudio(page, api) {
     const q = (s) => dialog.querySelector(s);
     function paint() {
       q('strong').textContent = clock(left);
-      q('.dial').style.setProperty('--arc', 360 * (1 - left / (rest ? 30 : seconds)) + 'deg');
+      q('.dial').style.setProperty('--arc', 360 * (1 - left / (rest ? restSeconds : seconds)) + 'deg');
       q('.dial span').textContent = rest ? '组间休息' : left === 0 ? '本组完成' : timer ? '进行中' : '准备';
       q('[data-start]').textContent = timer
         ? '暂停'
@@ -169,7 +175,7 @@ export function showStudio(page, api) {
       pause();
       if (!rest) savedLeft = left;
       rest = true;
-      left = 30;
+      left = restSeconds;
       toggle();
     };
     q('[data-x]').onclick = () => dialog.close();
@@ -187,8 +193,8 @@ export function showStudio(page, api) {
         exerciseId: m.id,
         exerciseName: m.name,
         setType,
-        ...linksFor(data.plan,localDay(Date.now()),m.id),
-        ...(sessionId?{sessionId}:{}),
+        ...linksFor(data.plan, localDay(Date.now()), m.id),
+        ...(sessionId ? { sessionId } : {}),
         reps: reps ? Number(reps) : null,
         kg: kg ? Number(kg) : null,
         day: localDay(Date.now()),
@@ -197,7 +203,8 @@ export function showStudio(page, api) {
         feel,
         note,
       });
-      if (feel === '吃力') data.plan.seconds = Math.max(15, data.plan.seconds - 5);
+      if (feel === '吃力' && data.plan && !data.plan.minutes && !temporary)
+        data.plan.seconds = Math.max(15, data.plan.seconds - 5);
       if (feel === '不适') data.paused = true;
       dialog.close();
       persist();
@@ -210,19 +217,34 @@ export function showStudio(page, api) {
       .map((id, i) => {
         const m = findMove(id);
         if (!m)
-          return `<div class="panel card"><h3>本周复测${done('retest')?' · 已完成 ✓':''}</h3><p>保持机位、配速和拍摄环境一致。</p>${button('run', '跑姿复测', 'primary')} <button class="btn sm" data-recheck>查看对比</button></div>`;
-        return `<article class="task"><i>${done(id) ? '✓' : String(i + 1).padStart(2, '0')}</i><div><h3>${m.name}</h3><p>${m.group} · ${seconds} 秒</p></div>${m.test ? `<button class="link-btn" data-analyze="${id}">分析</button>` : ''}<button class="btn sm" data-do="${id}" data-seconds="${seconds}">${done(id) ? '再练' : '开始'}</button></article>`;
+          return `<div class="panel card"><h3>本周复测${done('retest') ? ' · 已完成 ✓' : ''}</h3><p>保持机位、配速和拍摄环境一致。</p>${button('run', '跑姿复测', 'primary')} <button class="btn sm" data-recheck>查看对比</button></div>`;
+        const block = page === 'train' && session.blocks?.find((b) => b.id === id);
+        const amount = block ? completedSets(logs, today, id) : 0;
+        const duration = block?.seconds || seconds;
+        const info = block
+          ? `${Math.min(amount, block.sets)}/${block.sets} 组 · ${duration} 秒${block.rest ? ' · 组间 ' + block.rest + ' 秒' : ''}`
+          : `${seconds} 秒`;
+        return `<article class="task"><i>${done(id) ? '✓' : String(i + 1).padStart(2, '0')}</i><div><h3>${m.name}</h3><p>${m.group} · ${info}</p></div>${m.test ? `<button class="link-btn" data-analyze="${id}">分析</button>` : ''}<button class="btn sm" data-do="${id}" data-seconds="${duration}" data-break="${block?.rest || session.budget?.change || 30}">${done(id) ? '再练' : '开始'}</button></article>`;
       })
       .join('');
   }
   function actions() {
-    if($('[data-recheck]'))$('[data-recheck]').onclick=()=>{
-      const latest=retest(runs,today)||runs[0],before=latest&&baseline(runs,latest);
-      if(!before)return toast('需要两次同机位的跑姿记录');
-      api.compare(before,latest);
-    };
+    if ($('[data-recheck]'))
+      $('[data-recheck]').onclick = () => {
+        const latest = retest(runs, today) || runs[0],
+          before = latest && baseline(runs, latest);
+        if (!before) return toast('需要两次同机位的跑姿记录');
+        api.compare(before, latest);
+      };
     all('[data-do]').forEach(
-      (b) => (b.onclick = () => openTimer(findMove(b.dataset.do), Number(b.dataset.seconds) || 30)),
+      (b) =>
+        (b.onclick = () =>
+          openTimer(
+            findMove(b.dataset.do),
+            Number(b.dataset.seconds) || 30,
+            undefined,
+            Number(b.dataset.break) || 30,
+          )),
     );
     all('[data-analyze]').forEach(
       (b) =>
@@ -234,11 +256,11 @@ export function showStudio(page, api) {
   }
   if (page === 'train') {
     const completed = session.ids.filter((id) => done(id)).length,
-      ended = offset >= 28;
-    area.innerHTML = `<section class="training-hero"><div><small>${today} · 星期${week[new Date().getDay()]}</small><h2>${data.paused ? '计划暂停' : ended ? '本周期结束' : session.kind === '训练' ? esc(plan.title) : session.kind + '日'}</h2>
-   <p>${data.paused ? '如仍有不适请咨询专业人员。' : ended ? '本期已结束' : plan.start === today && !data.plan ? '按目标推荐' : '第 ' + (offset + 1) + ' 天 / 28 天'}</p>
+      ended = offset >= 28 && !temporary;
+    area.innerHTML = `<section class="training-hero"><div><small>${today} · 星期${week[new Date().getDay()]}</small><h2>${data.paused ? '计划暂停' : ended ? '本周期结束' : temporary ? '今日调整' : session.kind === '训练' ? esc(plan.title) : session.kind + '日'}</h2>
+   <p>${data.paused ? '如仍有不适请咨询专业人员。' : ended ? '本期已结束' : temporary ? '仅今天有效' : plan.start === today && !data.plan ? '按目标推荐' : '第 ' + (offset + 1) + ' 天 / 28 天'}</p>
    ${button('plan', '调整计划')} ${button('summary', '训练总结')}</div><strong>${completed}<small> / ${session.ids.length}</small></strong></section>
-   <div class="columns"><section class="card panel"><h3>每日任务</h3>${data.paused ? '<button id="resume" class="btn">恢复计划</button>' : ended ? button('plan', '开始新周期') : tasks(session.ids, session.seconds) || '<p>今天没有计划内任务。</p>'}</section>
+   <div class="columns"><section class="card panel"><h3>每日任务</h3>${!ended && session.budget ? `<p>${describeBudget(session.budget)}</p>` : ''}${temporary ? '<button class="link-btn" data-revert-day>恢复原安排</button>' : ''}${data.paused ? '<button id="resume" class="btn">恢复计划</button>' : ended ? button('plan', '开始新周期') : tasks(session.ids, session.seconds) || '<p>今天没有计划内任务。</p>'}</section>
    <section class="card panel"><h3>最近反馈</h3>${
      logs
        .slice(0, 3)
@@ -248,6 +270,11 @@ export function showStudio(page, api) {
        )
        .join('') || '<p>完成一项练习后，记录训练感受与备注。</p>'
    }${button('library', '浏览动作库')} ${button('coach', '咨询教练')}</section></div>`;
+    if ($('[data-revert-day]'))
+      $('[data-revert-day]').onclick = () => {
+        delete data.dayPlan;
+        persist();
+      };
     if ($('#resume'))
       $('#resume').onclick = () => {
         data.paused = false;
@@ -261,6 +288,8 @@ export function showStudio(page, api) {
      .map((k) => `<option ${k === plan.title ? 'selected' : ''}>${k}</option>`)
      .join('')}</select></label>
    <label>每周训练天数<input type="number" required min="1" max="4" name="days" value="${plan.days}"></label>
+   <label>计时方式<select name="timing"><option value="total" ${plan.minutes ? 'selected' : ''}>每次总时长</option><option value="single" ${plan.minutes ? '' : 'selected'}>单项秒数</option></select></label>
+   <label>每次分钟<input type="number" name="minutes" min="2" max="180" required value="${plan.minutes || 15}"></label>
    <label>单项秒数<input type="number" required min="10" max="600" name="seconds" value="${plan.seconds}"></label>
    <fieldset><legend>自选动作 · 最多 6 项</legend>${catalog
      .filter((m) => !['march', 'walk'].includes(m.id))
@@ -270,13 +299,31 @@ export function showStudio(page, api) {
      )
      .join('')}</fieldset>
    <button class="btn primary">开始四周计划</button></form>
-   <div class="card panel"><h3>当前安排</h3><p>每周单项增加 5 秒，每七天安排一次复测。</p>
+   <div class="card panel"><h3>当前安排</h3><p>${plan.minutes ? '每次 ' + plan.minutes + ' 分钟，含休息和换项。' : '每周单项增加 5 秒。'}每周一次复测。</p>
    ${Array.from({ length: 28 }, (_, i) => {
-     const d = schedule(plan, i);
+     const d = schedule(plan, i, data.dayPlan);
      return `<details><summary>${d.day} · ${d.kind} ${d.ids.length && d.ids.every((id) => done(id, d.day)) ? '✓' : ''}</summary>${d.ids.map((id) => findMove(id)?.name || '跑姿复测').join(' / ') || '自由休息'}</details>`;
    }).join('')}</div></div>`;
     const form = $('form');
-    calendar(area,plan,done,next=>{data.plan=next;persist()},!!data.plan);
+    calendar(
+      area,
+      plan,
+      done,
+      (next) => {
+        data.plan = next;
+        persist();
+      },
+      !!data.plan,
+      data.dayPlan,
+    );
+    form.elements.timing.onchange = () => {
+      const timed = form.elements.timing.value === 'total';
+      for (const key of ['seconds', 'minutes']) {
+        const input = form.elements[key];
+        input.disabled = input.parentElement.hidden = timed === (key === 'seconds');
+      }
+    };
+    form.elements.timing.onchange();
     form.elements.title.onchange = () => {
       all('[name=ids]').forEach((c) => (c.checked = templates[form.elements.title.value].includes(c.value)));
     };
@@ -285,13 +332,22 @@ export function showStudio(page, api) {
       const f = new FormData(form),
         ids = f.getAll('ids');
       if (!ids.length || ids.length > 6) return toast('请选择 1 至 6 项动作');
-      data.plan = {
-        id:crypto.randomUUID(),start: today,
+      const next = {
+        id: crypto.randomUUID(),
+        start: today,
         title: f.get('title'),
-        seconds: Number(f.get('seconds')),
+        ...(f.has('minutes')
+          ? {
+              minutes: Number(f.get('minutes')),
+              seconds: timedSession(today, ids, Number(f.get('minutes'))).seconds,
+            }
+          : { seconds: Number(f.get('seconds')) }),
         days: Number(f.get('days')),
         ids,
       };
+      if ((data.plan || temporary) && !confirm(planDiff(data.plan, next, findMove) + '\n确认应用？')) return;
+      data.plan = next;
+      delete data.dayPlan;
       write(data);
       go('train');
     };
@@ -344,8 +400,10 @@ export function showStudio(page, api) {
     area.innerHTML = `<div class="flex"><h3>近 ${range} 天</h3><button class="btn sm" id="period">${range === 7 ? '月报' : '周报'}</button></div><section class="card panel"><div class="stats"><div>训练天数<b>${new Set(rows.map((r) => r.day)).size}</b></div><div>计时分钟<b>${(minutes.reduce((a, b) => a + b, 0) / 60).toFixed(1)}</b></div><div>跑姿分析<b>${recent.length}</b></div></div>
    <div class="bars">${minutes.map((v, i) => `<i style="height:${Math.max(3, (100 * v) / Math.max(1, ...minutes))}%" title="${dates[i]} · ${v}秒"></i>`).join('')}</div><div class="flex"><small>${dates[0]}</small><small>${today}</small></div>
    <p>${same.length > 1 ? '同机位评分从 ' + same.at(-1).score.toFixed(1) + ' 到 ' + same[0].score.toFixed(1) + '，请核对配速。' : '等待同机位复测'}</p>${button('me', '详细趋势')} ${button('run', '重新评估', 'primary')}</section>
-   <section class="card panel"><h3>训练记录</h3>${rows.map((x, i) => `<article class="task"><div><b>${x.day} · ${esc(findMove(x.move)?.name || x.exerciseName || '训练')}</b><p>${esc([types[x.setType], x.reps ? x.reps + ' 次' : '', x.kg != null ? x.kg + ' kg' : ''].filter(Boolean).join(' · '))} ${clock(x.seconds)} · ${esc(x.feel)}　${esc(x.note)}</p>${x.testId&&records.some(r=>r.id===x.testId)?`<button class="link-btn" data-origin="${i}">查看测试</button>`:''}</div><button data-drop="${i}">删除</button></article>`).join('') || '<p>本期暂无训练反馈。</p>'}</section>`;
-    all('[data-origin]').forEach(b=>b.onclick=()=>api.openRecord(records.find(r=>r.id===rows[b.dataset.origin].testId)));
+   <section class="card panel"><h3>训练记录</h3>${rows.map((x, i) => `<article class="task"><div><b>${x.day} · ${esc(findMove(x.move)?.name || x.exerciseName || '训练')}</b><p>${esc([types[x.setType], x.reps ? x.reps + ' 次' : '', x.kg != null ? x.kg + ' kg' : ''].filter(Boolean).join(' · '))} ${clock(x.seconds)} · ${esc(x.feel)}　${esc(x.note)}</p>${x.testId && records.some((r) => r.id === x.testId) ? `<button class="link-btn" data-origin="${i}">查看测试</button>` : ''}</div><button data-drop="${i}">删除</button></article>`).join('') || '<p>本期暂无训练反馈。</p>'}</section>`;
+    all('[data-origin]').forEach(
+      (b) => (b.onclick = () => api.openRecord(records.find((r) => r.id === rows[b.dataset.origin].testId))),
+    );
     $('#period').onclick = () => {
       range = range === 7 ? 30 : 7;
       go(page);
@@ -374,34 +432,67 @@ export function showStudio(page, api) {
   }
   if (page === 'activity') {
     area.innerHTML = `<section class="card panel"><h3>导入运动文件</h3><p>支持 GPX、TCX、FIT 记录。同步分段与连续的心率、功率、速度、海拔。</p><label class="btn primary">选择文件<input type="file" accept=".fit,.gpx,.tcx" hidden multiple></label> ${button('cloud', '连接 Strava')} <button class="btn sm" data-devices>设备与数据</button></section>
-   <section class="card panel"><h3>活动 · ${activities.length}</h3>${activities.map((a, i) => `<article class="task"><div><b>${esc(a.name)}</b><p>${localDay(a.at)} · ${a.km.toFixed(2)} km · ${clock(a.seconds)} ${esc(a.channels?.join(' · ')||'')} ${a.hr ? '· ' + a.hr + ' bpm' : ''}</p></div><button data-delete="${i}">删除</button></article>`).join('')}</section>`;
+   <section class="card panel"><h3>活动 · ${activities.length}</h3>${activities.map((a, i) => `<article class="task"><div><b>${esc(a.name)}</b><p>${localDay(a.at)} · ${a.km.toFixed(2)} km · ${clock(a.seconds)} ${esc(a.channels?.join(' · ') || '')} ${a.hr ? '· ' + a.hr + ' bpm' : ''}</p></div><button data-delete="${i}">删除</button></article>`).join('')}</section>`;
     $('input').onchange = async (e) => {
-      let count=0, n=0, failed=0, skipped=0;
-      const pending=[];
-      for(const file of e.target.files){
-        try{
-          if(file.size>16*1024*1024)throw Error('文件过大');
-          let streams=[];
-          const receive=points=>{try{streams=channels(points)}catch{skipped++}};
-          const a=/\.fit$/i.test(file.name)?fitActivity(await file.arrayBuffer(),file.name,receive):
-            xmlActivity(await file.text(),file.name,receive);
-          pending.push([a,streams]);
-        }catch{failed++}
-      }
-      try{
-        let next=readState(),rows=read('lab.v1',[]).map(r=>validate(r.key,r.day,r.v,r.start));
-        for(const [a,streams] of pending){
-          try{
-            const m=mergeActivity(next,rows,a,streams);
-            next=m.data;rows=m.rows;count+=Number(m.added);n+=m.count;
-          }catch{failed++}
+      let count = 0,
+        n = 0,
+        failed = 0,
+        skipped = 0;
+      const pending = [];
+      for (const file of e.target.files) {
+        try {
+          if (file.size > 16 * 1024 * 1024) throw Error('文件过大');
+          let streams = [];
+          const receive = (points) => {
+            try {
+              streams = channels(points);
+            } catch {
+              skipped++;
+            }
+          };
+          const a = /\.fit$/i.test(file.name)
+            ? fitActivity(await file.arrayBuffer(), file.name, receive)
+            : xmlActivity(await file.text(), file.name, receive);
+          pending.push([a, streams]);
+        } catch {
+          failed++;
         }
-        if(pending.length)savePrefs({training:next,'lab.v1':rows});
-        if(document.body.dataset.page===page)go(page);
-        toast('新增 '+count+' 项 · '+n+' 条传感器序列'+(failed?' · '+failed+' 份无效或冲突':'')+(skipped?' · '+skipped+' 份缺连续采样':''),5000);
-      } catch{toast('未写入，请检查图表数据和存储空间')}
+      }
+      try {
+        let next = readState(),
+          rows = read('lab.v1', []).map((r) => validate(r.key, r.day, r.v, r.start));
+        for (const [a, streams] of pending) {
+          try {
+            const m = mergeActivity(next, rows, a, streams);
+            next = m.data;
+            rows = m.rows;
+            count += Number(m.added);
+            n += m.count;
+          } catch {
+            failed++;
+          }
+        }
+        if (pending.length) savePrefs({ training: next, 'lab.v1': rows });
+        if (document.body.dataset.page === page) go(page);
+        toast(
+          '新增 ' +
+            count +
+            ' 项 · ' +
+            n +
+            ' 条传感器序列' +
+            (failed ? ' · ' + failed + ' 份无效或冲突' : '') +
+            (skipped ? ' · ' + skipped + ' 份缺连续采样' : ''),
+          5000,
+        );
+      } catch {
+        toast('未写入，请检查图表数据和存储空间');
+      }
     };
-    $('[data-devices]').onclick=()=>{go('profile');document.querySelector('.lab-entry').click();document.querySelector('.lab-device').click()};
+    $('[data-devices]').onclick = () => {
+      go('profile');
+      document.querySelector('.lab-entry').click();
+      document.querySelector('.lab-device').click();
+    };
     all('[data-delete]').forEach(
       (b) =>
         (b.onclick = () => {
@@ -412,7 +503,7 @@ export function showStudio(page, api) {
         }),
     );
   }
-  if(page==='coach')mountAssistant(area,api,readState);
+  if (page === 'coach') mountAssistant(area, { ...api, startExercise: openTimer }, readState);
   if (page === 'summary') dashboard(area, data, records, toast, true);
   if (page === 'cloud') account(area, api);
   if (page === 'activity') gymImport(area, { data, write, go });

@@ -1,7 +1,7 @@
-const APP='achen-studio-v4-00';
+const APP='achen-studio-v4-10';
 const VENDOR='achen-pose-v3';
 const assets=[
- 'js/ui/assistant.js','js/core/assistant.js','css/journey.css','js/ui/journey.js','js/core/journey.js',
+ 'js/ui/assistant.js','js/core/assistant.js','js/core/budget.js','js/core/sets.js','css/journey.css','js/ui/journey.js','js/core/journey.js',
  'js/ui/coach.js','css/lab.css','js/core/lab-data.js','js/core/lab.js','js/ui/lab.js','js/ui/lab-plot.js','js/io/sensors.js',
  'css/system.css','js/ui/pixels.js','js/core/insights.js','js/ui/insights.js','css/performance.css','js/ui/performance.js','js/core/performance.js','css/flow.css','js/core/gym.js','js/ui/gym.js','js/io/gym.js','js/data/back.json','js/data/cardio.json','js/data/chest.json','js/data/full-body.json','js/data/lower-arms.json','js/data/lower-legs.json','js/data/neck.json','js/data/shoulders.json','js/data/upper-arms.json','js/data/upper-legs.json','js/data/waist.json',
  'index.html','manifest.webmanifest','favicon.svg','icon-192.png','icon-512.png',

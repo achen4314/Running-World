@@ -228,6 +228,8 @@
   overflow-wrap: anywhere;
 }
 .rw-flow .conversation p {
+  white-space: pre-line;
+  line-height: 1.65;
   margin: 5px 0;
 }
 .rw-flow .filters input {

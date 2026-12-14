@@ -1,6 +1,6 @@
 {
   "name":"achen-running-mobile",
-  "version":"4.0.0",
+  "version":"4.1.0",
   "private":true,
   "scripts":{"prepare:app":"node prepare.mjs"},
   "dependencies":{"@capacitor/core":"7.6.11","@capacitor/android":"7.6.11","@capacitor/ios":"7.6.11"},

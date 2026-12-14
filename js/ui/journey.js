@@ -72,7 +72,7 @@ export function openGuide(visit, again) {
       if (values.make && !fresh.plan)
         changes.training = {
           ...fresh,
-          plan: proposePlan(goal, [], fresh, minutes, days, localDay(Date.now())),
+          plan: proposePlan(goal, [], fresh, minutes, days, localDay(Date.now()), gear),
         };
       try {
         savePrefs(changes);
@@ -215,11 +215,11 @@ export function validationCard(host, records, launch) {
   box.querySelector('button').onclick = launch;
 }
 
-export function calendar(area, plan, done, save, active) {
+export function calendar(area, plan, done, save, active, temporary) {
   const el = flow();
   area.prepend(el);
   const today = localDay(Date.now()),
-    days = Array.from({ length: 28 }, (_, i) => schedule(plan, i));
+    days = Array.from({ length: 28 }, (_, i) => schedule(plan, i, temporary));
   let index = Math.max(
     0,
     days.findIndex((d) => d.day === today),
@@ -232,9 +232,14 @@ export function calendar(area, plan, done, save, active) {
     const d = days[i];
     el.querySelectorAll('[data-slot]').forEach((b, j) => b.setAttribute('aria-pressed', String(j === i)));
     const opts = days.filter(
-      (x) => x.day >= today && x.day !== d.day && !x.ids.some((id) => done(id, x.day)),
+      (x) =>
+        !x.temporary &&
+        !d.temporary &&
+        x.day >= today &&
+        x.day !== d.day &&
+        !x.ids.some((id) => done(id, x.day)),
     );
-    panel.innerHTML = `<p>${d.day} · ${d.ids.map((id) => findMove(id)?.name || '跑姿复测').join('、') || '自由休息'}</p>
+    panel.innerHTML = `<p>${d.day} · ${d.temporary ? '当天调整 · ' : ''}${d.budget ? d.budget.minutes + ' 分钟 · ' : ''}${d.ids.map((id) => findMove(id)?.name || '跑姿复测').join('、') || '自由休息'}</p>
     ${active && d.day >= today && opts.length && !d.ids.some((id) => done(id, d.day)) ? `<div class="row"><label>调换至 <select>${opts.map((x) => `<option value="${x.day}">${x.day} · ${x.kind}</option>`).join('')}</select></label><button class="btn">交换安排</button></div>` : ''}`;
     const b = panel.querySelector('button');
     if (b)
