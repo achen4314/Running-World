@@ -4,6 +4,7 @@ import { build } from 'esbuild';
 process.chdir(fileURLToPath(new URL('../../', import.meta.url)));
 const root = 'miniprogram';
 await build({
+  absWorkingDir: process.cwd(),
   entryPoints: [root + '/entry.js'],
   outfile: root + '/engine.js',
   bundle: true,

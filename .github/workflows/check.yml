@@ -15,6 +15,11 @@ jobs:
         with:
           node-version: 22
       - run: npm test && npm run check
+      - name: Build WeChat project and verify the native components
+        run: |
+          npm --prefix tools/wechat ci
+          npm --prefix tools/wechat run build
+          npm --prefix tools/wechat test
   android:
     needs: test
     runs-on: ubuntu-latest
