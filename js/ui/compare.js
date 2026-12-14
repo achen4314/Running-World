@@ -1,3 +1,4 @@
+import {metricFrames} from '../core/capture.js';
 // 两次分析并排对比：同一相位下的两副骨骼 + 同一张图上的两条曲线
 //
 // 这一页要回答的问题只有一个：「改了动作之后，到底有没有变好」。
@@ -43,21 +44,21 @@ export function hydrate(rec) {
   try {
     const frames = (rec.frames || []).map((fr) => ({
       t: fr.t,
-      lm: fr.lm.map(([x, y]) => ({
+      lm: fr.lm.map(([x, y, z, v]) => ({
         x: x == null ? NaN : x,
         y: y == null ? NaN : y,
-        z: 0,
-        v: x == null ? 0 : 1,
+        z: z ?? 0,
+        v: x == null ? 0 : v ?? 1,
       })),
     }));
     if (frames.length < 15) return null;
     const norm = smoothFrames(normalizeFrames(frames)).frames;
-    const result = analyzeSession(norm, {
+    const result = rec.result || analyzeSession(metricFrames(norm,rec.aspect), {
       view: rec.view || 'sagittal',
       heightCm: rec.height || 172,
       source: 'history',
       label: rec.label || '',
-      fps: 30,
+      fps: rec.fps || 30,
       smooth: false,
     });
     return { rec, frames: norm, result, fit: bodyFit(norm) };

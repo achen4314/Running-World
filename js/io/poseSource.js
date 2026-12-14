@@ -104,7 +104,7 @@ async function build(modelBytes) {
   const opts = (delegate) => ({
     baseOptions: { modelAssetBuffer: modelBytes, delegate },
     runningMode: 'VIDEO',
-    numPoses: 1,
+    numPoses: 2,
     minPoseDetectionConfidence: 0.5,
     minPosePresenceConfidence: 0.5,
     minTrackingConfidence: 0.5,
@@ -172,7 +172,13 @@ export async function loadPoseKit(onProgress = () => {}) {
       emit('初始化推理');
       const landmarker = await build(modelBytes);
 
-      kit = { landmarker };
+      let last=0, prior=0;
+      kit = {landmarker:{__delegate:landmarker.__delegate,detectForVideo(input,ts){
+        const delta=ts-prior;
+        prior=ts;
+        last+=delta>0?Math.max(1,Math.round(delta)):1;
+        return landmarker.detectForVideo(input,last);
+      }}};
       poseKitState.ready = true;
       poseKitState.loading = false;
       poseKitState.source = fromCache ? 'cache' : 'net';
@@ -205,33 +211,8 @@ export function preloadPoseKit(onProgress) {
   }
 }
 
-/** 摄像头：返回 stop() */
-export async function startCamera(videoEl) {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-    audio: false,
-  });
-  videoEl.srcObject = stream;
-  videoEl.classList.add('visible');
-  await videoEl.play();
-  return {
-    stream,
-    stop() {
-      stream.getTracks().forEach((t) => t.stop());
-      videoEl.srcObject = null;
-      videoEl.classList.remove('visible');
-    },
-  };
-}
-
-export function stopCamera(videoEl) {
-  const s = videoEl.srcObject;
-  if (s && s.getTracks) s.getTracks().forEach((t) => t.stop());
-  videoEl.srcObject = null;
-  videoEl.classList.remove('visible');
-}
-
-function pickMime() {
+/** 浏览器支持的无声回放格式 */
+export function pickMime() {
   const list = [
     'video/webm;codecs=vp9',
     'video/webm;codecs=vp8',
@@ -242,71 +223,6 @@ function pickMime() {
     if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
   }
   return '';
-}
-
-/**
- * 录制摄像头画面并同时做姿态推理。
- * 同时用 MediaRecorder 录一份视频，方便录完回放（否则只有骨架，看不到自己）。
- * @returns {Promise<{frames:Array, blob:Blob|null, durationMs:number}>}
- */
-export function recordFromVideo(videoEl, kitRef, { durationMs = 10000, onProgress = () => {} } = {}) {
-  return new Promise((resolve) => {
-    const frames = [];
-    const t0 = performance.now();
-    let raf = 0;
-    let finished = false;
-    let recorder = null;
-    const chunks = [];
-
-    const stream = videoEl.srcObject;
-    if (stream && window.MediaRecorder) {
-      try {
-        const mime = pickMime();
-        recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 3_000_000 } : undefined);
-        recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-        recorder.start(250);
-      } catch (e) { recorder = null; }
-    }
-
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      cancelAnimationFrame(raf);
-      const done = () => {
-        const blob = chunks.length ? new Blob(chunks, { type: recorder ? recorder.mimeType : 'video/webm' }) : null;
-        onProgress(1, frames.length);
-        resolve({ frames, blob, durationMs: Math.round(performance.now() - t0) });
-      };
-      if (recorder && recorder.state !== 'inactive') {
-        recorder.onstop = done;
-        try { recorder.stop(); } catch (e) { done(); }
-      } else {
-        done();
-      }
-    };
-
-    const tick = () => {
-      if (finished) return;
-      const now = performance.now();
-      const elapsed = now - t0;
-      if (videoEl.readyState >= 2) {
-        try {
-          const res = kitRef.landmarker.detectForVideo(videoEl, Math.max(1, Math.round(now)));
-          const arr = res && res.landmarks && res.landmarks[0];
-          if (arr && arr.length >= 33) {
-            frames.push({ t: Math.round(elapsed), lm: arr.map((p) => ({ x: p.x, y: p.y, z: p.z || 0, v: p.visibility == null ? 1 : p.visibility })) });
-            onProgress(Math.min(1, elapsed / durationMs), frames.length);
-          }
-        } catch (e) { /* 单帧失败忽略 */ }
-      }
-      if (elapsed >= durationMs) { finish(); return; }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-
-    // 对外暴露一个手动停止
-    recordFromVideo._active = { stop: finish };
-  });
 }
 
 /**
@@ -344,7 +260,7 @@ function inputSize(videoEl) {
 function detectOn(canvas, kitRef, ts) {
   try {
     const res = kitRef.landmarker.detectForVideo(canvas, ts);
-    const arr = res && res.landmarks && res.landmarks[0];
+    const arr = res?.landmarks?.length===1 && res.landmarks[0];
     if (arr && arr.length >= 33) {
       return arr.map((p) => ({ x: p.x, y: p.y, z: p.z || 0, v: p.visibility == null ? 1 : p.visibility }));
     }
@@ -407,7 +323,7 @@ async function sampleByPlayback(videoEl, kitRef, { cv, cx, startSec, dur, stepFp
   const frames = [];
   const minGap = 1 / stepFps - 0.004;
   let lastT = -1;
-  let ts = 1000;
+
   let stalled = false;
 
   const endT = startSec + dur;
@@ -434,16 +350,23 @@ async function sampleByPlayback(videoEl, kitRef, { cv, cx, startSec, dur, stepFp
     let lastCt = videoEl.currentTime;
 
     const schedule = () => {
-      let fired = false;
-      const go = () => { if (!fired) { fired = true; tick(); } };
-      requestAnimationFrame(go);
-      setTimeout(go, 100);
+      let fired = false, id;
+      const go = (_,meta) => {
+        if(fired)return;
+        fired=true;
+        clearTimeout(timeout);
+        if(!meta && id!=null)videoEl.cancelVideoFrameCallback?.(id);
+        tick(meta?.mediaTime??videoEl.currentTime);
+      };
+      const timeout=setTimeout(go,150);
+      if(videoEl.requestVideoFrameCallback)id=videoEl.requestVideoFrameCallback(go);
+      else requestAnimationFrame(go);
     };
 
-    const tick = () => {
+    const tick = (t) => {
       if (stopped) return;
       if (signal && signal.aborted) { clearTimeout(watchdog); end(); return; }
-      const t = videoEl.currentTime;
+
 
       // 卡住判定：2.5 秒画面没有前进
       if (Math.abs(t - lastCt) > 0.005) { lastCt = t; lastMove = performance.now(); }
@@ -454,11 +377,10 @@ async function sampleByPlayback(videoEl, kitRef, { cv, cx, startSec, dur, stepFp
         return;
       }
 
-      if (t - lastT >= minGap) {
+      if (!videoEl.seeking && t - lastT >= minGap) {
         lastT = t;
         cx.drawImage(videoEl, 0, 0, cv.width, cv.height);
-        ts += 33;
-        const lm = detectOn(cv, kitRef, ts);
+        const lm = detectOn(cv, kitRef, Math.round(t*1000));
         if (lm) frames.push({ t: Math.round(t * 1000), lm });
         onProgress(Math.min(0.98, (t - startSec) / dur), frames.length);
       }
@@ -479,7 +401,7 @@ async function sampleBySeek(videoEl, kitRef, { cv, cx, startSec, dur, stepFps, o
   const step = 1 / Math.max(6, Math.min(stepFps, 20));
   const total = Math.max(1, Math.floor(dur / step));
   const endT = startSec + dur;
-  let ts = 5000;
+
 
   const seek = (t) => new Promise((res) => {
     let done = false;
@@ -521,10 +443,11 @@ async function sampleBySeek(videoEl, kitRef, { cv, cx, startSec, dur, stepFps, o
     // eslint-disable-next-line no-await-in-loop
     await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 70); });
     cx.drawImage(videoEl, 0, 0, cv.width, cv.height);
-    ts += 33;
+    const ts = Math.round(videoEl.currentTime*1000);
+    if (videoEl.seeking || ts <= (frames.at(-1)?.t ?? -1)) continue;
     const lm = detectOn(cv, kitRef, ts);
     if (lm) {
-      frames.push({ t: Math.round((startSec + i * step) * 1000), lm });
+      frames.push({ t: ts, lm });
       blank = 0;
     } else {
       blank++;
@@ -672,6 +595,7 @@ async function analyzeVideoFileInner(file, videoEl, kitRef, opts = {}) {
     startSec,
     durationMs: Math.round(dur * 1000),
     videoDurationMs: Math.round(duration * 1000),
+    aspect:videoEl.videoWidth/videoEl.videoHeight,
     sampledFps,
     delegate: kitRef.landmarker.__delegate || 'unknown',
     viaSeek,

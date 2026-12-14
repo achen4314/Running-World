@@ -315,7 +315,7 @@ export function createRenderer(canvas) {
     return map;
   }
 
-  new ResizeObserver(resize).observe(canvas);
+  const observer = new ResizeObserver(resize); observer.observe(canvas);
   resize();
-  return { draw, resize, canvas, ctx };
+  return { draw, resize, canvas, ctx, dispose: () => observer.disconnect() };
 }

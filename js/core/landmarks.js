@@ -58,9 +58,9 @@ export function normalizeFrames(raw) {
         continue;
       }
       if (Array.isArray(p)) {
-        lm.push({ x: +p[0], y: +p[1], z: +(p[2] ?? 0), v: p[3] == null ? 1 : +p[3] });
+        lm.push({ x: p[0]==null?NaN:+p[0], y: p[1]==null?NaN:+p[1], z: +(p[2] ?? 0), v: p[3] == null ? 1 : +p[3] });
       } else {
-        lm.push({ x: +p.x, y: +p.y, z: +(p.z ?? 0), v: p.visibility == null ? 1 : +p.visibility });
+        lm.push({ x: +p.x, y: +p.y, z: +(p.z ?? 0), v: Number(p.visibility ?? p.v ?? 1) });
       }
     }
     frames.push({ t: f.t ?? f.timestamp ?? 0, lm });

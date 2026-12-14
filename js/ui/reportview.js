@@ -131,7 +131,7 @@ export function overallLine(score) {
   if (!Number.isFinite(score)) return '还没有足够的数据，先做一次跑步分析吧。';
   if (score >= 85) return '你的跑姿整体很稳，膝踝负担处在合理范围，保持现在的节奏就好。';
   if (score >= 70) return '跑姿基本合理，有几处小习惯顺手改掉，膝盖会更省力。';
-  if (score >= 55) return '有几个动作习惯正在给膝盖加负担，按下面的顺序调整，两周就能看到变化。';
+  if (score >= 55) return '有几个动作习惯正在给膝盖加负担，可按下方建议逐项尝试，用同机位复测观察变化。';
   return '落地与支撑方式让膝关节承受了明显偏高的负荷，建议先改前两项，别急着加跑量。';
 }
 
@@ -220,8 +220,8 @@ export function reportHTML(ctx) {
 
   const m = run ? run.metrics : {};
   const perf = has ? [
-    ['落地方式', m.footStrikeAngle > 18 ? '脚后跟先着地' : m.footStrikeAngle < -6 ? '前脚掌着地' : '中性着地',
-      m.footStrikeAngle > 18 ? '冲击来得直接，建议往中间调' : '冲击分散得比较好'],
+    ['落地方式', !Number.isFinite(m.footStrikeAngle)?'当前机位不可用':m.footStrikeAngle > 18 ? '脚后跟先着地' : m.footStrikeAngle < -6 ? '前脚掌着地' : '中性着地',
+      !Number.isFinite(m.footStrikeAngle)?'需要侧面视频':m.footStrikeAngle > 18 ? '冲击来得直接，建议往中间调' : '冲击分散得比较好'],
     ['步频', `${f(m.cadence, 0)} 步/分`, m.cadence < 160 ? '偏低，步子偏大' : m.cadence > 185 ? '偏高，步子偏碎' : '在合理区间'],
     ['身体起伏', `${f(m.vertOscCm, 1)} cm`, m.vertOscCm > 10 ? '上下跳得有点多，浪费体力' : '起伏控制得不错'],
     ['左右差异', `${f(m.asymPct, 1)}%`, m.asymPct > 10 ? '两侧不太一样' : '两侧比较一致'],
@@ -232,7 +232,7 @@ export function reportHTML(ctx) {
     <div class="report-title">${has ? '跑步姿态与关节负荷报告' : '运动状态报告'}</div>
     <div class="report-meta">${dateStr} · 身高 ${height} cm · ${has ? `${viewLabel(run)} · ${run.quality.cycles} 个完整步态周期` : '暂无跑步数据'}${demoTag}</div>
 
-    <div class="lead">${overallLine(score)}</div>
+    <div class="lead">${has?overallLine(score):'动作测试共 '+testList.length+' 项'}</div>
 
     <h3>关键关节状态</h3>
     ${has ? `<div class="joint-grid">
@@ -319,7 +319,7 @@ export function reportHTML(ctx) {
 
     <div class="report-foot">
       本报告基于手机视频的关节点估计生成，用于了解自己的动作习惯与负荷趋势，不作为疾病诊断依据。
-      若膝关节、髋部或腰部出现持续超过 3 天的疼痛、肿胀或夜间痛，请停止训练并就诊。
+      如有疼痛或其他不适，请咨询专业医务人员。
     </div>
 
     <div class="report-actions">
@@ -333,7 +333,7 @@ export function reportHTML(ctx) {
 export function reportMarkdown(ctx) {
   const { run, tests, height, dateStr } = ctx;
   const L = [];
-  L.push('# 跑步姿态与关节负荷报告');
+  L.push('# '+(run?.source==='demo'?'示例数据 · ':'')+'跑步姿态与关节负荷报告');
   L.push('');
   L.push(`- 日期：${dateStr}`);
   L.push(`- 身高：${height} cm`);

@@ -194,7 +194,13 @@ export function genCalf({ seconds = 8, fps = 30, count = 10, upL = 0.075, upR = 
   return frames;
 }
 
+import {liftDemo} from './strength.js';
+import {moves,demoMotion} from './moves.js';
 export const TEST_DEMOS = {
+  ...Object.fromEntries(moves.map(d=>[d.id,()=>demoMotion(d.view==='frontal'?genSquat({seconds:10,dropPct:0}):genPosture({seconds:10}),d)])),
+  press:()=>liftDemo(genSquat({seconds:10,dropPct:0,valgus:0,asym:0}),'press'),
+  curl:()=>liftDemo(genPosture({seconds:10}),'curl'),
+  row:()=>liftDemo(genPosture({seconds:10,lean:50}),'row'),
   posture: (opts) => genPosture({ seconds: 5, ...opts }),
   squat: (opts) => genSquat({ seconds: 8, ...opts }),
   balance: (opts) => genBalance({ seconds: 10, ...opts }),

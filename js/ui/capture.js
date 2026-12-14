@@ -1,0 +1,456 @@
+import { framing, plate, lifts, sampleRate } from '../core/capture.js';
+import { loadPoseKit, pickMime } from '../io/poseSource.js';
+import { createRenderer } from './skeleton.js';
+import { bodyFit } from './compare.js';
+
+export function speedText(reps) {
+  if (!reps?.length) return '没有可靠的完整上升段，请检查圆环、光线和帧率，顶端停留片刻后再结束。';
+  const best = Math.max(...reps.map((r) => r.speed));
+  return (
+    '垂直上升均速估算 · ' +
+    reps.map(({ speed }, i) => '第 ' + (i + 1) + ' 次 ' + speed.toFixed(2) + ' m/s').join(' · ') +
+    ' ｜ 末次较最快下降 ' +
+    Math.round(100 * (1 - reps.at(-1).speed / best)) +
+    '%'
+  );
+}
+
+export function capture({ def, front, demo, accept, upload, feedback, closed }) {
+  const bar = ['backSquat', 'bench', 'rdl', 'deadlift', 'thrust'].includes(def?.id);
+  const d = document.createElement('dialog');
+  d.className = 'lens';
+  d.setAttribute('aria-labelledby', 'lens-title');
+  d.innerHTML = `<header><b id="lens-title">${def?.name || '跑姿分析'} · ${front ? '正面' : '侧面'}</b><button aria-label="关闭拍摄" data-close>×</button></header>
+ <div class="lens-grid"><div class="finder"><canvas data-demo></canvas><canvas data-live hidden></canvas><video muted playsinline></video><span></span><strong></strong></div>
+ <div class="lens-controls"><small>01 / 03　拍摄准备</small>
+ <div data-setup><h2>先试好机位</h2>
+ <p>① ${front ? '正对镜头，左右留出移动空间' : '从正侧方拍摄，镜头垂直于运动平面'}。固定手机，镜头保持水平。</p>
+ <p>② 顺光、单人，全程保留头顶与脚下空间。${def?.cue || '先站稳，再开始动作。'}</p>
+ <div class="lens-options">
+ <label>镜头<select name="face"><option value="environment">后置优先</option><option value="user">前置优先</option></select></label>
+ <label>倒计时<select name="delay"><option>3</option><option>5</option><option>10</option><option>0</option></select></label>
+ <label>最长秒数<select name="duration"><option>${def ? 20 : 10}</option><option>15</option><option>30</option></select></label></div>
+ ${bar ? '<label><input type="checkbox" name="vbt"> 杠铃片测速 · 实验功能</label><div data-scale hidden><label>近侧杠铃片实测直径（厘米）<input name="diameter" type="number" min="10" max="80" step="0.1" required></label><p>让片面正对镜头，整片与背景形成明显反差。预览时点圆心，确认圆环沿外缘。保持机位和距离不变。</p></div>' : ''}
+ </div>
+ <p role="status"></p><button data-go>打开相机预览</button>
+ <button data-back hidden>重新设置</button><button data-file>导入已有视频</button></div></div>`;
+  document.body.append(d);
+  const $ = (s) => d.querySelector(s),
+    go = $('[data-go]'),
+    back = $('[data-back]'),
+    setup = $('[data-setup]'),
+    status = $('[role=status]'),
+    video = $('video'),
+    live = $('[data-live]'),
+    illustration = $('[data-demo]'),
+    badge = $('span'),
+    counter = $('strong'),
+    vbt = $('[name=vbt]'),
+    diam = $('[name=diameter]');
+  d.showModal();
+  const renderer = createRenderer(illustration),
+    fit = bodyFit(demo);
+  const work = document.createElement('canvas'),
+    ctx = work.getContext('2d', { willReadFrequently: true }),
+    screen = live.getContext('2d');
+  let serial = 0,
+    stream,
+    raf,
+    timer,
+    rec,
+    recorded,
+    previewUrl,
+    phase,
+    selection,
+    frameId;
+  if (vbt)
+    vbt.onchange = () => {
+      $('[data-scale]').hidden = !vbt.checked;
+    };
+  function release() {
+    serial++;
+    clearInterval(timer);
+    cancelAnimationFrame(raf);
+    if (frameId != null) video.cancelVideoFrameCallback?.(frameId);
+    if (rec?.state === 'recording') rec.stop();
+    rec = null;
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = null;
+    video.pause();
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      previewUrl = null;
+    }
+    video.controls = false;
+    video.removeAttribute('src');
+    video.onerror = null;
+    video.srcObject = null;
+    live.onclick = null;
+    counter.textContent = '';
+    window.speechSynthesis?.cancel();
+  }
+  function close() {
+    if (!d.isConnected) return;
+    release();
+    renderer.dispose();
+    document.removeEventListener('visibilitychange', hidden);
+    d.close();
+    d.remove();
+    closed();
+  }
+  function hidden() {
+    if (document.hidden && ['loading', 'preview', 'count', 'record'].includes(phase))
+      intro('拍摄已中断，请保持应用在前台。');
+  }
+  document.addEventListener('visibilitychange', hidden);
+  d.oncancel = (e) => {
+    e.preventDefault();
+    close();
+  };
+  $('[data-close]').onclick = close;
+  $('[data-file]').onclick = () => {
+    close();
+    upload();
+  };
+  back.onclick = () => intro();
+  function intro(message) {
+    release();
+    phase = 'setup';
+    setup.querySelectorAll('input,select').forEach((el) => (el.disabled = false));
+    selection = null;
+    recorded = null;
+    setup.hidden = illustration.hidden = go.disabled = $('[data-file]').hidden = false;
+    live.hidden = back.hidden = true;
+    back.textContent = '重新设置';
+    go.textContent = '打开相机预览';
+    go.onclick = open;
+    status.textContent = message || '仅在本机处理，不录音。确认后才分析并保存有效记录。';
+    $('small').textContent = '01 / 03　拍摄准备';
+    d.scrollTop = 0;
+    badge.textContent = '动作示意 · ' + (front ? '正面' : '侧面');
+    const animate = (now) => {
+      const f = demo[Math.floor(now * 0.03) % demo.length];
+      const map = renderer.draw(f, { fit, grid: true });
+      const g = renderer.ctx;
+      const shoulder = map(f.lm[11]),
+        hip = map(f.lm[23]);
+      const size = Math.hypot(shoulder.x - hip.x, shoulder.y - hip.y);
+      if (size > 3) {
+        g.save();
+        g.strokeStyle = '#89f2cb';
+        g.lineWidth = 2;
+        g.beginPath();
+        const face = map(f.lm[0]);
+        g.arc(face.x, face.y, size * 0.14, 0, Math.PI * 2);
+        g.fillStyle = '#204b42';
+        g.fill();
+        g.stroke();
+        if (vbt?.checked) {
+          const hub = map(f.lm[def.id === 'backSquat' ? 11 : def.id === 'thrust' ? 23 : 15]);
+          g.beginPath();
+          g.arc(hub.x, hub.y, size * 0.32, 0, Math.PI * 2);
+          g.fillStyle = '#63efb838';
+          g.fill();
+          g.stroke();
+          g.beginPath();
+          g.arc(hub.x, hub.y, 3, 0, Math.PI * 2);
+          g.fillStyle = '#89f2cb';
+          g.fill();
+        }
+        g.restore();
+      }
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) raf = requestAnimationFrame(animate);
+    };
+    animate(0);
+  }
+  async function open() {
+    if (vbt?.checked && !diam.reportValidity()) return;
+    const id = ++serial,
+      tracking = !!vbt?.checked;
+    phase = 'loading';
+    const controls = setup.querySelectorAll('input,select');
+    controls.forEach((el) => (el.disabled = true));
+    back.hidden = false;
+    go.disabled = true;
+    go.textContent = '准备预览…';
+    status.textContent = '请允许相机权限，正在准备本地模型';
+    let last = -1,
+      ready = null,
+      deadline = 0,
+      start = null,
+      checks = 0,
+      issue = '',
+      lastFrame = performance.now(),
+      aspect,
+      wall = 0,
+      spoken = 0;
+    const frames = [],
+      points = [],
+      chunks = [];
+    let broken = false,
+      priorPixels,
+      unstableUntil = -1;
+    timer = setInterval(() => {
+      const now = performance.now();
+      if (phase === 'record' && now - wall >= Number($('[name=duration]').value) * 1000) finish();
+      else if (now - lastFrame > (phase === 'loading' ? 45000 : 12000))
+        intro('相机未响应，请检查权限或改用视频导入。');
+    }, 200);
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw Error('请在 HTTPS 系统浏览器中打开，或导入视频。');
+      const input = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: $('[name=face]').value },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 60 },
+        },
+      });
+      if (id !== serial) {
+        input.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      stream = input;
+      video.srcObject = input;
+      video.muted = true;
+      const [kit] = await Promise.all([loadPoseKit(), video.play()]);
+      if (id !== serial) return;
+      cancelAnimationFrame(raf);
+      setup.hidden = illustration.hidden = true;
+      live.hidden = false;
+      d.scrollTop = 0;
+      aspect = video.videoWidth / video.videoHeight;
+      work.width = Math.round(384 * Math.min(1, aspect));
+      work.height = Math.round(work.width / aspect);
+      live.width = Math.min(960, video.videoWidth);
+      live.height = Math.round(live.width / aspect);
+      $('small').textContent = '02 / 03　取景检查';
+      badge.textContent = tracking ? '点选近侧杠铃片中心' : '全身入镜检查';
+      phase = 'preview';
+      lastFrame = performance.now();
+      go.textContent = '开始拍摄';
+      go.onclick = () => {
+        if (phase === 'record') return finish();
+        if (phase !== 'preview') return;
+        phase = 'count';
+        go.disabled = true;
+        deadline = performance.now() + 1000 * Number($('[name=delay]').value);
+      };
+      if (tracking)
+        live.onclick = (e) => {
+          if (phase !== 'preview') return;
+          const box = live.getBoundingClientRect(),
+            k = Math.min(box.width / work.width, box.height / work.height);
+          selection = plate(ctx.getImageData(0, 0, work.width, work.height), {
+            x: work.width / 2 + (e.clientX - box.left - box.width / 2) / k,
+            y: work.height / 2 + (e.clientY - box.top - box.height / 2) / k,
+          });
+          ready = null;
+          go.disabled = true;
+          badge.textContent = selection ? '核对外缘 · 可重新点选' : '未找到外缘，请调整后再点';
+        };
+      function schedule() {
+        if (video.requestVideoFrameCallback)
+          frameId = video.requestVideoFrameCallback((_, meta) => tick(meta.mediaTime));
+        else raf = requestAnimationFrame(() => tick(video.currentTime));
+      }
+      function tick(time) {
+        if (serial !== id || phase === 'review') return;
+        if (time < last) return intro('视频时钟已重置，请重新拍摄。');
+        if (time === last) {
+          schedule();
+          return;
+        }
+        last = time;
+        lastFrame = performance.now();
+        try {
+          if (video.videoWidth / video.videoHeight !== aspect)
+            return intro('画面方向已改变，请固定机位后重试。');
+          const w = work.width,
+            h = work.height;
+          ctx.drawImage(video, 0, 0, w, h);
+          const pixels = ctx.getImageData(0, 0, w, h);
+          let sum = 0;
+          for (let i = 1; i < pixels.data.length; i += 64) sum += pixels.data[i];
+          const light = (sum * 16) / (w * h);
+          if (priorPixels) {
+            let total = 0,
+              moved = 0;
+            for (let y = 0; y < h; y += 4)
+              for (let x = 0; x < w; x += 4) {
+                if (x > w * 0.09 && x < w * 0.91 && y > h * 0.09 && y < h * 0.91) continue;
+                const i = 4 * (y * w + x) + 1;
+                total++;
+                if (Math.abs(pixels.data[i] - priorPixels[i]) > 36) moved++;
+              }
+            if (moved / total > 0.22) unstableUntil = time + 0.45;
+          }
+          priorPixels = pixels.data;
+          screen.drawImage(video, 0, 0, live.width, live.height);
+          if (selection) {
+            selection = plate(pixels, selection);
+            if (selection) {
+              const k = live.width / w;
+              screen.beginPath();
+              screen.arc(selection.x * k, selection.y * k, selection.r * k, 0, Math.PI * 2);
+              screen.strokeStyle = '#66ffd3';
+              screen.lineWidth = 3;
+              screen.stroke();
+            }
+          }
+          const poses = kit.landmarker.detectForVideo(work, Math.round(time * 1000)).landmarks || [];
+          const problem =
+            time < unstableUntil
+              ? '画面边缘变化较大，请固定手机并避开人流'
+              : light < 35
+                ? '环境偏暗，请补光'
+                : light > 235
+                  ? '画面过亮，请避开逆光'
+                  : framing(poses);
+          issue = problem || (tracking && !selection ? '点选近侧杠铃片中心' : '');
+          if (issue) {
+            ready = null;
+            if (phase === 'count') {
+              phase = 'preview';
+              counter.textContent = '';
+            }
+          } else ready ??= time;
+          if (phase === 'preview') {
+            go.disabled = ready === null || time - ready < 0.6;
+            status.textContent =
+              issue ||
+              (go.disabled
+                ? '保持位置…'
+                : tracking
+                  ? '全身可见 · 确认绿环贴合外缘后开始'
+                  : '全身可见 · 光线合适，可以开始');
+          } else if (phase === 'count') {
+            counter.textContent = Math.ceil((deadline - lastFrame) / 1000);
+            if (lastFrame >= deadline) {
+              phase = 'record';
+              start = time;
+              wall = lastFrame;
+              counter.textContent = '';
+              go.disabled = false;
+              go.textContent = '结束拍摄';
+              back.hidden = $('[data-file]').hidden = true;
+              $('small').textContent = '02 / 03　采集中';
+              if (window.MediaRecorder)
+                try {
+                  const mimeType = pickMime();
+                  rec = new MediaRecorder(input, mimeType ? { mimeType } : {});
+                  rec.ondataavailable = (e) => {
+                    if (e.data.size) chunks.push(e.data);
+                  };
+                  rec.onstop = () => {
+                    if (chunks.length && id === serial) {
+                      recorded = new Blob(chunks, { type: chunks[0].type });
+                      if (phase === 'review') {
+                        previewUrl = URL.createObjectURL(recorded);
+                        video.src = previewUrl;
+                        video.controls = true;
+                        video.onerror = () => {
+                          video.controls = false;
+                          recorded = null;
+                          badge.textContent = '本机无法回放 · 仅保留骨架';
+                        };
+                      }
+                    }
+                  };
+                  rec.start();
+                } catch {
+                  rec = null;
+                }
+            }
+          }
+          if (phase === 'record') {
+            const t = Math.round((time - start) * 1000);
+            checks++;
+            if (poses.length > 1) return intro('检测到多人，本次已取消。请单独入镜。');
+            if (!problem)
+              frames.push({
+                t,
+                lm: poses[0].map(({ x, y, z, visibility }) => ({ x, y, z: z ?? 0, v: visibility ?? 1 })),
+              });
+            if (tracking) {
+              if (!selection || time < unstableUntil) {
+                broken = true;
+                counter.textContent = '';
+              } else points.push({ ...selection, t });
+            }
+            if (feedback && frames.length && checks % 10 === 0) spoken = feedback(frames, aspect, spoken);
+            badge.textContent =
+              '● ' + (t / 1000).toFixed(1) + ' s  ·  ' + Math.round(sampleRate(frames)) + ' fps';
+            status.textContent = broken
+              ? '跟踪丢失，本组不提供测速'
+              : issue
+                ? issue
+                : '正在采集 · ' + frames.length + ' 帧有效';
+            if (tracking && !broken && checks % 5 === 0) {
+              const reps = lifts(points, Number(diam.value));
+              counter.textContent = reps.length ? reps.at(-1).speed.toFixed(2) + ' m/s' : '';
+            }
+          }
+          schedule();
+        } catch {
+          intro('画面分析中断，请重新拍摄或导入视频。');
+        }
+      }
+      schedule();
+    } catch (e) {
+      if (id === serial)
+        intro(
+          e.name === 'NotAllowedError' ? '相机权限被拒绝，可在浏览器设置中允许，或导入视频。' : e.message,
+        );
+    }
+    function finish() {
+      if (phase !== 'record') return;
+      phase = 'review';
+      window.speechSynthesis?.cancel();
+      clearInterval(timer);
+      counter.textContent = '';
+      const recorder = rec;
+      if (recorder?.state === 'recording') recorder.stop();
+      stream.getTracks().forEach((t) => t.stop());
+      video.srcObject = null;
+      live.onclick = null;
+      const fps = sampleRate(frames),
+        ok =
+          frames.length >= 15 &&
+          frames.length / checks >= 0.75 &&
+          fps >= 8 &&
+          frames.every((f, i) => !i || f.t - frames[i - 1].t < 500) &&
+          frames.at(-1).t - frames[0].t >= 1000;
+      const reps = tracking && !broken && ok ? lifts(points, Number(diam.value)) : [];
+      d.scrollTop = 0;
+      $('small').textContent = '03 / 03　检查本组';
+      badge.textContent = frames.length + ' 帧 · ' + fps.toFixed(1) + ' fps';
+      status.textContent = !ok
+        ? '有效画面不足，请延长拍摄并保持全身入镜。'
+        : tracking
+          ? speedText(reps)
+          : recorder
+            ? '画面已采集。确认后分析，视频仅用于本次回放。'
+            : '此浏览器仅支持骨架回放。确认后分析。';
+      back.hidden = false;
+      back.textContent = '舍弃并重拍';
+      go.disabled = !ok;
+      go.textContent = ok ? '确认并分析' : '请重新拍摄';
+      go.onclick = async () => {
+        go.disabled = true;
+        if (recorder && !recorded)
+          await new Promise((resolve) => {
+            recorder.addEventListener('stop', resolve, { once: true });
+            setTimeout(resolve, 1200);
+          });
+        if (id !== serial) return;
+        const url = recorded ? URL.createObjectURL(recorded) : null;
+        close();
+        accept({ frames, aspect, fps, url, reps });
+      };
+    }
+  }
+  intro();
+  return { stop: close };
+}

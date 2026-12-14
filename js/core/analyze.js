@@ -82,8 +82,8 @@ export function analyzeSession(frames, opts = {}) {
       cycles: allCycles.length,
       cyclesLeft: cycles.left.length,
       cyclesRight: cycles.right.length,
-      sufficient: allCycles.length >= 1 && coverage > 0.3,
-      limited: !(allCycles.length >= 2 && coverage > 0.45),
+      sufficient: allCycles.length >= 2 && coverage >= 0.5,
+      limited: allCycles.length < 4 || coverage < 0.8,
       jumpRate: smoothed.rate,
       viewWidth: viewInfo.width,
       viewAuto: autoView,
@@ -104,7 +104,7 @@ export function analyzeSession(frames, opts = {}) {
     score: NaN,
   };
 
-  if (coverage < 0.4) result.quality.warnings.push('关键点可见率偏低（<40%），请确保全身入镜且光线充足。');
+  if (coverage < 0.5) result.quality.warnings.push('关键点可见率偏低（<50%），请确保全身入镜且光线充足。');
   if (allCycles.length < 2) result.quality.warnings.push('检测到的完整步态周期少于 2 个，步频与对称性等指标不可靠。');
   if (view === 'oblique') {
     result.quality.warnings.push(`斜向拍摄（约 ${yawDeg}°）：跨步与膝角已按夹角做投影校正，趋势可用，绝对值仍可能有偏差。`);
