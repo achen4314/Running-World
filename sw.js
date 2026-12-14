@@ -1,4 +1,4 @@
-const APP='achen-studio-v4-10';
+const APP='achen-studio-v4-10-1';
 const VENDOR='achen-pose-v3';
 const assets=[
  'js/ui/assistant.js','js/core/assistant.js','js/core/budget.js','js/core/sets.js','css/journey.css','js/ui/journey.js','js/core/journey.js',
