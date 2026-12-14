@@ -90,8 +90,17 @@ const fixture = require('node:fs').readFileSync(process.argv[2]).toString('base6
     await p.waitForSelector('.lens', { state: 'detached' });
     assert.equal(await p.evaluate(() => window.__app.test.source), 'camera');
     await p.waitForSelector('.velocity-result');
+    await click('#test-result .perf-nav button:last-child');
+    await p.fill('#test-result .perf textarea','0.45');
+    await click('#test-result .perf form button');
+    await p.waitForSelector('#test-result .perf .perf-plot');
     const [download] = await Promise.all([p.waitForEvent('download'), click('.velocity-result button')]);
     assert.ok(download.suggestedFilename().endsWith('.csv'));
+    const text = require('node:fs').readFileSync(await download.path(),'utf8');
+    const row = text.trim().split('\n')[1].split(',');
+    assert.equal(Number(row[9]),0.45);
+    assert.ok(Math.abs(Number(row[10])-(Number(row[3])-.45))<1e-8);
+    assert.equal(row[11],'Metric VBT');
     const counts = await p.evaluate(async () => {
       const mod = await import('./js/io/poseSource.js');
       const kit = await mod.loadPoseKit();

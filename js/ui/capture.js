@@ -30,7 +30,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
  <label>镜头<select name="face"><option value="environment">后置</option><option value="user">前置</option></select></label>
  <label>倒计时<select name="delay"><option>3</option><option>5</option><option>10</option><option>0</option></select></label>
  <label>最长秒数<select name="duration"><option>${def ? 20 : 10}</option><option>15</option><option>30</option></select></label></div>
- ${bar ? '<label><input type="checkbox" name="vbt"> 杠铃片测速 · 实验功能</label><div data-scale hidden><label>近侧杠铃片实测直径（厘米）<input name="diameter" type="number" min="10" max="80" step="0.1" required></label><p>正对杠铃片，轻点圆心，核对绿环。</p></div>' : ''}
+ ${bar ? '<label><input type="checkbox" name="vbt"> 杠铃片测速 · 实验功能</label><div data-scale hidden><label>近侧杠铃片实测直径（厘米）<input name="diameter" type="number" min="10" max="80" step="0.1" required></label><p>固定侧拍，绿环对齐整片外沿。起止各停半秒。</p></div>' : ''}
  </div>
  <p role="status"></p><button data-go>打开相机预览</button>
  <button data-back hidden>重新设置</button><button data-file>导入已有视频</button></div></div>`;
@@ -320,11 +320,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
             go.disabled = ready === null || time - ready < 0.6;
             status.textContent =
               issue ||
-              (go.disabled
-                ? '保持位置…'
-                : tracking
-                  ? '全身可见 · 确认绿环贴合外缘后开始'
-                  : '取景就绪');
+              (go.disabled ? '保持位置…' : tracking ? '全身可见 · 确认绿环贴合外缘后开始' : '取景就绪');
           } else if (phase === 'count') {
             counter.textContent = Math.ceil((deadline - lastFrame) / 1000);
             if (lastFrame >= deadline) {
@@ -374,10 +370,10 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
                 lm: poses[0].map(({ x, y, z, visibility }) => ({ x, y, z: z ?? 0, v: visibility ?? 1 })),
               });
             if (tracking) {
-              if (!selection || time < unstableUntil) {
+              if (!selection || time < unstableUntil || problem) {
                 broken = true;
                 counter.textContent = '';
-              } else points.push({ ...selection, t });
+              } else points.push({ ...selection, t: (time - start) * 1000 });
             }
             if (feedback && frames.length && checks % 10 === 0) spoken = feedback(frames, aspect, spoken);
             badge.textContent =
@@ -429,7 +425,11 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
       status.textContent = !ok
         ? '有效画面不足，请延长拍摄并保持全身入镜。'
         : tracking
-          ? speedText(reps)
+          ? broken
+            ? '跟踪中断，请重新选点并固定机位'
+            : sampleRate(points) < 20
+              ? '有效采样不足 20 fps，请提高帧率'
+              : speedText(reps)
           : recorder
             ? '采集完成 · 可回看'
             : '采集完成 · 骨架回放';

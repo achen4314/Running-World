@@ -1,3 +1,5 @@
+import {velocityPanel,rhythmPanel} from './ui/performance.js';
+import {reference} from './core/performance.js';
 import {reviewPlate} from './ui/plateReview.js';
 import {athlete} from './ui/athlete.js';
 import {capture,speedText} from './ui/capture.js';
@@ -16,7 +18,7 @@ import { computeFrameAngles, REFERENCE, bandScore } from './core/kinematics.js';
 import { synthesizeGait, DEMO_PRESETS } from './core/demoGait.js';
 import { analyzeTest, TESTS } from './core/tests.js';
 import { TEST_DEMOS } from './core/demoTest.js';
-import { lineChart, readGeom } from './ui/charts.js';
+import { lineChart, readGeom, testCursor } from './ui/charts.js';
 import { createRenderer } from './ui/skeleton.js';
 import { reportHTML, reportMarkdown } from './ui/reportview.js';
 import { hydrate, fromRun, chartFor, diffBlock, frameIndexAt, stanceAt as cmpStanceAt, bodyFit, dateOf, stampOf } from './ui/compare.js';
@@ -1740,9 +1742,20 @@ function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.asp
     note.textContent=speedText(speeds);
     const csv=document.createElement('button');
     csv.className='btn sm';csv.textContent='导出测速 CSV';
-    csv.onclick=()=>downloadFile('垂直速度估算.csv','\ufeff序号,行程米,上升秒,垂直均速米每秒\n'+speeds.map((r,i)=>[i+1,r.distance,r.seconds,r.speed].join(',')).join('\n'),'text/csv');
+    const measurement = replay || sessions.find(x=>x.result===r) || {speeds};
+    csv.onclick=()=>{
+      const header='序号,行程米,上升秒,垂直均速米每秒,起点毫秒,终点毫秒,有效帧率,片径厘米,直径像素,参考均速,差值,参考设备';
+      const rows=speeds.map((rep,i)=>{
+        const ref=measurement.reference?.values[i];
+        const values=[i+1,rep.distance,rep.seconds,rep.speed,rep.startMs,rep.endMs,rep.fps,
+          rep.diameterCm,rep.radiusPx*2||'',ref,ref?rep.speed-ref:''];
+        return [...values.map(x=>Number.isFinite(x)?x:''),measurement.reference?.device||''].join(',');
+      });
+      downloadFile('垂直速度估算.csv','\ufeff'+[header,...rows].join('\n'),'text/csv');
+    };
     note.append(document.createElement('br'),csv);
     $('#test-result').prepend(note);
+    velocityPanel($('#test-result'),speeds,measurement,measurement.id?archive.put:null,toast);
   }
   startTestLoop();
   renderTestList();
@@ -1803,6 +1816,7 @@ function drawTest() {
     comVertical: !useVideo,
     highlightStance: false,
   });
+  t.cursor?.(i);
   t.bench?.draw(i);
   $('#test-play').setAttribute('aria-label',t.playing?'暂停':'播放');
   $('#test-play path').setAttribute('d',t.playing?'M2 1h3v10H2zM7 1h3v10H7z':'M2 1l9 5-9 5z');
@@ -1870,24 +1884,26 @@ function renderTestResult(r, def) {
     </div>`;
 
   const box = $('#test-chart');
+  const jump = i => {
+    const t=S.test;
+    if (!t.frames?.[i]) return;
+    t.playing=false;
+    t.idx=i;
+    t.tMs=t.frames[i].t-t.frames[0].t;
+    if(t.mediaUrl){
+      testVideo.pause();
+      if(videoReady(testVideo))testVideo.currentTime=t.frames[i].t/1000;
+    }
+    drawTest();
+  };
   if(Array.isArray(r.reps)){
     const panel=document.createElement('div');
     panel.className='card panel reps';
     panel.innerHTML='<div class="flex"><b>逐次回放</b><span id="arm-now"></span></div><small>次数　去程 / 停留 / 回程（秒）　幅度分</small>'+
     r.reps.map((rep,k)=>`<button data-rep="${k}"><b>${k+1}</b><span>${[rep.up,rep.hold,rep.down].map(x=>x.toFixed(2)).join(' / ')}</span><strong>${rep.score}</strong></button>`).join('');
     box.closest('.card').after(panel);
-    panel.querySelectorAll('button').forEach(b=>b.onclick=()=>{
-      const rep=r.reps[Number(b.dataset.rep)],t=S.test;
-      const input=$('#test-scrub');
-      input.value=1000*(t.frames[rep.peak].t-t.frames[0].t)/t.durMs;
-      input.dispatchEvent(new Event('input'));
-    });
-    box.onclick=e=>{
-      const input=$('#test-scrub');
-      input.value=1000*(e.clientX-box.getBoundingClientRect().left)/box.clientWidth;
-      input.dispatchEvent(new Event('input'));
-    };
-    box.style.cursor='crosshair';
+    panel.querySelectorAll('button').forEach(b=>b.onclick=()=>jump(r.reps[Number(b.dataset.rep)].peak));
+    rhythmPanel(panel,r.reps,jump);
   }
   if (box) {
     const w = Math.max(280, Math.round(box.clientWidth || 320));
@@ -1899,7 +1915,9 @@ function renderTestResult(r, def) {
       xLabels: ['0', '1/4', '1/2', '3/4', '结束'],
       yUnit: r.chart.unit,
       minRange: 6,
+      interactive:true,
     });
+    S.test.cursor=testCursor(box,r.chart,S.test.frames,jump);
   }
 
   $('#test-to-report').onclick=()=>{go('report'); renderReport(r);};
@@ -2258,8 +2276,8 @@ function restoreRow(x) {
   const height=Number.isFinite(x.height)?clamp(x.height,120,220):172;
   const fps=Number.isFinite(x.fps)&&x.fps>0?x.fps:30;
   const mass=Number.isFinite(x.mass)?x.mass:null;
-  const speeds=Array.isArray(x.speeds)?x.speeds.filter(p=>Number.isFinite(p?.speed)&&p.speed>0&&Number.isFinite(p.distance)&&Number.isFinite(p.seconds)).slice(0,200):[];
-  const meta={aspect:Number.isFinite(x.aspect)?x.aspect:1,speeds,id:x.id,at:x.at,height,mass,fps,weight:Number.isFinite(x.weight)?x.weight:null,label:String(x.label||'导入记录'),view:x.view};
+  const speeds=Array.isArray(x.speeds)?x.speeds.filter(p=>Number.isFinite(p?.speed)&&p.speed>0&&p.speed<=5&&Number.isFinite(p.distance)&&p.distance>0&&p.distance<5&&Number.isFinite(p.seconds)&&p.seconds>0&&p.seconds<=8).slice(0,200):[];
+  const meta={aspect:Number.isFinite(x.aspect)?x.aspect:1,speeds,reference:reference(x.reference,speeds),id:x.id,at:x.at,height,mass,fps,weight:Number.isFinite(x.weight)?x.weight:null,label:String(x.label||'导入记录'),view:x.view};
   if (x.kind==='test') {
     const result=analyzeTest(metricFrames(raw,meta.aspect),{type:x.type,view:x.view,heightCm:height});result.createdAt=x.at;
     return {...meta,kind:'test',type:x.type,label:result.name,result,score:result.score,frames:archive.pack(raw)};

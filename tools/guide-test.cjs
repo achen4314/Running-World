@@ -32,6 +32,13 @@ const { chromium } = require('playwright'),
       if (await p.locator('[data-analyze=' + id + ']').count()) {
         await click('[data-analyze=' + id + ']');
         assert.equal(await p.evaluate(() => window.__app.test.result.type), id);
+        const chart = p.locator('#test-chart svg.chart');
+        await chart.press('End');
+        assert.ok(await p.evaluate(()=>window.__app.test.idx === window.__app.test.frames.length-1),id);
+        await chart.press('Home');
+        assert.equal(await p.evaluate(()=>window.__app.test.idx),0);
+        await chart.click();
+        assert.ok(await p.evaluate(()=>window.__app.test.idx>0 && !window.__app.test.playing),id);
         await click('[data-tsrc=camera]');
         await p.waitForSelector('.lens');
         assert.ok(
