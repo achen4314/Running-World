@@ -25,16 +25,26 @@ export function mountAssistant(area, api, getState) {
     lab: read('lab.v1', []),
   });
   const subject = context?.chart?.title || current?.label;
-  const prompts = ['今天练什么', '生成四周计划', '训练周报', '月报', '杠铃速度', '打开跳跃测试', '累计跑量'];
+  const prompts = [
+    '今天练什么',
+    '今天只有 10 分钟',
+    '记录徒手深蹲 12 次 3 组',
+    '生成四周计划',
+    '训练周报',
+    '月报',
+    '杠铃速度',
+    '打开跳跃测试',
+    '累计跑量',
+  ];
   if (subject) prompts.unshift('解读当前数据');
   area.innerHTML = `<section class="card panel rw-flow">
     <div class="row">${character('coach')}<div><h3>阿辰教练</h3><small>${esc(subject || profile.goal || '训练问答')}</small></div></div>
     <div class="conversation" role="log"></div>
     <div class="prompts">${prompts.map((t) => `<button class="btn sm">${t}</button>`).join('')}</div>
     <form class="filters"><input required maxlength="500" placeholder="记录深蹲 80kg 5次 3组" aria-label="训练问题"><button class="btn primary">发送</button></form>
-    <label><input type="checkbox" data-cloud> 本次使用云端 AI</label>
+    <label><input type="checkbox" data-cloud> 本次使用云端 AI · 语义检索</label>
     <details><summary>查看发送内容</summary><p>问题、最近三轮对话及以下摘要。原片和关键点留在本机。</p><pre></pre></details>
-    <div class="row"><button class="link-btn" data-clean>清空问答</button><button class="link-btn" data-forget>清除向导偏好</button><button class="link-btn" data-cloud-setup>连接服务</button></div>
+    <div class="row"><button class="link-btn" data-clean>清空问答</button><button class="link-btn" data-forget>清除向导偏好</button><button class="link-btn" data-cloud-setup>账号同步</button></div>
     </section>`;
   const $ = (s) => area.querySelector(s),
     conversation = $('.conversation'),
@@ -63,6 +73,19 @@ export function mountAssistant(area, api, getState) {
         line.querySelector('.row').append(b);
       };
       const { result: r } = entry;
+      if (r?.timerMove)
+        action('计时练习', () =>
+          api.startExercise({ id: r.timerMove.id, name: r.timerMove.name, cue: r.timerMove.gear }),
+        );
+      if (r?.libraryMove)
+        action('查看动作', () => {
+          go('library');
+          const input = document.querySelector('#studio input[type=search]');
+          if (input) {
+            input.value = r.libraryMove;
+            input.dispatchEvent(new Event('input'));
+          }
+        });
       if (r?.to) action(routes[r.to], () => go(r.to));
       if (r?.test)
         action('查看示范', () => {
@@ -94,7 +117,7 @@ export function mountAssistant(area, api, getState) {
           toast('已保存');
         });
       if (entry.applied) {
-        action('查看训练', () => go('train'));
+        action(r.patch.plan ? '查看周期' : '查看训练', () => go(r.patch.plan ? 'plan' : 'train'));
         action('撤销', () => {
           if (JSON.stringify(getState()) !== entry.after) return toast('已有新记录，请在训练中编辑');
           try {
