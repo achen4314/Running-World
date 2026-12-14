@@ -384,7 +384,12 @@ export function showStudio(page, api) {
           }),
       );
     }
-    $('input').oninput = $('select').onchange = list;
+    const search = $('.filters input');
+    search.oninput = $('.filters select').onchange = list;
+    if (api.context?.exerciseName) {
+      search.value = api.context.exerciseName;
+      requestAnimationFrame(() => search.scrollIntoView({ block: 'center' }));
+    }
     list();
   }
   if (page === 'summary') {

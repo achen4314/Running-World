@@ -79,12 +79,7 @@ export function mountAssistant(area, api, getState) {
         );
       if (r?.libraryMove)
         action('查看动作', () => {
-          go('library');
-          const input = document.querySelector('#studio input[type=search]');
-          if (input) {
-            input.value = r.libraryMove;
-            input.dispatchEvent(new Event('input'));
-          }
+          go('library', { context: { exerciseName: r.libraryMove } });
         });
       if (r?.to) action(routes[r.to], () => go(r.to));
       if (r?.test)
