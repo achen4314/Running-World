@@ -1,3 +1,4 @@
+import {prefsKeys} from '../core/journey.js';
 // Only public settings belong here. Provider secrets live in the Edge Function.
 const settings = { url: '', key: '' };
 const config = () => JSON.parse(localStorage.getItem('achen.connection') || 'null') || settings;
@@ -37,23 +38,22 @@ async function request(path, body, authenticated = true, headers = {}) {
   return payload;
 }
 const edge = (body) => request('/functions/v1/achen', body);
-export async function askAI(question, runs, logs) {
-  const records = runs
-    .slice(0, 12)
-    .map(({ at, view, cadence, kli, score }) => ({ at, view, cadence, kli, score }));
-  const training = logs.slice(0, 20).map(({ day, move, seconds, feel }) => ({ day, move, seconds, feel }));
-  const out = await edge({ action: 'coach', question, records, training });
+export async function askAI(question,summary) {
+  const payload={ action:'coach',question,...summary };
+  if(JSON.stringify(payload).length>15900)throw Error('摘要过长，请清空问答后重试');
+  const out=await edge(payload);
+  if(typeof out?.text!=='string'||!out.text.trim())throw Error('未收到解读');
   return out.text;
 }
-function snapshot(records) {
+export function snapshot(records) {
   const prefs = {};
-  for (const k of ['training', 'settings.v1', 'graph', 'profile', 'theme'])
+  for (const k of prefsKeys)
     prefs[k] = JSON.parse(
-      k === 'theme'
-        ? JSON.stringify(localStorage.getItem('achen.theme'))
+      ['theme','motion','partner','speak'].includes(k)
+        ? JSON.stringify(localStorage.getItem('achen.'+k))
         : localStorage.getItem('achen.' + k) || 'null',
     );
-  return { app: 'Achen Running', version: 3, prefs, records: records.map(({ result, ...r }) => r) };
+  return { app: 'Achen Running', version: 4, prefs, records: records.map(({ result, ...r }) => r) };
 }
 export async function exchange() {
   const q = new URLSearchParams(location.search);
@@ -77,7 +77,7 @@ export function account(root, { records, restore, esc, toast }) {
   root.innerHTML = `<div class="columns"><section class="card panel"><h3>${s ? '已登录' : '个人账号'}</h3><p>${s ? esc(s.user.email) : cfg.url ? '已配置服务。注册后如收到确认邮件，请先完成验证。' : '当前使用本机模式。账号、跨设备同步、云端 AI 与 Strava 需要配置服务。'}</p>
  ${s ? '<button class="btn" data-logout>退出登录</button>' : `<form class="rw-form" data-auth><input type="email" name="email" autocomplete="email" required placeholder="电子邮箱"><input type="password" name="password" autocomplete="current-password" minlength="8" required placeholder="密码（至少 8 位）"><div class="flex"><button class="btn primary" value="login">登录</button><button class="btn" value="signup">注册</button></div></form>`}
  <details ${cfg.url ? '' : 'open'}><summary>服务配置</summary><p>仅使用自己的项目地址与公开密钥。更换项目会退出登录。</p><form class="rw-form" data-config><input type="url" name="url" required placeholder="https://项目编号.supabase.co"><input name="key" required placeholder="公开 publishable key"><button class="btn">保存连接</button></form></details></section>
- <section class="card panel"><h3>云端快照</h3><p>手动上传会替换账号内上一份快照。包含档案、训练、活动、笔记与分析关键点，不含原始视频。下载会合并缺少的分析记录，并替换本机训练和偏好。</p>
+ <section class="card panel"><h3>云端快照</h3><p>手动上传会替换账号内上一份快照。包含档案、训练、活动、实验室、笔记与分析关键点，不含原始视频。下载会合并缺少的分析记录，并替换本机训练和偏好。</p>
  <button class="btn sm" data-up ${s ? '' : 'disabled'}>上传快照</button> <button class="btn sm" data-down ${s ? '' : 'disabled'}>下载恢复</button>
  <h3>运动平台</h3><p>授权 Strava 读取最近 30 条可访问的活动摘要，每次导入单独授权。</p><button class="btn sm" data-strava ${s ? '' : 'disabled'}>从 Strava 导入</button></section></div><p role="status"></p>`;
   const $ = (sel) => root.querySelector(sel);
@@ -133,7 +133,7 @@ export function account(root, { records, restore, esc, toast }) {
     }
   });
   handler('[data-up]', async () => {
-    if (!confirm('将本机记录上传并覆盖该账号的云端快照？')) return;
+    if (!confirm('将训练、动作关键点、图表数据、档案与偏好上传并覆盖云端快照？')) return;
     await request(
       '/rest/v1/achen_backups',
       { owner: s.user.id, payload: snapshot(records), updated_at: new Date().toISOString() },
@@ -147,7 +147,7 @@ export function account(root, { records, restore, esc, toast }) {
     if (!rows.length) throw Error('暂无云端记录');
     if (
       confirm(
-        '恢复 ' + new Date(rows[0].updated_at).toLocaleString() + ' 的快照？将覆盖本机训练、档案和笔记。',
+        '恢复 ' + new Date(rows[0].updated_at).toLocaleString() + ' 的快照？将合并测试，覆盖快照中包含的训练、图表、档案和笔记。',
       )
     )
       await restore(rows[0].payload);

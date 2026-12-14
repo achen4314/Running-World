@@ -63,11 +63,12 @@ export const topics = [
 ];
 export const localDay = (d) => new Date(d).toLocaleDateString('sv-SE');
 export function schedule(plan, offset) {
-  const weekday = offset % 7;
+  const slot=plan.order?.[offset]??offset;
+  const weekday = slot % 7;
   const date = new Date(plan.start + 'T12:00:00');
   date.setDate(date.getDate() + offset);
   const day = localDay(date),
-    week = Math.floor(offset / 7);
+    week = Math.floor(slot / 7);
   if (weekday === 6) return { day, kind: '复测', ids: ['retest'] };
   if (![0, 2, 4, 5].slice(0, plan.days).includes(weekday)) return { day, kind: '休息', ids: [] };
   const ids = ['march', ...plan.ids, 'walk'];
@@ -82,6 +83,8 @@ export const templates = {
 export function recommend(run, goal, logs) {
   const keys = run?.result?.faults?.map((f) => f.id) || [];
   if (['吃力', '不适'].includes(logs[0]?.feel)) return '轻松活动';
+  if(goal==='力量训练')return '基础力量';
+  if(goal==='动作评估')return '动作控制';
   if (keys.some((k) => /cadence|overstride/i.test(k))) return '跑步节奏';
   if (keys.length || goal === '改善跑姿') return '动作控制';
   return goal === '养成运动习惯' ? '轻松活动' : '跑步节奏';

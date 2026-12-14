@@ -60,6 +60,11 @@ const fixture = require('node:fs').readFileSync(process.argv[2]).toString('base6
     await click('#brand');
     await click('.orb[data-to=library]');
     await click('[data-analyze=deadlift]');
+    await p.evaluate(()=>{
+      window.spoken=[];
+      speechSynthesis.speak=(msg)=>window.spoken.push(msg.text);
+      document.querySelector('#speak').checked=true;
+    });
     await click('[data-tsrc=camera]');
     await p.check('[name=vbt]');
     await click('[data-go]');
@@ -118,7 +123,12 @@ const fixture = require('node:fs').readFileSync(process.argv[2]).toString('base6
     });
     console.log('reimport counts', counts);
     assert.ok(counts.every((n) => n >= 15));
+    console.log('quality',await p.evaluate(()=>[window.__app.test.result.valid,window.spoken]));
+    assert.ok(await p.evaluate(()=>window.spoken.some(msg=>msg.includes('米每秒'))));
+    // The plate moves but the body is a still. Never log it as a valid deadlift.
+    assert.equal(await p.locator('#test-result [name=kg]').count(),0);
     await click('[data-tsrc=camera]');
+    assert.equal(await p.inputValue('[name=diameter]'),'45');
     await click('[data-go]');
     await p.waitForSelector('[data-live]:visible');
     await p.keyboard.press('Escape');

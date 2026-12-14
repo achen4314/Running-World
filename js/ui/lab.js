@@ -189,6 +189,10 @@ export function mountLab(host, state, perf, go, records) {
           dlg.close();
           go('activity');
         });
+      let summary='';
+      action('问教练',()=>{dlg.close();go('coach',{context:{chart:{id,title,summary}}})});
+      if(k==='stream')action('设备与数据',()=>edit('stream',()=>detail(id)));
+      if(['strength','sessions'].includes(k))action('开始训练',()=>{dlg.close();go('train')});
       const result = $('.lab-results');
       let data;
       try {
@@ -200,6 +204,10 @@ export function mountLab(host, state, perf, go, records) {
       function render(rows, sourceState = state) {
         result.replaceChildren();
         const panels = build(id, sourceState, rows);
+        summary=panels.slice(0,3).map(p=>{
+          const points=p.data.slice(-2).map(v=>v.slice(0,5).map(x=>typeof x==='number'?+x.toFixed(2):String(x).slice(0,32)).join(' / '));
+          return p.title+' · '+p.labels.join(' / ')+' '+p.unit+' · '+points.join(' → ');
+        }).join('。').slice(0,600);
         if (!panels.length)
           result.innerHTML =
             '<section class="lab-empty">' +
