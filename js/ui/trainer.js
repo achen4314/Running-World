@@ -1,3 +1,6 @@
+import { gymImport } from '../io/gym.js';
+import { mountGym } from './gym.js';
+import { types } from '../core/gym.js';
 import {
   catalog,
   findMove,
@@ -87,7 +90,7 @@ export function showStudio(page, api) {
     if (b) go(b.dataset.pageLink);
   };
   const area = $('.studio-body');
-  function openTimer(m, seconds = 30) {
+  function openTimer(m, seconds = 30, sessionId) {
     if (!data.plan) data.plan = plan;
     let left = seconds,
       total = 0,
@@ -96,10 +99,15 @@ export function showStudio(page, api) {
       rest = false;
     const dialog = document.createElement('dialog');
     dialog.className = 'rw-dialog session';
-    dialog.innerHTML = `<div class="flex"><small>专注训练</small><button data-x aria-label="关闭">✕</button></div><h2>${m.name}</h2><p>${m.cue}</p>
+    dialog.innerHTML = `<div class="flex"><small>专注训练</small><button data-x aria-label="关闭">✕</button></div><h2>${esc(m.name)}</h2><p>${esc(m.cue)}</p>
   <div class="dial"><strong></strong><span>准备</span></div><div class="flex"><button data-reset class="btn">重置</button><button data-start class="btn primary">开始</button><button class="btn" data-rest>休息 30 秒</button></div>
-  <form class="rw-form"><label>本次感受<select name="feel"><option>刚刚好</option><option>轻松</option><option>吃力</option><option>不适</option></select></label>
-  <textarea name="note" aria-label="训练备注" placeholder="记录本组次数、感受或负重…" maxlength="300"></textarea>
+  <form class="rw-form"><div class="set-inputs"><label>组别<select name="setType">${Object.entries(types)
+    .slice(0, 4)
+    .map(([k, v]) => '<option value="' + k + '">' + v + '</option>')
+    .join(
+      '',
+    )}</select></label><label>次数<input type="number" inputmode="numeric" min="1" max="9999" name="reps"></label><label>重量 kg<input type="number" inputmode="decimal" min="0" max="9999" step="0.01" name="kg"></label></div><label>本次感受<select name="feel"><option>刚刚好</option><option>轻松</option><option>吃力</option><option>不适</option></select></label>
+  <textarea name="note" aria-label="训练备注" placeholder="备注" maxlength="300"></textarea>
   <button class="btn primary block">完成并记录</button></form>`;
     document.body.append(dialog);
     dialog.showModal();
@@ -166,11 +174,17 @@ export function showStudio(page, api) {
     };
     q('form').onsubmit = (e) => {
       e.preventDefault();
-      const { feel, note } = Object.fromEntries(new FormData(e.target));
+      const { feel, note, setType, reps, kg } = Object.fromEntries(new FormData(e.target));
       logs.unshift({
         id: crypto.randomUUID(),
         move: m.id,
-        day: today,
+        exerciseId: m.id,
+        exerciseName: m.name,
+        setType,
+        sessionId,
+        reps: reps ? Number(reps) : null,
+        kg: kg ? Number(kg) : null,
+        day: localDay(Date.now()),
         at: Date.now(),
         seconds: total,
         feel,
@@ -216,7 +230,7 @@ export function showStudio(page, api) {
    <section class="card panel"><h3>最近反馈</h3>${
      logs
        .slice(0, 3)
-       .map((l) => `<p>${l.day} · ${findMove(l.move)?.name} · ${esc(l.feel)}<br>${esc(l.note)}</p>`)
+       .map((l) => `<p>${l.day} · ${esc(findMove(l.move)?.name || l.exerciseName || "训练")} · ${esc(l.feel)}<br>${esc(l.note)}</p>`)
        .join('') || '<p>完成一项练习后，记录训练感受与备注。</p>'
    }${button('library', '浏览动作库')} ${button('coach', '咨询教练')}</section></div>`;
     if ($('#resume'))
@@ -269,8 +283,8 @@ export function showStudio(page, api) {
   if (page === 'library') {
     area.innerHTML = `<div class="filters"><input type="search" placeholder="搜索 ${catalog.length} 项动作" aria-label="搜索动作"><select aria-label="动作分类">${['全部', '收藏', ...new Set(catalog.map((m) => m.group))].map((x) => '<option>' + x + '</option>').join('')}</select></div><div class="grid-moves"></div>`;
     function list() {
-      const group = $('select').value,
-        q = $('input').value.trim();
+      const group = $('.filters select').value,
+        q = $('.filters input').value.trim();
       $('.grid-moves').innerHTML =
         catalog
           .filter(
@@ -314,7 +328,7 @@ export function showStudio(page, api) {
     area.innerHTML = `<div class="flex"><h3>近 ${range} 天</h3><button class="btn sm" id="period">${range === 7 ? '月报' : '周报'}</button></div><section class="card panel"><div class="stats"><div>训练天数<b>${new Set(rows.map((r) => r.day)).size}</b></div><div>计时分钟<b>${(minutes.reduce((a, b) => a + b, 0) / 60).toFixed(1)}</b></div><div>跑姿分析<b>${recent.length}</b></div></div>
    <div class="bars">${minutes.map((v, i) => `<i style="height:${Math.max(3, (100 * v) / Math.max(1, ...minutes))}%" title="${dates[i]} · ${v}秒"></i>`).join('')}</div><div class="flex"><small>${dates[0]}</small><small>${today}</small></div>
    <p>${same.length > 1 ? '同机位评分从 ' + same.at(-1).score.toFixed(1) + ' 到 ' + same[0].score.toFixed(1) + '，请核对配速。' : '等待同机位复测'}</p>${button('me', '详细趋势')} ${button('run', '重新评估', 'primary')}</section>
-   <section class="card panel"><h3>训练记录</h3>${rows.map((x, i) => `<article class="task"><div><b>${x.day} · ${findMove(x.move)?.name}</b><p>${clock(x.seconds)} · ${esc(x.feel)}　${esc(x.note)}</p></div><button data-drop="${i}">删除</button></article>`).join('') || '<p>本期暂无训练反馈。</p>'}</section>`;
+   <section class="card panel"><h3>训练记录</h3>${rows.map((x, i) => `<article class="task"><div><b>${x.day} · ${esc(findMove(x.move)?.name || x.exerciseName || '训练')}</b><p>${esc([types[x.setType], x.reps ? x.reps + ' 次' : '', x.kg != null ? x.kg + ' kg' : ''].filter(Boolean).join(' · '))} ${clock(x.seconds)} · ${esc(x.feel)}　${esc(x.note)}</p></div><button data-drop="${i}">删除</button></article>`).join('') || '<p>本期暂无训练反馈。</p>'}</section>`;
     $('#period').onclick = () => {
       range = range === 7 ? 30 : 7;
       go(page);
@@ -408,5 +422,7 @@ export function showStudio(page, api) {
     };
   }
   if (page === 'cloud') account(area, api);
+  if (page === 'activity') gymImport(area, { data, write, go });
+  if (page === 'train' || page === 'library') mountGym(area, { data, write, openTimer, esc });
   requestAnimationFrame(() => $('nav .on')?.scrollIntoView({ block: 'nearest', inline: 'center' }));
 }

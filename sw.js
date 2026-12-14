@@ -1,6 +1,7 @@
-const APP='achen-studio-v3-10';
+const APP='achen-studio-v3-20';
 const VENDOR='achen-pose-v3';
 const assets=[
+ 'css/flow.css','js/core/gym.js','js/ui/gym.js','js/io/gym.js','js/data/back.json','js/data/cardio.json','js/data/chest.json','js/data/full-body.json','js/data/lower-arms.json','js/data/lower-legs.json','js/data/neck.json','js/data/shoulders.json','js/data/upper-arms.json','js/data/upper-legs.json','js/data/waist.json',
  'index.html','manifest.webmanifest','favicon.svg','icon-192.png','icon-512.png',
  'css/refined.css','js/ui/athlete.js','js/ui/plateReview.js','css/lens.css','js/core/capture.js','js/ui/capture.js','css/app.css','css/studio.css','js/app.js',
  ...['activity','moves','training','analyze','demoGait','demoTest','faults','gait','geom','kinematics','landmarks','loadModel','strength','tests'].map(n=>'js/core/'+n+'.js'),

@@ -1,0 +1,288 @@
+body {
+  isolation: isolate;
+}
+#flow {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: -1;
+}
+#flow div,
+#flow svg {
+  position: absolute;
+  width: 124%;
+  height: 120%;
+  left: -12%;
+  top: -10%;
+  animation: tide 16s ease-in-out infinite alternate;
+}
+#flow div {
+  background:
+    radial-gradient(ellipse 38% 44% at 25% 25%, #46deb82f, transparent),
+    radial-gradient(ellipse 45% 45% at 80% 73%, #8588ff30, transparent);
+}
+#flow svg {
+  stroke: var(--accent);
+  opacity: 0.115;
+  fill: none;
+  stroke-width: 0.8;
+  animation-duration: 11s;
+  animation-direction: alternate-reverse;
+}
+@keyframes tide {
+  from {
+    transform: translate(-5%, -5%) rotate(-4deg);
+  }
+  to {
+    transform: translate(6%, 5%) rotate(4deg);
+  }
+}
+#atlas #motion {
+  font-size: 22px;
+  color: var(--accent);
+}
+.gym {
+  border-radius: 24px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  margin: 0 0 18px;
+  box-shadow: 0 8px 30px #10183608;
+}
+.gym summary {
+  padding: 18px 20px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  cursor: pointer;
+  color: #e5fff5;
+  font-size: 13px;
+  background:
+    repeating-radial-gradient(ellipse at 85% 180%, transparent 0 18px, #91fbd421 19px 20px),
+    linear-gradient(115deg, #10282b, #145c56 65%, #388272);
+}
+.gym summary::-webkit-details-marker {
+  display: none;
+}
+.gym summary b,
+.gym small {
+  display: block;
+}
+.gym summary small {
+  font-size: 10px;
+  letter-spacing: 0.15em;
+  color: #9ef7d7;
+}
+.gym summary b {
+  font-size: 23px;
+  margin: 3px 0;
+}
+.gym summary i {
+  margin-left: auto;
+  border: 1px solid #fff6;
+  border-radius: 50%;
+  width: 36px;
+  text-align: center;
+  line-height: 34px;
+  font: normal 24px/34px system-ui;
+  transition: transform 0.3s;
+}
+.gym details[open] summary i {
+  transform: rotate(45deg);
+}
+.gym .pace-cat {
+  width: 96px;
+  flex: none;
+  animation: bob 2.6s ease-in-out infinite alternate;
+}
+@keyframes bob {
+  to {
+    transform: translateY(-5px) rotate(-4deg);
+  }
+}
+.gym details > :not(summary),
+.routine:not(:empty) {
+  margin: 16px 20px;
+}
+.picker,
+.anatomy,
+.choices,
+.gym-row,
+.gym-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.picker {
+  justify-content: space-around;
+  background: var(--card2);
+  padding: 16px;
+  border-radius: 18px;
+}
+.anatomy svg {
+  height: 218px;
+  fill: var(--edge);
+}
+.anatomy path[data-part] {
+  cursor: pointer;
+  transition: fill 0.2s;
+}
+.anatomy path:hover,
+.anatomy [aria-pressed='true'] {
+  fill: var(--accent);
+}
+.choices {
+  flex-wrap: wrap;
+  max-width: 310px;
+  justify-content: center;
+}
+.choices button,
+.routine [data-clear],
+.gym-row [data-remove] {
+  color: var(--ink2);
+  font-size: 14px;
+  padding: 10px 14px;
+  border-radius: 22px;
+  background: var(--card);
+}
+.choices [aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--card);
+}
+.gym-row {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+.gym-row button:first-child {
+  flex: 1;
+  text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-transform: capitalize;
+  color: var(--ink);
+  font-weight: 600;
+}
+.gym-row small {
+  color: var(--muted);
+  font-weight: 400;
+  margin-top: 4px;
+}
+.gym-filters input,
+.gym-filters select,
+.set-inputs > * {
+  min-width: 0;
+  flex: 1;
+}
+.gym-filters select {
+  max-width: 35%;
+}
+.gym-filters > * {
+  padding: 12px;
+  background: var(--card2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+}
+.set-inputs {
+  display: flex;
+  gap: 8px;
+}
+.set-inputs :is(input, select) {
+  width: 100%;
+  min-width: 0;
+}
+@media (max-width: 680px) {
+  .picker {
+    flex-direction: column;
+  }
+  .anatomy svg {
+    height: 169px;
+  }
+  .choices {
+    gap: 6px;
+  }
+  .choices button {
+    padding: 10px;
+  }
+  .gym details > :not(summary),
+  .routine:not(:empty) {
+    margin: 12px;
+  }
+  .gym summary {
+    padding: 14px;
+    gap: 10px;
+  }
+  .gym .pace-cat {
+    width: 74px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.still) :is(.gym-row, .picker, .studio-body) {
+    animation: riseIn 0.28s ease-out;
+  }
+  body:not(.still) :is(.gym button, .btn):active {
+    transform: scale(0.96);
+  }
+}
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+body:is(.still, [data-page='test'], [data-page='run']) #flow *,
+body.still .pace-cat {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  #flow *,
+  .gym * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+.studio-body .gym details {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.gym [hidden],
+#studio [hidden] {
+  display: none !important;
+}
+.gym summary {
+  line-height: 1.45;
+}
+.studio-body .gym .gym-row small {
+  font-size: 12px;
+}
+.session .rw-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+.session .set-inputs label {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 13px;
+  color: var(--muted);
+}
+.session .set-inputs :is(select, input) {
+  width: 100%;
+  color: var(--ink);
+  font-size: 16px;
+  padding: 9px 6px;
+}
+.gym-row,
+.studio-body .task,
+.session h2 {
+  overflow-wrap: anywhere;
+}
+.gym-row .btn {
+  flex-shrink: 0;
+}
+.gym summary:focus-visible,
+.gym button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

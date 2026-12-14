@@ -186,7 +186,7 @@ export function atlas(root, visit, theme, info, records = []) {
   <button class="today-link" data-to="train">今日训练 <span>↗</span></button><div class="tree"><small>功能目录</small>
   ${groups.map((k, g) => `<details ${g === 0 ? 'open' : ''}><summary><i class="g${g}"></i>${nodes[k][1]}</summary>${nodes.map(([id, label, , , , , group], i) => (group === g ? `<button data-to="${id}">${label}</button>` : '')).join('')}</details>`).join('')}<p hidden>没有匹配的功能</p></div>
   <button class="account" data-to="profile">${icon('user')}<span></span> ›</button></aside>
-  <div class="workspace"><header><button id="fold" aria-label="展开或收起目录">${icon('menu')}</button><b>${icon('graph')} 运动图谱</b><button id="add-note" aria-label="添加知识节点">＋</button><button id="find" aria-label="查找节点">${icon('search')}</button><button id="light" aria-label="切换深浅色">${icon('sun')}</button></header>
+  <div class="workspace"><header><button id="fold" aria-label="展开或收起目录">${icon('menu')}</button><b>${icon('graph')} 运动图谱</b><button id="add-note" aria-label="添加知识节点">＋</button><button id="find" aria-label="查找节点">${icon('search')}</button><button id="motion" aria-label="动态背景">≈</button><button id="light" aria-label="切换深浅色">${icon('sun')}</button></header>
   <div class="field"><div class="network"><svg class="links" width="100%" height="100%">${edges.map(() => '<line/>').join('')}</svg>
   ${nodes.map(([id, label, , , , , g], i) => `<button data-to="${id}" class="orb g${g} ${groups.includes(i) ? 'hub' : ''} ${i === 0 ? 'core' : ''}"><i>${i ? '' : icon('runner')}</i><span>${label}</span></button>`).join('')}</div></div>
   <div class="tools"><button aria-label="缩小">−</button><output>100%</output><button aria-label="放大">+</button><button aria-label="重置视图">${icon('center')}</button></div>
@@ -324,6 +324,16 @@ export function atlas(root, visit, theme, info, records = []) {
     layout();
     transform();
   };
+  const motion=$('#motion');
+  const syncMotion=()=>{
+    const off=localStorage.getItem('achen.motion')==='off';
+    document.body.classList.toggle('still',off);
+    motion.setAttribute('aria-pressed',String(!off));
+    motion.title=off?'开启动效':'暂停动效';
+    motion.textContent=off?'▷':'≈';
+  };
+  motion.onclick=()=>{localStorage.setItem('achen.motion',document.body.classList.contains('still')?'on':'off');syncMotion()};
+  syncMotion();
   $('#light').onclick = theme;
   $('#fold').onclick = () => root.classList.toggle('folded');
   $('#find').onclick = () => {

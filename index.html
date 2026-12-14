@@ -13,7 +13,7 @@ window.__err = [];
 addEventListener('error', function (e) { window.__err.push('ERR ' + (e.message || '') + ' @' + (e.filename || '').split('/').pop() + ':' + (e.lineno || 0)); });
 addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' + String(e.reason && e.reason.message || e.reason)); });
 </script>
-<link rel="stylesheet" href="css/app.css?v=310" />
+<link rel="stylesheet" href="css/app.css?v=320" />
 <meta name="description" content="拍一段跑步视频，看清自己的落地方式、膝踝负担和需要改的地方。手机浏览器直接用，视频不出本机。" />
 <meta property="og:title" content="Achen Running · 跑步姿态分析" />
 <meta property="og:description" content="拍一段跑步视频，看清落地方式、膝踝负担与需要调整的地方。" />
@@ -21,10 +21,12 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <meta name="apple-mobile-web-app-title" content="Achen Running" />
 <link rel="stylesheet" href="css/studio.css">
 <link rel="stylesheet" href="css/lens.css">
-<link rel="stylesheet" href="css/refined.css?v=310">
+<link rel="stylesheet" href="css/refined.css?v=320">
 <link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="css/flow.css?v=320">
 </head>
 <body>
+<div id="flow" aria-hidden="true"><div></div><svg viewBox="0 0 1200 800" preserveAspectRatio="none"><path d="M-50 410 C350 70 715 1050 1250 260"/><path d="M-50 423 C350 89 715 1042 1250 277"/><path d="M-50 436 C350 108 715 1034 1250 294"/><path d="M-50 449 C350 127 715 1026 1250 311"/><path d="M-50 462 C350 146 715 1018 1250 328"/><path d="M-50 475 C350 165 715 1010 1250 345"/><path d="M-50 488 C350 184 715 1002 1250 362"/><path d="M-50 501 C350 203 715 994 1250 379"/><path d="M-50 514 C350 222 715 986 1250 396"/><path d="M-50 527 C350 241 715 978 1250 413"/><path d="M-50 540 C350 260 715 970 1250 430"/><path d="M-50 553 C350 279 715 962 1250 447"/><path d="M-50 566 C350 298 715 954 1250 464"/><path d="M-50 579 C350 317 715 946 1250 481"/></svg></div>
 
 <header class="appbar">
   <button class="brand" id="brand" aria-label="返回图谱">
@@ -368,6 +370,6 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <input type="file" id="file-video" class="file-input" accept="video/*" />
 <input type="file" id="file-pose" class="file-input" accept=".json,.csv" />
 
-<script type="module" src="js/app.js?v=310"></script>
+<script type="module" src="js/app.js?v=320"></script>
 </body>
 </html>
