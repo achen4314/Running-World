@@ -1,8 +1,8 @@
-const APP='achen-studio-v3-01';
+const APP='achen-studio-v3-02';
 const VENDOR='achen-pose-v3';
 const assets=[
  'index.html','manifest.webmanifest','favicon.svg','icon-192.png','icon-512.png',
- 'css/app.css','css/studio.css','js/app.js',
+ 'css/lens.css','js/core/capture.js','js/ui/capture.js','css/app.css','css/studio.css','js/app.js',
  ...['activity','moves','training','analyze','demoGait','demoTest','faults','gait','geom','kinematics','landmarks','loadModel','strength','tests'].map(n=>'js/core/'+n+'.js'),
  ...['archive','poseIO','poseSource'].map(n=>'js/io/'+n+'.js'),
  ...['bench','cloud','trainer','atlas','charts','compare','progress','reportview','sharecard','skeleton'].map(n=>'js/ui/'+n+'.js')

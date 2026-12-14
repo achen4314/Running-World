@@ -1,3 +1,4 @@
+import {sampleRate} from './capture.js';
 // 测试板块：体态与动作测试引擎（复用跑步板块的关键点管线）
 import { mean, median, stdev, clamp, percentile, interiorAngle } from './geom.js';
 import { preprocess, SIDES, SIDE_IDX, LM } from './landmarks.js';
@@ -520,7 +521,7 @@ export function analyzeTest(frames, { type, view, heightCm = 172 }) {
   const def = TESTS.find((t) => t.id === type) || TESTS[0];
   if(moves.includes(def))return motion(frames,def);
   if(lifts.includes(def))return analyzeLift(frames,def);
-  const pre = preprocess(frames, { fps: 30 });
+  const pre = preprocess(frames, { fps: sampleRate(frames)||30 });
   // 静态/准静态测试不做行进方向推断，统一以「鼻尖相对肩膀」判断朝向，
   // 必须先定方向再算角度，否则躯干前倾会被乘成 0。
   const noseFwd = median(pre.loc.map((l) => l[LM.nose].x - l.shMid.x));

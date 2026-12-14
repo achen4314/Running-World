@@ -1,0 +1,58 @@
+const { chromium } = require('playwright'),
+  assert = require('node:assert/strict');
+(async () => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const p = await browser.newPage({ viewport: { width: 375, height: 812 }, reducedMotion: 'reduce' });
+    p.setDefaultTimeout(6000);
+    const errors = [];
+    p.on('pageerror', (e) => {
+      errors.push(e);
+      console.error(e);
+    });
+    await p.addInitScript(() => {
+      window.requests = 0;
+      navigator.mediaDevices.getUserMedia = async () => {
+        window.requests++;
+        throw Error('unexpected permission');
+      };
+    });
+    const url = process.env.APP_URL || 'http://127.0.0.1:5186/';
+    await p.goto(url + '#library');
+    await p.waitForSelector('[data-analyze]');
+    const list = await p.locator('[data-do]').evaluateAll((els) => els.map((el) => el.dataset.do));
+    assert.equal(list.length, 35);
+    let guides = 0;
+    for (const id of list) {
+      const click = (s) => p.click(s);
+      await click('[data-do=' + id + ']');
+      await click('[data-start]');
+      await click('[data-reset]');
+      await click('[data-x]');
+      if (await p.locator('[data-analyze=' + id + ']').count()) {
+        await click('[data-analyze=' + id + ']');
+        assert.equal(await p.evaluate(() => window.__app.test.result.type), id);
+        await click('[data-tsrc=camera]');
+        await p.waitForSelector('.lens');
+        assert.ok(
+          await p.evaluate(() => {
+            const d = document.querySelector('.lens');
+            return d.scrollWidth <= d.clientWidth + 1 && d.querySelector('canvas').width > 1;
+          }),
+          id,
+        );
+        await click('.lens [data-close]');
+        assert.equal(await p.evaluate(() => window.requests), 0);
+        guides++;
+        await click('#brand');
+        await p.goto(url + '#library');
+        await p.waitForSelector('[data-analyze]');
+      }
+      console.log('PASS', id);
+    }
+    assert.equal(guides, 25);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+})();

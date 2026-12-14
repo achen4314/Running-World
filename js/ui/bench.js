@@ -126,6 +126,11 @@ export function bench(t, video, canvas, box, notify, redraw) {
       status.textContent = '点击器械表面的跟踪点';
     } else {
       patch = ctx.getImageData(point[0] - 5, point[1] - 5, 11, 11).data;
+      const brightness=Array.from(patch).filter((_,i)=>i%4===1)
+      if(Math.max(...brightness)-Math.min(...brightness)<28){
+        patch=null
+        return notify('标记对比度不足，请选择纹理清晰的跟踪点')
+      }
       route = [point];
       stamp = t.tMs;
       active = false;
