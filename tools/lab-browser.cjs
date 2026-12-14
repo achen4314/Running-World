@@ -236,11 +236,19 @@ const { chromium } = require('playwright'),
     await p.setInputFiles('.lab-import input[accept=".json"]', file);
     await click('.lab-confirm button');
     assert.equal(await p.evaluate(() => JSON.parse(localStorage.getItem('achen.lab.v1')).length), count);
-    await p.waitForFunction(
-      async () =>
-        (await caches.keys()).includes('achen-studio-v3-50') && !!navigator.serviceWorker.controller,
-      null,
-      { timeout: 60000 },
+    // Opening the cache alone does not imply that installation has completed.
+    await p.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated', null, {
+      timeout: 90000,
+    });
+    assert.equal(
+      await p.evaluate(async () => {
+        const cache = await caches.open('achen-studio-v3-50');
+        const assets = ['index.html', 'js/ui/lab.js', 'js/core/lab.js', 'css/lab.css'];
+        return (await Promise.all(assets.map((path) => cache.match(new URL(path, location.href))))).every(
+          (r) => r?.ok,
+        );
+      }),
+      true,
     );
     await p.context().setOffline(true);
     await p.reload({ timeout: 30000 });
