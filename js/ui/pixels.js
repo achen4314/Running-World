@@ -137,9 +137,9 @@ const props = {
   headset: '<path d="M2 8h3v6H2zM21 8h3v7h-2v2h-6v-2h5z"/><path fill="#57e4f9" d="M2 9h2v4H2zM22 9h2v4h-2z"/>',
   star: '<path fill="#ffcc3d" d="M21 1h2v3h3v2h-2v3h-2V7h-2v2h-2V6h-2V4h4V2h1z"/>',
 };
-export function character(id) {
+export function character(id, selected = partner()) {
   if (!Object.hasOwn(crew,id)) return '';
-  const [kit, prop] = crew[id], selected = partner();
+  const [kit, prop] = crew[id];
   const art = pixel(id === 'run' ? selected : kit === selected ? 0 : kit);
   return prop ? art.replace('</svg>', '<g fill="#202142">' + props[prop] + '</g></svg>') : art;
 }

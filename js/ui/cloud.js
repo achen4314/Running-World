@@ -4,6 +4,7 @@ const settings = {
   url: 'https://cqxugoxojxxbovgzbons.supabase.co',
   key: 'sb_publishable_EtvFUeFhsGfudBDHoYwi9w_dXTvoraX',
 };
+export const builtin=settings;
 const config = () => JSON.parse(localStorage.getItem('achen.connection') || 'null') || settings;
 const suffix = '@accounts.running-world.invalid';
 export function accountId(input) {

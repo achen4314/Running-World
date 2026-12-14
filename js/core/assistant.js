@@ -109,7 +109,7 @@ export function coachReply(q, env) {
   if (rows) {
     return {
       text: draft.text,
-      patch: { logs: [...rows.map((r) => ({ ...r, ...linksFor(data.plan, today, r.move) })), ...data.logs] },
+      patch: { logs: [...rows.map((r) => ({ ...r, ...linksFor(data.plan, today, r.move, data.dayPlan) })), ...data.logs] },
       action: '确认记录',
     };
   }
@@ -170,7 +170,7 @@ export function coachReply(q, env) {
             : task
               ? '单项 ' + task.seconds + ' 秒'
               : '未安排定时训练';
-      const dayPlan = { day: today, minutes, ids, planId: active ? old.id || old.start : null };
+      const dayPlan = { day: today, minutes, ids, gear: gear || (data.dayPlan?.day === today && data.dayPlan.gear) || plan.gear, planId: active ? old.id || old.start : null };
       return {
         text:
           '仅今天 · ' +

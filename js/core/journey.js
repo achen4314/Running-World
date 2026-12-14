@@ -74,9 +74,38 @@ export function restorePrefs(prefs) {
     if (!t.favorites) t.favorites = [];
     if (t.logs.some((l) => typeof l.day !== 'string' || !Number.isFinite(l.at))) throw Error('训练日期无效');
   }
+  if (
+    t?.reports != null &&
+    (!Array.isArray(t.reports) ||
+      t.reports.some(
+        (r) =>
+          !r ||
+          typeof r.id !== 'string' ||
+          !r.id ||
+          !Array.isArray(r.metrics) ||
+          r.metrics.some((m) => typeof m?.label !== 'string' || !Number.isFinite(m.value)),
+      ))
+  )
+    throw Error('分析报告格式错误');
   if (changes.journey?.seen && !Array.isArray(changes.journey.seen)) throw Error('向导设置格式错误');
   if (g && (!Array.isArray(g.notes) || !g.styles || g.notes.some((n) => typeof n?.title !== 'string')))
     throw Error('图谱格式错误');
+  if (g) {
+    const dict = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+    if (
+      !dict(g.styles) ||
+      Object.values(g.styles).some((s) => !dict(s) || (s.size != null && !Number.isFinite(Number(s.size))))
+    )
+      throw Error('图谱样式无效');
+    for (const pos of [g.mobile, g.desktop, g.positions]) {
+      if (
+        pos != null &&
+        (!dict(pos) ||
+          Object.values(pos).some((a) => !Array.isArray(a) || a.length !== 2 || !a.every(Number.isFinite)))
+      )
+        throw Error('图谱坐标无效');
+    }
+  }
   if (changes['lab.v1'] != null)
     changes['lab.v1'] = changes['lab.v1'].map((r) => validate(r.key, r.day, r.v, r.start));
   return changes;
@@ -111,9 +140,9 @@ export function baseline(records, row) {
 export function planDay(plan, day) {
   return Math.round((Date.parse(day) - Date.parse(plan?.start)) / 86400000);
 }
-export function linksFor(plan, day, move) {
+export function linksFor(plan, day, move, temporary) {
   const n = planDay(plan, day),
-    inPlan = n >= 0 && n < 28 && schedule(plan, n).ids.includes(move);
+    inPlan = n >= 0 && n < 28 && schedule(plan, n, temporary).ids.includes(move);
   const planId = inPlan ? plan.id || plan.start : null;
   return {
     sessionId: (planId || 'free') + ':' + day,
@@ -136,7 +165,7 @@ export function addSet(state, record, values, now = Date.now()) {
     setId: id,
     at: record.at,
     day,
-    ...linksFor(state.plan, day, record.type),
+    ...linksFor(state.plan, day, record.type, state.dayPlan),
     testId: record.id,
     exerciseId: record.type,
     move: record.type,

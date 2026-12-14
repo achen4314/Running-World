@@ -1,0 +1,575 @@
+/* Running World. The graph, charts and camera retain their own geometry. */
+@media screen {
+  :root,
+  :root[data-theme='light'] {
+    --bg: #f7f3e4;
+    --card: #fffef7;
+    --card2: #efeada;
+    --line: #d9d4c3;
+    --line-2: #e8e2ce;
+    --ink: #1b1c2a;
+    --ink2: #3d3e46;
+    --muted: #626158;
+    --accent: #24567b;
+    --onAccent: #fff;
+    --edge: #8d998e;
+    --grid: #d9d4c3;
+    --frame: #232431;
+    --shade: #22222c;
+    --trim: #aaa795;
+    --lime: #bcf56e;
+    --lime-ink: #192217;
+    --sky: #95d5ff;
+    --sky-end: #d2f0ff;
+    --sky-ink: #1d3451;
+    --graph-horizon: #77c6f3;
+    --graph-tint: #fff6d9;
+    --lift: 2px 3px 0 #25243421;
+    --r: 9px;
+  }
+
+  :root[data-theme='dark'] {
+    --bg: #171922;
+    --card: #232632;
+    --card2: #333743;
+    --line: #434657;
+    --line-2: #373a49;
+    --ink: #fffbed;
+    --ink2: #dedcda;
+    --muted: #babac1;
+    --accent: #95d5ff;
+    --onAccent: #131827;
+    --edge: #7b8196;
+    --grid: #484a60;
+    --frame: #777d95;
+    --shade: #090a0e;
+    --trim: #55586c;
+    --lime: #b6e972;
+    --sky: #283764;
+    --sky-end: #345880;
+    --sky-ink: #eef7ff;
+    --graph-horizon: #4b629e;
+    --graph-tint: #242034;
+    --lift: 2px 3px 0 #08091274;
+  }
+
+  /* The skyline stays behind the entire graph, including the pan and zoom area. */
+  body[data-page='home'] #flow {
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--graph-horizon) 28%, var(--bg)),
+      var(--bg) 42%,
+      var(--graph-tint)
+    );
+  }
+  body #flow div {
+    background:
+      radial-gradient(
+        ellipse 40% 36% at 70% 23%,
+        color-mix(in srgb, var(--graph-horizon) 22%, transparent),
+        transparent
+      ),
+      radial-gradient(ellipse 50% 50% at 23% 75%, #d1ef6127, transparent);
+  }
+  :root[data-theme='dark'] #flow div {
+    background: radial-gradient(ellipse 56% 50% at 35% 38%, #436a9340, transparent);
+  }
+  body #flow svg {
+    opacity: 0.036;
+  }
+  body[data-page='home'] #flow::after {
+    content: '';
+    position: absolute;
+    bottom: 0;
+    inset-inline: 0;
+    height: clamp(62px, 10vh, 110px);
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 36' shape-rendering='crispEdges'%3E%3Cpath fill='%235698c3' opacity='.17' d='M0 23h9v-6h6v-5h8v10h6v-5h6v-3h8v10h9v3h6v-6h13v-7h6V9h2V4h1v5h4v8h5v6h4v2h9V13h8v4h5v6h7v3h16v-8h7v-5h10v7h5v3h8V9h9v5h5v7h10v15H0z'/%3E%3Cpath fill='%2348789f' opacity='.15' d='M0 28h12v-4h14v6h18v-5h7v4h16v-3h13v5h15v-7h8v-3h5v4h15v6h15v-4h20v-3h9v-4h6v6h11v2h8v8H0z'/%3E%3Cpath fill='%2387bb51' opacity='.68' d='M0 33h192v3H0z'/%3E%3C/svg%3E")
+      repeat-x center bottom/auto 100%;
+    pointer-events: none;
+  }
+  #atlas .workspace header,
+  .appbar {
+    background: var(--bg);
+    border-bottom: 1.5px solid var(--frame);
+    box-shadow: 0 2px 0 #1a23320e;
+  }
+  .appbar .brand-dot {
+    background: var(--lime);
+    box-shadow: 0 0 0 2px var(--shade);
+    border-radius: 1px;
+    transform: rotate(45deg);
+  }
+  #atlas .workspace header b {
+    font-weight: 800;
+  }
+  #atlas .workspace header button,
+  #atlas #motion {
+    color: var(--ink);
+    border-radius: 5px;
+  }
+  #atlas .workspace header button:hover {
+    background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--trim);
+  }
+  #atlas aside {
+    background: var(--card);
+    border-right: 1.5px solid var(--frame);
+    backdrop-filter: none;
+  }
+  #atlas .wordmark i,
+  #atlas .account svg {
+    border: 1.5px solid var(--shade);
+    background: var(--lime);
+    color: var(--lime-ink);
+    border-radius: 5px;
+    box-shadow: 1.5px 2px var(--shade);
+  }
+  #atlas .lookup {
+    background: var(--bg);
+    border-radius: 6px;
+    border-color: var(--trim);
+  }
+  #atlas .tree details[open] summary {
+    background: var(--card2);
+    border-radius: 5px;
+  }
+  #atlas .tree summary:hover,
+  #atlas .tree button:hover {
+    background: color-mix(in srgb, var(--lime) 25%, var(--card));
+    border-radius: 4px;
+  }
+  #atlas .atlas-launch,
+  #atlas .tools,
+  #atlas .pass-shortcut,
+  .tabbar {
+    border: 1.5px solid var(--frame);
+    border-radius: 8px;
+    box-shadow: 2px 3px 0 var(--shade);
+    background: var(--card);
+    backdrop-filter: none;
+  }
+  #atlas .atlas-launch {
+    margin-top: 12px;
+    max-width: calc(100% - 24px);
+  }
+  #atlas .atlas-launch button {
+    color: var(--ink);
+    font-weight: 680;
+    white-space: nowrap;
+    border-radius: 4px;
+  }
+  #atlas .atlas-launch button:nth-child(2),
+  #atlas .crew-bar #rw-view[aria-pressed='true'] {
+    color: var(--lime-ink);
+    background: var(--lime);
+    box-shadow: inset 0 0 0 1.5px var(--shade);
+  }
+  #atlas .crew-bar {
+    margin-top: 10px;
+    gap: 8px;
+  }
+  #atlas .crew-bar button {
+    color: var(--ink2);
+    background: var(--card);
+    border: 1px solid var(--trim);
+    box-shadow: 0 2px 0 color-mix(in srgb, var(--trim) 80%, transparent);
+    border-radius: 5px;
+    font-weight: 600;
+  }
+  #atlas .crew-bar button:first-child {
+    color: var(--ink);
+  }
+  #atlas .field {
+    background: radial-gradient(color-mix(in srgb, var(--edge) 36%, transparent) 0.8px, transparent 1px)
+      center/24px 24px;
+  }
+  #atlas .links line {
+    stroke: color-mix(in srgb, var(--edge) 66%, transparent);
+    stroke-width: 1.4;
+  }
+  #atlas .links .hot {
+    stroke: var(--accent);
+    stroke-width: 2;
+  }
+  #atlas .orb i {
+    background: var(--dot);
+    box-shadow:
+      0 0 0 1px var(--frame),
+      0 0 0 3px var(--card),
+      0 4px 0 1px #27283928;
+  }
+  #atlas .orb.hub i,
+  #atlas .orb.crew i {
+    background: color-mix(in srgb, var(--dot) 50%, var(--card));
+    box-shadow:
+      0 0 0 2px var(--frame),
+      0 0 0 5px var(--card),
+      0 4px 0 3px #282c3640;
+  }
+  #atlas .orb.core i {
+    background: var(--lime);
+    box-shadow:
+      0 0 0 2px var(--shade),
+      0 0 0 6px var(--card),
+      0 0 0 8px color-mix(in srgb, var(--lime) 50%, transparent);
+  }
+  #atlas .orb i .pixel-art {
+    filter: drop-shadow(0 2px 0 #21243930);
+  }
+  #atlas .orb span {
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--card) 88%, transparent);
+    box-shadow: 0 1px 0 #14142817;
+    color: var(--ink2);
+  }
+  #atlas .hub span {
+    color: var(--ink);
+    font-weight: 720;
+  }
+  #atlas .orb.core span {
+    background: var(--shade);
+    color: #fffdf4;
+    font-weight: 750;
+    padding-inline: 9px;
+  }
+  #atlas .tools button:hover,
+  #atlas .atlas-launch button:not(:nth-child(2)):hover {
+    background: var(--card2);
+    border-radius: 4px;
+  }
+  #atlas .tools output {
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+  }
+
+  /* Shared surfaces and controls. Keep chart drawing and camera overlays untouched. */
+  .card,
+  .perf.card,
+  .studio-body .panel,
+  .gym,
+  .test-card,
+  .week-peek,
+  .lab-entry,
+  .rw-dialog,
+  .lab :is(.lab-plot, .lab-history, .lab-list, .lab-hint, .lab-form, .lab-sync, .lab-empty, .lab-import) {
+    border-radius: 9px;
+    border: 1px solid var(--trim);
+    box-shadow: var(--lift);
+  }
+  .card,
+  .perf.card,
+  .studio-body .panel,
+  .gym,
+  .week-peek,
+  .test-card,
+  .lab-entry,
+  .rw-dialog {
+    background-color: var(--card);
+  }
+  .card .card {
+    box-shadow: none;
+    border-color: var(--line);
+  }
+  .rw-dialog {
+    border: 2px solid var(--frame);
+    box-shadow: 4px 5px 0 var(--shade);
+  }
+  .test-card,
+  .week-peek,
+  .lab-entry {
+    border-color: var(--frame);
+    box-shadow: 2px 3px 0 color-mix(in srgb, var(--shade) 75%, var(--bg));
+  }
+  .test-card h4,
+  .studio-title h1,
+  .athlete-top h2,
+  .page-head h2 {
+    font-weight: 800;
+  }
+  .studio-nav,
+  .insight-jump,
+  .perf .perf-nav {
+    background: var(--card);
+    border: 1px solid var(--trim);
+    border-radius: 7px;
+  }
+  .tabbar button,
+  .tabbar button.active,
+  .studio-nav button,
+  .perf .perf-nav button,
+  .insight-jump button {
+    border-radius: 4px;
+    color: var(--ink2);
+    font-weight: 620;
+  }
+  .tabbar button.active,
+  .studio-nav button.on,
+  .insight-jump button:hover,
+  .perf .perf-nav button[aria-pressed='true'] {
+    background: var(--lime);
+    color: var(--lime-ink);
+    box-shadow: inset 0 0 0 1px var(--shade);
+  }
+  .metrics button,
+  .rw-flow .choice button,
+  .perf-plot,
+  .range-list,
+  .race-bar,
+  .src,
+  .seg,
+  .seg button,
+  .quick,
+  .lab .lab-search {
+    border-radius: 7px;
+  }
+  .rw-form :is(input:not([type='range'], [type='radio'], [type='checkbox']), select, textarea),
+  .filters :is(input, select),
+  .session .set-inputs :is(select, input),
+  .lab-form :is(input, select) {
+    border-radius: 6px;
+    border-color: var(--trim);
+  }
+  .btn:not(.primary, .danger),
+  .btn.primary,
+  :root[data-theme='light'] .btn.primary,
+  #atlas .today-link,
+  .lab .lab-device {
+    border: 1.5px solid var(--frame);
+    border-radius: 6px;
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: 1px 2px 0 var(--shade);
+    font-weight: 670;
+  }
+  #atlas .today-link,
+  .btn.primary,
+  :root[data-theme='light'] .btn.primary,
+  .lab .lab-device {
+    background: var(--lime);
+    color: var(--lime-ink);
+    border-color: var(--shade);
+    box-shadow: 2px 3px 0 var(--shade);
+  }
+  .lab .lab-device span {
+    color: #32442b;
+  }
+  .btn:not(.primary, .danger).sm {
+    border: 1px solid var(--trim);
+    border-radius: 6px;
+    box-shadow: 0 2px 0 var(--line);
+  }
+  .btn.danger {
+    border-radius: 6px;
+  }
+  .task > i {
+    color: #fff;
+    background: #242631;
+    border-radius: 4px;
+    font-size: 12px;
+    min-width: 25px;
+    text-align: center;
+    line-height: 25px;
+    font-weight: 700;
+  }
+  .task .btn[data-do] {
+    color: var(--lime-ink);
+    background: var(--lime);
+    border: 1px solid var(--shade);
+    box-shadow: 1px 2px 0 var(--shade);
+  }
+  .task h3,
+  .task p {
+    overflow-wrap: anywhere;
+  }
+  .gym,
+  .training-hero,
+  .athlete-pass,
+  .lab .lab-hero {
+    border: 1.5px solid var(--frame);
+    border-radius: 9px;
+    box-shadow: 2px 3px 0 var(--shade);
+  }
+  .training-hero,
+  .athlete-pass,
+  .lab .lab-hero {
+    background: linear-gradient(115deg, #1c2030 25%, #323d5c);
+    color: white;
+  }
+  .training-hero .btn:not(.primary, .danger),
+  .athlete-pass .pass-head button,
+  .switch-kit {
+    background: #34394e;
+    border: 1px solid #787d8c;
+    border-radius: 5px;
+    color: white;
+    box-shadow: 0 2px 0 #101320;
+  }
+
+  /* Pixel scenery belongs to the existing muscle picker. */
+  .gym summary {
+    color: var(--sky-ink);
+    background:
+      linear-gradient(#d9fc8d, #d9fc8d) bottom/100% 7px no-repeat,
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 72' shape-rendering='crispEdges'%3E%3Cpath fill='%234175af' opacity='.26' d='M0 63h9v-7h7V46h9v7h9v9h8v-4h12v5h77v-6h11V46h10v8h10v8h12v-7h11V39h8v12h7v21H0z'/%3E%3Cpath fill='%23fffdf7' opacity='.75' d='M137 21v-4h5v-4h9v2h4v2h5v4zm41-11V7h4V3h6v4h5v3z'/%3E%3Cpath fill='%23fff79c' d='M132 36h3v3h3v3h-3v3h-3v-3h-3v-3h3zM166 24h2v2h2v2h-2v2h-2v-2h-2v-2h2z'/%3E%3C/svg%3E")
+        right bottom / auto 100% no-repeat,
+      linear-gradient(130deg, var(--sky), var(--sky-end));
+    border-bottom: 1px solid var(--frame);
+  }
+  .gym summary i {
+    color: var(--ink);
+    background: var(--card);
+    border: 1.5px solid var(--frame);
+    border-radius: 6px;
+    box-shadow: 1px 2px var(--shade);
+  }
+  .gym summary small {
+    color: inherit;
+  }
+  .rw-flow .rw-days button,
+  .lab .lab-actions button,
+  .lab .lab-sync :is(button, label) {
+    border-radius: 5px;
+  }
+  .lab .lab-list button {
+    border-color: var(--line);
+  }
+  :is(button, summary, input, select, textarea):focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }
+  @media (hover: hover) {
+    :is(.test-card, .lab-entry, .week-peek, .btn:not(.danger), .rw-flow .choice button):not(:disabled):hover {
+      border-color: var(--ink);
+      filter: brightness(1.025);
+      box-shadow: 2px 3px 0 var(--shade);
+    }
+    #atlas .orb:hover span {
+      color: var(--lime-ink);
+      background: var(--lime);
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    body:not(.still)
+      :is(
+        .test-card,
+        .week-peek,
+        .lab-entry,
+        .btn,
+        .studio-nav button,
+        .rw-flow .choice button,
+        #atlas .crew-bar button,
+        #atlas .today-link,
+        .lab .lab-device
+      ) {
+      transition:
+        translate 0.12s ease,
+        box-shadow 0.12s ease,
+        background-color 0.14s ease;
+    }
+    body:not(.still)
+      :is(
+        .test-card,
+        .week-peek,
+        .lab-entry,
+        .btn:not(:disabled),
+        .studio-nav button,
+        .rw-flow .choice button,
+        #atlas .crew-bar button,
+        #atlas .today-link,
+        .lab .lab-device
+      ):active {
+      translate: 1px 2px;
+      box-shadow: none;
+      scale: 1;
+    }
+  }
+  @media (max-width: 1020px) {
+    .studio-nav {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .studio-nav button {
+      min-height: 36px;
+      padding: 7px 1px;
+      font-size: clamp(12px, 3.3vw, 14px);
+    }
+    .studio-nav button svg {
+      display: none;
+    }
+  }
+  @media (max-width: 360px) {
+    #atlas .atlas-launch button {
+      padding-inline: 7px;
+    }
+    #atlas .crew-bar {
+      gap: 5px;
+    }
+    #atlas .crew-bar button {
+      padding-inline: 6px;
+    }
+    .task .btn.sm {
+      padding-inline: 9px;
+    }
+  }
+}
+@media screen and (max-height: 720px) {
+  #atlas .network {
+    min-height: 0;
+    inset-block: 0 calc(66px + env(safe-area-inset-bottom));
+  }
+  #atlas .crew-bar,
+  #atlas .atlas-launch {
+    margin-top: 6px;
+  }
+  #atlas .orb.crew i {
+    width: 28px;
+    height: 28px;
+  }
+  #atlas .orb.crew span {
+    top: calc(50% + 19px);
+    font-size: 11px;
+  }
+  #atlas .orb.core i {
+    width: 37px;
+    height: 37px;
+  }
+  #atlas .orb.core span {
+    top: calc(50% + 25px);
+    font-size: 12px;
+  }
+  #atlas .orb span {
+    padding: 2px 4px;
+  }
+}
+@media screen and (min-width: 560px) and (max-height: 500px) {
+  #atlas .workspace {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto auto 1fr;
+    column-gap: 12px;
+  }
+  #atlas .workspace header,
+  #atlas .field {
+    grid-column: 1/-1;
+  }
+  #atlas .workspace header {
+    height: 44px;
+  }
+  #atlas .atlas-launch {
+    justify-self: end;
+    max-width: 100%;
+  }
+  #atlas .atlas-launch button {
+    padding-inline: 6px;
+    min-height: 32px;
+    font-size: 12px;
+  }
+  #atlas .crew-bar {
+    margin-inline: 0;
+    justify-self: start;
+  }
+  #atlas .orb span {
+    font-size: 10px;
+    padding: 1px 3px;
+  }
+}

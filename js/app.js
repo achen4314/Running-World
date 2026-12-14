@@ -2589,7 +2589,7 @@ $('#profile').onsubmit=e=>{
 };
 function applyTheme(value){
   document.documentElement.dataset.theme=value;
-  $('meta[name="theme-color"]').content=value==='dark'?'#0c0d11':'#f5f5f7';
+  $('meta[name="theme-color"]').content=getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
 }
 try {applyTheme(localStorage.getItem('achen.theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));}catch{applyTheme('dark');}
 function theme(){
