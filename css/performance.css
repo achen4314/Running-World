@@ -1,0 +1,294 @@
+.perf.card {
+  padding: clamp(14px, 3vw, 24px);
+  margin: 18px 0;
+  border-radius: 24px;
+  border: 1px solid var(--line);
+  min-width: 0;
+  overflow: hidden;
+  box-shadow: 0 8px 32px #08173408;
+  background: radial-gradient(ellipse 320px 135px at 105% 0%, #26cfa52b, transparent), var(--card);
+  color: var(--ink);
+}
+.perf-head,
+.perf-title,
+.perf-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.perf-head h3 {
+  font-size: 21px;
+  margin: 4px 0;
+  letter-spacing: -0.03em;
+}
+.perf-head small {
+  letter-spacing: 0.13em;
+  font-weight: 700;
+  color: var(--accent);
+  font-size: 10px;
+}
+.buddy {
+  padding: 0;
+  width: 60px;
+  height: 60px;
+  filter: drop-shadow(0 5px 3px #05292a20);
+}
+.buddy svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.perf .perf-nav {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 12px 0 16px;
+}
+.perf-nav button {
+  color: var(--ink2);
+  border-radius: 24px;
+  background: var(--card2);
+  font-weight: 550;
+  font-size: 13px;
+  padding: 10px 14px;
+  transition:
+    background-color 0.2s,
+    color 0.2s;
+}
+.perf-nav button[aria-pressed='true'] {
+  color: var(--card);
+  background: var(--accent);
+}
+.perf-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 12px 0;
+}
+.perf-stats div {
+  background: var(--card2);
+  border-radius: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 12px;
+}
+.perf-stats b {
+  display: block;
+  font-size: clamp(15px, 4vw, 21px);
+  font-weight: 650;
+  margin-top: 4px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.perf-title {
+  margin: 18px 0 4px;
+  font-size: 14px;
+}
+.perf-title small,
+.perf .perf-empty {
+  color: var(--muted);
+  font-size: 13px;
+}
+.perf output {
+  display: block;
+  font-size: 13px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  min-height: 24px;
+  margin-top: 6px;
+}
+.perf-plot {
+  min-width: 0;
+  break-inside: avoid;
+  padding-top: 2px;
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+}
+.perf-plot svg {
+  display: block;
+  width: 100%;
+  max-width: 555px;
+  margin: auto;
+  touch-action: pan-y;
+  overflow: visible;
+  cursor: crosshair;
+}
+.perf-plot text {
+  font: 10px system-ui;
+  fill: var(--muted);
+}
+.perf input[type='range'] {
+  display: block;
+  width: 100%;
+  max-width: 555px;
+  height: 24px;
+  margin: 2px auto;
+  accent-color: var(--accent);
+}
+.perf [hidden] {
+  display: none !important;
+}
+.perf :is(select, textarea, input:not([type='range'])) {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--card2);
+  font: inherit;
+  font-size: 16px;
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.perf-form,
+.perf-form label {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  min-width: 0;
+}
+.perf-form {
+  grid-template-columns: minmax(0, 1fr);
+  margin: 12px 0;
+}
+.perf-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.perf details summary {
+  padding: 12px;
+  background: var(--card2);
+  border-radius: 12px;
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 550;
+}
+.cal-scroll {
+  padding: 8px 0;
+  overflow-x: auto;
+}
+.perf-cal {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(7, 1fr);
+  gap: 3px;
+  min-width: 780px;
+}
+.perf-cal button {
+  padding: 0;
+  aspect-ratio: 1;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) var(--fill), var(--card2));
+}
+.perf-cal [aria-current],
+.perf-cal button:hover {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+.perf :is(button, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.perf :is(button, summary):active {
+  scale: 0.97;
+}
+@media (min-width: 860px) {
+  .perf-body:has(.perf-plot + .perf-plot),
+  .studio-body > .perf {
+    display: grid;
+    column-gap: 24px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .perf :is(.perf-stats, .perf-head, .perf-empty) {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 480px) {
+  .perf-stats div {
+    padding: 10px 7px;
+    font-size: 11px;
+  }
+  .perf-nav button {
+    padding: 10px 12px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.still) .buddy svg {
+    animation: hop 3.8s steps(4) infinite;
+  }
+  body:not(.still) .perf-body,
+  body:not(.still) .perf-plot .marks,
+  body:not(.still) .history-plot svg,
+  body:not(.still) .chart-wrap svg.chart,
+  body:not(.still) .report-chart svg,
+  body:not(.still) .athlete-art polygon {
+    animation: revealGraph 0.5s ease-out;
+  }
+  body:not(.still) .perf .focus {
+    transition:
+      cx 0.11s,
+      cy 0.11s;
+  }
+}
+@keyframes revealGraph {
+  from {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0);
+  }
+}
+@keyframes hop {
+  0%,
+  70%,
+  100% {
+    transform: translateY(0);
+  }
+  80% {
+    transform: translateY(-6px) rotate(5deg);
+  }
+  90% {
+    transform: translateY(1px);
+  }
+}
+:root[data-theme='dark'] .chart-wrap :is(text[fill='#7a7f87'], text[fill='#3a3f47']) {
+  fill: var(--muted);
+}
+:root[data-theme='dark'] .chart-wrap [stroke='#efede7'] {
+  stroke: var(--line);
+}
+#test-chart svg.chart {
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+.test-readout {
+  display: block;
+  text-align: center;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 5px;
+}
+.rhythm {
+  margin: 0 0 14px;
+  padding: 12px 16px;
+  background: var(--card);
+  border-radius: 18px;
+}
+.rhythm summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+@media (max-width: 440px) {
+  .perf:not(.rhythm) > .perf-nav:has(button:nth-child(6)) {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+}

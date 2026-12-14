@@ -359,3 +359,49 @@ export function metricTile({ label, value, unit, score, note }) {
 }
 
 export { C as COLORS, n1 };
+
+// Map the actual SVG viewport (including padding and letterboxing) to a frame.
+export function testCursor(box, chart, frames, jump) {
+  const svg=box.querySelector('svg.chart')
+  if(!svg||!frames.length)return null
+  const geom=readGeom(svg),line=svg.querySelector('.cur-line'),dots=[...svg.querySelectorAll('.cur-dot')]
+  const out=document.createElement('output')
+  out.className='test-readout'
+  box.append(out)
+  const max=Math.min(geom.n,frames.length)-1
+  let index=-1
+  function move(e){
+    const matrix=svg.getScreenCTM()
+    if(!matrix)return
+    const x=new DOMPoint(e.clientX,e.clientY).matrixTransform(matrix.inverse()).x
+    jump(Math.min(max,geom.indexAt((x-geom.padl)/geom.plotW)))
+  }
+  svg.onpointerdown=e=>{svg.setPointerCapture(e.pointerId);move(e)}
+  svg.onpointermove=e=>{if(svg.hasPointerCapture(e.pointerId))move(e)}
+  svg.tabIndex=0
+  svg.setAttribute('role','slider')
+  svg.setAttribute('aria-label',chart.title+' · 逐帧定位')
+  svg.setAttribute('aria-valuemin','0')
+  svg.setAttribute('aria-valuemax',max)
+  svg.onkeydown=e=>{
+    const target={ArrowLeft:index-1,ArrowRight:index+1,Home:0,End:max}[e.key]
+    if(!Number.isFinite(target))return
+    e.preventDefault()
+    jump(Math.max(0,Math.min(max,target)))
+  }
+  return i=>{
+    if(i===index||i<0||i>max)return
+    index=i
+    const x=geom.xOf(i)
+    line.setAttribute('x1',x);line.setAttribute('x2',x);line.setAttribute('opacity',.8)
+    const values=chart.series.map((s,k)=>{
+      const y=s.values[i],dot=dots[k]
+      dot.setAttribute('opacity',Number.isFinite(y)?1:0)
+      if(Number.isFinite(y)){dot.setAttribute('cx',x);dot.setAttribute('cy',geom.yOf(y))}
+      return s.label+' '+n1(y)+chart.unit
+    })
+    out.textContent=[((frames[i].t-frames[0].t)/1000).toFixed(2)+' s',...values].join(' · ')
+    svg.setAttribute('aria-valuenow',i)
+    svg.setAttribute('aria-valuetext',out.textContent)
+  }
+}

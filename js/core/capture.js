@@ -1,3 +1,4 @@
+import { median } from './geom.js';
 // Pixel geometry belongs to analysis only. Keep unscaled landmarks for overlays.
 export function metricFrames(frames, aspect = 1) {
   if (!Number.isFinite(aspect) || aspect === 1 || aspect <= 0 || aspect > 8) return frames;
@@ -90,47 +91,107 @@ export function plate({ data, width: w, height: h }, seed) {
     count++;
   }
   if (count < 24) return null;
-  return { x: match.x + (2 * dx) / count, y: match.y + (2 * dy) / count, r: seed.r || match.r + dr / count };
+  return {
+    x: match.x + (2 * dx) / count,
+    y: match.y + (2 * dy) / count,
+    r: seed.r || match.r + dr / count,
+    edgeRadius: match.r + dr / count,
+  };
 }
 // Positive vertical displacement in a fixed plane. Hysteresis rejects tremor.
 // A gap, implausible jump or weak cadence invalidates the set.
 export function lifts(points, cm) {
-  if (!(cm >= 10 && cm <= 80) || points.length < 12 || sampleRate(points) < 15) return [];
-  const scale = cm / (200 * points[0].r);
-  if (!Number.isFinite(scale) || scale <= 0) return [];
-  let bottom = points[0],
-    top = bottom,
-    rising = false;
-  const reps = [];
-  function commit() {
-    const distance = (bottom.y - top.y) * scale,
-      seconds = (top.t - bottom.t) / 1000;
-    if (distance >= 0.1 && seconds >= 0.12 && seconds <= 8)
-      reps.push({ distance, seconds, speed: distance / seconds });
-  }
-  for (let i = 1; i < points.length; i++) {
+  const fps = sampleRate(points);
+  if (!(cm >= 10 && cm <= 80) || points.length < 12 || fps < 20 || !Number.isFinite(fps)) return [];
+  const radii = points.map((p) => p.edgeRadius ?? p.r);
+  const radius = median(radii),
+    scale = cm / (200 * radius);
+  if (!(radius >= 12) || radii.some((r) => !Number.isFinite(r) || Math.abs(r / radius - 1) > 0.08)) return [];
+  for (let i = 0; i < points.length; i++) {
     const p = points[i],
-      prev = points[i - 1],
-      dt = p.t - prev.t;
+      prev = points[i - 1];
+    if (![p.x, p.y, p.t].every(Number.isFinite)) return [];
+    if (!i) continue;
+    const dt = p.t - prev.t;
     if (
-      !(dt > 0 && dt <= 150) ||
-      !Number.isFinite(p.y) ||
+      dt <= 0 ||
+      dt > Math.min(100, 2600 / fps) ||
       Math.hypot(p.x - prev.x, p.y - prev.y) * scale > dt * 0.005 + 0.01
     )
       return [];
+  }
+  // A three-frame median removes isolated centre jitter without lag on a monotone segment.
+  const path = points.map(({ t, y }, i) => ({
+    t,
+    y: i && i < points.length - 1 ? median([points[i - 1].y, y, points[i + 1].y]) : y,
+  }));
+  let bottom = 0,
+    top = 0,
+    rising = false;
+  const reps = [];
+  function commit() {
+    // Time the last sample on the bottom plateau and the first on the top plateau.
+    // Static dwell otherwise inflates the duration on discs with subpixel noise.
+    let a = bottom,
+      b = top;
+    const eps = Math.min(0.32, 0.002 / scale);
+    while (a + 1 < b && path[bottom].y - path[a + 1].y <= eps) a++;
+    while (b - 1 > a && path[b - 1].y - path[top].y <= eps) b--;
+    const distance = (path[bottom].y - path[top].y) * scale;
+    // Sub-frame endpoint estimates only when the plate is stationary outside the lift.
+    // Linear motion has constant slope; at a smooth reversal displacement starts quadratically.
+    function endpoint(i, dir, origin) {
+      if (i - dir < 0 || i - dir >= path.length) return path[i].t;
+      const delta = (j) => Math.abs(path[j].y - path[origin].y);
+      const step = dir * Math.max(1, Math.round((b - a) * 0.045)),
+        j = i + step,
+        k = i + 2 * step,
+        h = i + 3 * step;
+      if (b - a < 6 || delta(j) <= 0 || delta(k) <= delta(j) || delta(h) <= delta(k)) return path[i].t;
+      const slow =
+        ((delta(h) - delta(k)) / (path[h].t - path[k].t)) * dir >
+        ((1.22 * (delta(k) - delta(j))) / (path[k].t - path[j].t)) * dir;
+      const x = slow ? Math.sqrt(delta(j)) : delta(j),
+        y = slow ? Math.sqrt(delta(k)) : delta(k);
+      const estimate = path[j].t - ((path[k].t - path[j].t) * x) / (y - x);
+      const maxShift = slow ? Math.min(80, (path[b].t - path[a].t) * 0.08) : 600 / fps;
+      return Math.abs(estimate - path[i].t) <= maxShift ? estimate : path[i].t;
+    }
+    const startMs = Math.max(path[0].t, endpoint(a, 1, bottom)),
+      endMs = Math.min(path.at(-1).t, endpoint(b, -1, top));
+    const seconds = (endMs - startMs) / 1000;
+    if (distance >= 0.1 && seconds >= 0.12 && seconds <= 8 && b - a >= 6 && distance / seconds <= 4)
+      reps.push({
+        distance,
+        seconds,
+        speed: distance / seconds,
+        startMs,
+        endMs,
+        fps,
+        diameterCm: cm,
+        radiusPx: radius,
+        frames: b - a + 1,
+      });
+  }
+  for (let i = 1; i < path.length; i++) {
+    const p = path[i];
     if (!rising) {
-      if (p.y >= bottom.y) bottom = p;
-      if ((bottom.y - p.y) * scale > 0.045) {
+      if (p.y >= path[bottom].y) bottom = i;
+      if ((path[bottom].y - p.y) * scale > 0.045) {
         rising = true;
-        top = p;
+        top = i;
       }
-    } else if (p.y < top.y) top = p;
-    else if ((p.y - top.y) * scale > 0.045) {
+    } else if (p.y < path[top].y) top = i;
+    else if ((p.y - path[top].y) * scale > 0.045) {
       commit();
-      bottom = p;
+      bottom = i;
       rising = false;
     }
   }
-  if (rising && points.at(-1).t - top.t >= 120) commit();
+  if (rising) {
+    let first = top;
+    while (first > bottom && path[first - 1].y - path[top].y <= Math.min(0.32, 0.002 / scale)) first--;
+    if (path.at(-1).t - path[first].t >= 120) commit();
+  }
   return reps;
 }

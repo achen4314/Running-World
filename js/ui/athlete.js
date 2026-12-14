@@ -1,3 +1,4 @@
+import {dashboard} from './performance.js';
 import { localDay } from '../core/training.js';
 const photoKey = 'achen.portrait';
 const colors = ['#ff88b2', '#82c8ff', '#66e4bf', '#ffbb79', '#c3a6ff', '#fae274'];
@@ -182,4 +183,5 @@ export function athlete(root, { profile, state, records, go, esc, toast, openTes
     slider.oninput();
   }
   draw();
+  dashboard(root,state,records,toast);
 }

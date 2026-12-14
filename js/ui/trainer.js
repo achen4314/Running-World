@@ -1,3 +1,4 @@
+import {dashboard} from './performance.js';
 import { gymImport } from '../io/gym.js';
 import { mountGym } from './gym.js';
 import { types } from '../core/gym.js';
@@ -421,6 +422,7 @@ export function showStudio(page, api) {
       if ($('.conversation')) display();
     };
   }
+  if(page==='summary')dashboard(area,data,records,toast,true);
   if (page === 'cloud') account(area, api);
   if (page === 'activity') gymImport(area, { data, write, go });
   if (page === 'train' || page === 'library') mountGym(area, { data, write, openTimer, esc });
