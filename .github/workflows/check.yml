@@ -49,7 +49,7 @@ jobs:
           path: build/Build/Products/*-iphonesimulator/App.app
           if-no-files-found: error
       - run: bash mobile/verify-ios.sh
-        timeout-minutes: 8
+        timeout-minutes: 25
       - uses: actions/upload-artifact@v4
         with:
           name: running-world-ios-launch

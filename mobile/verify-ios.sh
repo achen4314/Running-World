@@ -23,7 +23,10 @@ console.error(selected.name,selected.runtime);
 console.log(selected.udid)')
 echo "Booting iPhone"
 xcrun simctl boot "$device"
-trap 'xcrun simctl shutdown "$device"' EXIT
+# A hosted runner is discarded after the job. Only stop a local simulator here.
+if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
+  trap 'xcrun simctl shutdown "$device"' EXIT
+fi
 # Check the actual service needed for each operation. System migrations can
 # continue after the simulator is able to install and launch the app.
 retry() {
@@ -42,4 +45,6 @@ echo "$launch"
 sleep 20
 kill -0 "${launch##* }"
 echo "Capturing running app"
-xcrun simctl io "$device" screenshot running-world-ios.png
+retry xcrun simctl io "$device" screenshot running-world-ios.png
+test -s running-world-ios.png
+kill -0 "${launch##* }"
