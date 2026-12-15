@@ -91,7 +91,13 @@ function continues(previous, roi) {
     alignment(previous, roi) > 0.8
   );
 }
-function region(outputs, width, height, id, previous) {
+function sceneError(code = 'multiple') {
+  const error = Error(code === 'multiple' ? '画面中有多人，请使用单人视频' : '无法持续确认同一位跑者');
+  error.code = code;
+  return error;
+}
+// Without a pose verifier, stay conservative about competing detections.
+function region(outputs, width, height, id, previous, review) {
   const score = dataFor(outputs, anchors.length),
     features = dataFor(outputs, anchors.length * 12);
   const candidates = [];
@@ -126,9 +132,9 @@ function region(outputs, width, height, id, previous) {
   const running = id === 'run';
   // A higher logit on a shoe must not flip an established upright runner.
   const first =
-    running && previous
-      ? candidates.find((c) => c.roi.cos > 0.5 && continues(previous, c.roi)) || candidates[0]
-      : candidates[0];
+    (running && previous && candidates.find((c) => c.roi.cos > 0.5 && continues(previous, c.roi))) ||
+    (running && review && candidates.find((c) => c.roi.cos > 0.5)) ||
+    candidates[0];
   let ambiguous = false;
   for (const c of candidates) {
     if (c === first) continue;
@@ -140,7 +146,7 @@ function region(outputs, width, height, id, previous) {
     const shoulderGap =
       Math.hypot(first.shoulderX - c.shoulderX, first.shoulderY - c.shoulderY) /
       (0.5 * Math.min(a.side, b.side));
-    if (overlap(c, first) >= 0.3 && !(distance > 0.6 && shoulderGap > 0.45)) continue;
+    if (overlap(c, first) >= 0.3 && !(distance > 0.4 && shoulderGap > 0.4)) continue;
     if (distance < 0.2 && shoulderGap < 0.2 && scale > 0.7 && angle > 0.9) continue;
     if (
       running &&
@@ -160,12 +166,39 @@ function region(outputs, width, height, id, previous) {
       ambiguous = true;
       continue;
     }
-    const err = Error('画面中有多人，请使用单人视频');
-    err.code = 'multiple';
-    throw err;
+    if (!running || !review) throw sceneError();
+    // Suppress repeated proposals for the same crop. Limit the additional
+    // per-frame work on a phone. An unresolved crowd is never a valid frame.
+    if (review.some((r) => separation(r, b) < 0.15 && alignment(r, b) > 0.95 && scaleRatio(r, b) > 0.8))
+      continue;
+    review.push(b);
+    if (review.length > 3) return null;
   }
   if (ambiguous || (running && first.roi.cos < -0.4)) return null;
   return first.roi;
+}
+// Pose crops differ in scale and rotation. Compare their recovered torsos
+// in upright frame pixels, not in crop coordinates or stretched unit space.
+function torso(lm, width, height) {
+  if (!lm) return null;
+  const centre = (i) => {
+    const a = lm[i] || lm[i + 1],
+      b = lm[i + 1] || a;
+    return a && [((a[0] + b[0]) * width) / 2, ((a[1] + b[1]) * height) / 2];
+  };
+  const hip = centre(23),
+    shoulder = centre(11);
+  if (!hip || !shoulder) return null;
+  const size = Math.hypot(hip[0] - shoulder[0], hip[1] - shoulder[1]);
+  return { hip, shoulder, size, upright: shoulder[1] <= hip[1] };
+}
+function torsoGap(a, b) {
+  const delta = (k) => Math.hypot(a[k][0] - b[k][0], a[k][1] - b[k][1]);
+  return Math.max(delta('hip'), delta('shoulder')) / Math.max(1, Math.min(a.size, b.size));
+}
+const runningJoints = [11, 12, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32];
+function complete(lm) {
+  return !!lm && runningJoints.every((i) => lm[i]);
 }
 function recover(outputs, roi, width, height) {
   const confidence = dataFor(outputs, 1)[0];
@@ -204,7 +237,11 @@ function localPose(wx, loaders = split) {
   const files = wx.getFileSystemManager();
   const sessions = {},
     paths = [];
-  let previous = null;
+  let previous = null,
+    track = null,
+    age = 0,
+    conflict = '',
+    uncertainMs = 0;
   let closed = false,
     starting,
     abortLoad;
@@ -406,7 +443,7 @@ function localPose(wx, loaders = split) {
         }
       }
     },
-    async detect(image, id) {
+    async detect(image, id, sampleMs = 1000 / 30) {
       const { width, height } = image;
       // Yield between frames even when the graph runner finishes synchronously.
       if (sessions.person?.file || sessions.pose?.file) {
@@ -414,15 +451,59 @@ function localPose(wx, loaders = split) {
         check();
       }
       const boxes = await infer('person', sample(image));
-      const roi = region(boxes, width, height, id, previous);
-      previous = null;
-      if (!roi) return null;
-      const output = await infer('pose', sample(image, roi));
-      const lm = recover(output, roi, width, height);
-      if (id === 'run' && lm && lm[11] && lm[12] && lm[23] && lm[24]) {
-        if (lm[11][1] + lm[12][1] > lm[23][1] + lm[24][1]) return null;
-        previous = roi;
+      const review = [];
+      const roi = region(boxes, width, height, id, previous, review);
+      const pose = async (crop) =>
+        crop ? recover(await infer('pose', sample(image, crop)), crop, width, height) : null;
+      let lm = await pose(roi);
+      if (id !== 'run') return lm;
+      let body = torso(lm, width, height);
+      // Only the search window can be reused, for at most 350 ms. Always
+      // infer the current pixels and verify that the new torso matches.
+      age += sampleMs;
+      let retry = false;
+      if (previous && age <= 350 && (!complete(lm) || !body?.upright)) {
+        const fresh = await pose(previous);
+        const recovered = torso(fresh, width, height);
+        if (complete(fresh) && recovered.upright && torsoGap(track, recovered) < 0.6) {
+          lm = fresh;
+          body = recovered;
+          retry = true;
+        }
       }
+      const reference = body?.upright ? body : null;
+      let issue = review.length > 3 ? 'crowded' : '';
+      for (const other of issue ? [] : review) {
+        const otherPoints = await pose(other);
+        const second = torso(otherPoints, width, height);
+        const base = retry ? previous : roi;
+        if (reference && second?.upright) {
+          if (torsoGap(reference, second) > 0.35) {
+            // Two complete, spatially distinct bodies warrant an immediate
+            // stop. A partial body alone cannot establish a second athlete.
+            if (complete(lm) && complete(otherPoints)) throw sceneError();
+            issue = 'partial';
+          }
+        } else if (!base || (separation(base, other) > 0.5 && scaleRatio(base, other) > 0.4)) {
+          // A distant unverified candidate may be an occluded person. Drop
+          // an isolated sample and stop if ambiguity persists.
+          if (!issue) issue = 'unverified';
+        }
+      }
+      if (track && body?.upright && torsoGap(track, body) > 0.75) issue = 'switch';
+      // Only observed joints can corroborate an identity conflict on the
+      // next sample. Discard all unresolved frames, including crowded lists,
+      // and cap the entire uncertain interval below the 160 ms gait gap.
+      uncertainMs = issue ? uncertainMs + sampleMs : 0;
+      const repeated = issue === conflict && (issue === 'partial' || issue === 'switch');
+      if (repeated || uncertainMs >= 120) throw sceneError('ambiguous');
+      conflict = issue;
+      if (age > 350) previous = track = null;
+      if (issue || !complete(lm) || !body.upright) return null;
+      if (retry) return lm;
+      previous = roi;
+      track = body;
+      age = 0;
       return lm;
     },
     dispose,

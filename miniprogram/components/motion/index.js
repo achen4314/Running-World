@@ -58,6 +58,7 @@ Component({
     choosing: false,
     importing: false,
     canRetry: false,
+    canReview: false,
     preferLocal: false,
     checking: false,
     checkStatus: '',
@@ -71,6 +72,7 @@ Component({
     attached() {
       this.active = true;
       this.hidden = false;
+      this.engineChoices = Object.create(null);
       this.setData({
         hasLocal: !!vision.supportsLocal?.(wx),
         hasAltPicker: typeof wx.chooseVideo === 'function' && typeof wx.chooseMedia === 'function',
@@ -112,7 +114,9 @@ Component({
       this.videoFile = null;
       this.cancelVideo();
       const option = options[index] || options[0];
-      this.setData({ testIndex: index, option, angle: front(option.view), viewIndex: 0 });
+      // Remember a deliberate choice for this exercise in this component only.
+      const preferLocal = this.data.hasLocal && (this.engineChoices[option.id] ?? option.id === 'run');
+      this.setData({ testIndex: index, option, angle: front(option.view), viewIndex: 0, preferLocal });
       if (showImport) this.clear();
       else this.demo();
     },
@@ -131,7 +135,7 @@ Component({
     },
     clear() {
       this.videoFile = null;
-      this.setData({ canRetry: false, altPicker: false, diagnostic: '' });
+      this.setData({ canRetry: false, canReview: false, altPicker: false, diagnostic: '' });
       this.stop();
       this.frames = null;
       this.stage = null;
@@ -246,6 +250,7 @@ Component({
           percent: 0,
           stage: '',
           canRetry: !!this.videoFile,
+          canReview: !!this.videoFile && this.data.canReview,
           altPicker: false,
         });
     },
@@ -296,6 +301,7 @@ Component({
         choosing: true,
         stage: from === 'camera' ? '正在打开相机' : '正在读取相册',
         error: '',
+        diagnostic: '',
         showClip: false,
         altPicker: false,
         percent: 0,
@@ -344,16 +350,27 @@ Component({
       }
     },
     localMode(e) {
-      if (!this.data.loading) this.setData({ preferLocal: !!e.detail.value });
+      if (!this.active || this.data.loading || !this.data.hasLocal) return;
+      const preferLocal = !!e.detail.value;
+      this.engineChoices[this.data.option.id] = preferLocal;
+      this.setData({ preferLocal });
     },
     retryVideo() {
-      if (!this.active || this.data.loading || !this.videoFile) return;
-      if (!(+this.data.height >= 60 && +this.data.height <= 250))
-        return this.setData({ error: '身高需在 60 至 250 cm' });
-      return this.analyzeVideo(this.videoFile);
+      if (this.data.canReview && this.data.preferLocal) return;
+      return this.reprocess(false);
     },
-    async analyzeVideo(file) {
-      const { option, viewIndex, height } = this.data;
+    reviewVideo() {
+      if (!this.data.canReview || !this.data.hasLocal) return;
+      return this.reprocess(true);
+    },
+    reprocess(review) {
+      if (!this.active || this.hidden || this.data.loading || !this.videoFile) return;
+      if (!(+this.data.height >= 60 && +this.data.height <= 250))
+        return this.setData({ error: '身高需在 60 至 250 cm', diagnostic: '' });
+      return this.analyzeVideo(this.videoFile, review);
+    },
+    async analyzeVideo(file, review = false) {
+      const { option, viewIndex, height, preferLocal } = this.data;
       const token = (this.videoToken = {});
       const current = () => this.active && token === this.videoToken;
       this.clear();
@@ -362,8 +379,9 @@ Component({
         loading: true,
         choosing: false,
         detecting: true,
+        canReview: review,
         percent: 0,
-        stage: '正在读取视频信息',
+        stage: review ? '正在从头复核视频' : '正在读取视频信息',
         diagnostic: '',
       });
       try {
@@ -374,7 +392,7 @@ Component({
           (percent, stage) => {
             if (current()) this.setData({ percent, stage });
           },
-          !!this.data.preferLocal,
+          review || preferLocal,
         );
         this.videoJob = job;
         const { frames, meta, coverage } = await job.run();
@@ -391,7 +409,7 @@ Component({
         if (meta.engine) result.report.engine = meta.engine;
         if (meta.compatible) result.report.converted = true;
         this.videoFile = null;
-        this.setData({ clip: file.tempFilePath });
+        this.setData({ clip: file.tempFilePath, canReview: false });
         this.show(
           result,
           (meta.local33 ? '本机 33 点' : '微信视频识别') +
@@ -403,7 +421,14 @@ Component({
       } catch (err) {
         if (current()) {
           if (['unsupported', 'permission', 'duration', 'path'].includes(err.code)) this.videoFile = null;
+          // Only an explicit tap may start a fresh local pass after a native
+          // person-count rejection. A local model rejection stays terminal.
+          const canReview =
+            this.data.hasLocal &&
+            this.videoJob?.engine?.() === 'visionkit' &&
+            ['multiple', 'ambiguous'].includes(err.code);
           this.setData({
+            canReview,
             error: err.message || '视频分析中断，请重试',
             diagnostic: this.videoJob?.diagnostic?.() || '',
           });
@@ -427,6 +452,7 @@ Component({
         showClip: false,
         error: '',
         stage: '正在选择动捕文件',
+        diagnostic: '',
       });
       this.watchPicker(token);
       const fail = (message) => {

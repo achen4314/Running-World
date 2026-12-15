@@ -114,6 +114,7 @@ function fixture(options = {}) {
         async run(inputs) {
           calls.push({ name, inputs });
           if (options.failRun === name) throw Error('fixture inference failed');
+          if (options.inference) return options.inference(name);
           return name === 'person' ? boxes(options) : landmarks(options.confidence);
         },
       };
@@ -590,4 +591,128 @@ test('same orientation and coincident torso can survive small-box drift', () => 
     'run',
   );
   assert.equal(target.cos, 1);
+});
+
+// Synthetic joint positions inside the 112 px crop. Horizontal offsets are
+// in image pixels, so different crops can resolve to the same physical torso.
+function upright(dx = 0, partial = false) {
+  const out = landmarks();
+  const coords = new Float32Array(out.Identity.data);
+  for (let i = 0; i < 33; i++) {
+    const y = i < 23 ? 64 : i < 25 ? 128 : i < 27 ? 180 : 235;
+    coords.set([128 + (dx * 256) / 112, y, 0, partial && i >= 27 ? -20 : 6, 6], i * 5);
+  }
+  return out;
+}
+
+test('running verifies a second crop in frame space and never merges independent poses', async () => {
+  let poses = [upright(), upright(-32)];
+  const f = fixture({
+    inference: (name) => (name === 'person' ? boxes({ second: [144, 112] }) : poses.shift()),
+  });
+  await f.start();
+  const frame = image(224, 224);
+  const recovered = await f.runner.detect(frame, 'run');
+  close(recovered[23][0], 0.5);
+  assert.deepEqual(
+    f.calls.map((c) => c.name),
+    ['person', 'pose', 'pose'],
+  );
+  poses = [upright(), upright()];
+  await assert.rejects(f.runner.detect(frame, 'run'), { code: 'multiple' });
+  f.verifyCleanup();
+});
+
+test('an oblique reversed crop without a pose does not make a second runner', async () => {
+  const proposal = pairedProposals({ direction: [-8, 32] });
+  const poses = [upright(), landmarks(0.1)];
+  const f = fixture({ inference: (name) => (name === 'person' ? proposal : poses.shift()) });
+  await f.start();
+  const lm = await f.runner.detect(image(224, 224), 'run');
+  assert.ok(lm[31]);
+  assert.equal(poses.length, 0);
+  f.verifyCleanup();
+});
+
+test('discard an isolated incomplete second track, stop on persistent ambiguity', async () => {
+  let competing = true;
+  let poses = [
+    upright(),
+    upright(0, true),
+    upright(),
+    upright(),
+    upright(0, true),
+    upright(),
+    upright(0, true),
+  ];
+  const f = fixture({
+    inference: (name) => (name === 'person' ? boxes(competing ? { second: [185, 112] } : {}) : poses.shift()),
+  });
+  await f.start();
+  const detect = () => f.runner.detect(image(224, 224), 'run');
+  assert.equal(await detect(), null);
+  competing = false;
+  assert.ok(await detect());
+  competing = true;
+  assert.equal(await detect(), null);
+  await assert.rejects(detect(), { code: 'ambiguous' });
+  f.verifyCleanup();
+});
+
+test('a missing box can reuse only the search area, with fresh evidence and bounded age', async () => {
+  let empty = false;
+  const poses = [upright(), upright(4), landmarks(0.1), upright(5)];
+  const f = fixture({ inference: (name) => (name === 'person' ? boxes({ empty }) : poses.shift()) });
+  await f.start();
+  const detect = (ms) => f.runner.detect(image(224, 224), 'run', ms);
+  close((await detect(50))[23][0], 0.5);
+  empty = true;
+  close((await detect(50))[23][0], 116 / 224);
+  assert.equal(await detect(100), null);
+  close((await detect(200))[23][0], 117 / 224);
+  assert.equal(await detect(1), null);
+  assert.equal(f.calls.filter((c) => c.name === 'pose').length, 4);
+  f.verifyCleanup();
+});
+
+test('unverified distant boxes never enter the report and time out in source time', async () => {
+  for (const ms of [20, 40, 60]) {
+    let pass = 0;
+    const f = fixture({
+      inference: (name) =>
+        name === 'person' ? boxes({ second: [185, 112] }) : pass++ % 2 ? landmarks(0.1) : upright(),
+    });
+    await f.start();
+    const detect = () => f.runner.detect(image(224, 224), 'run', ms);
+    for (let t = ms; t < 120; t += ms) assert.equal(await detect(), null);
+    await assert.rejects(detect(), { code: 'ambiguous' });
+    f.verifyCleanup();
+  }
+});
+
+test('an abrupt subject swap is never appended to the previous run', async () => {
+  const poses = [upright(), upright(38), upright(42)];
+  const f = fixture({ inference: (name) => (name === 'person' ? boxes() : poses.shift()) });
+  await f.start();
+  const detect = () => f.runner.detect(image(224, 224), 'run');
+  assert.ok(await detect());
+  assert.equal(await detect(), null);
+  await assert.rejects(detect(), { code: 'ambiguous' });
+  f.verifyCleanup();
+});
+
+test('multi-person diagnostics keep the actual engine, time and counts after cleanup', async () => {
+  const f = videoFixture({
+    inference: (name) => (name === 'person' ? boxes({ second: [185, 112] }) : upright()),
+  });
+  const task = f.task(true);
+  await assert.rejects(task.run(), (e) => e.code === 'multiple' && /0\.00 秒处疑似多人/.test(e.message));
+  assert.equal(task.engine(), 'local33');
+  assert.equal(task.diagnostic(), '本机 33 点 · 1 帧已读 · 0 帧有效');
+  f.cleaned();
+  const native = videoFixture();
+  const ok = native.task();
+  await ok.run();
+  assert.equal(ok.engine(), 'visionkit');
+  native.cleaned();
 });

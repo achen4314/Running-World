@@ -143,8 +143,15 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
     reason = '',
     seen = 0,
     valid = 0;
+  const engine = () => (model ? 'local33' : 'visionkit');
   const diagnostic = () =>
-    [model ? '33点' : '微信', phase, reason ? '已切换引擎' : '', seen + ' 帧已读', valid + ' 帧有效']
+    [
+      model ? '本机 33 点' : '微信识别',
+      seen ? '' : phase,
+      reason ? '已切换引擎' : '',
+      seen + ' 帧已读',
+      valid + ' 帧有效',
+    ]
       .filter(Boolean)
       .join(' · ');
   let closed = false,
@@ -177,6 +184,8 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
       const fail = (reason) => {
         if (reason?.code === 'multiple')
           return finish(reject, failure('multiple', '画面中有多人，请使用单人视频'));
+        if (code === 'local_detect' && reason?.code === 'ambiguous')
+          return finish(reject, failure('ambiguous', '无法持续确认同一位跑者'));
         if (code === 'load_model') {
           const safeStep = /^[DP][1-8](?:\.[12])?$/.test(reason?.modelStep);
           return finish(
@@ -478,7 +487,7 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
         lm = model
           ? usable(
               await wait('local_detect', '本机 33 点识别', attempts ? 8000 : 15000, (done, fail) =>
-                model.detect(input, id).then(done, fail),
+                model.detect(input, id, (1000 * skip) / fps).then(done, fail),
               ),
               id,
             )
@@ -486,11 +495,13 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
       } catch (err) {
         // Codec PTS units are unknown until the end of the clip. This is an
         // approximate seek hint from the source FPS, never a measured interval.
-        if (err.code === 'multiple')
+        if (err.code === 'multiple' || err.code === 'ambiguous') {
+          const hint = err.code === 'multiple' ? '疑似多人' : '无法确认同一人';
           throw failure(
-            'multiple',
-            '约 ' + ((index - 1) / fps).toFixed(2) + ' 秒处疑似多人，请检查该片段后重试',
+            err.code,
+            '约 ' + ((index - 1) / fps).toFixed(2) + ' 秒处' + hint + '，请检查该片段后重试',
           );
+        }
         throw err;
       }
       attempts++;
@@ -521,7 +532,7 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
     return {
       frames,
       meta: { aspect, compatible: !!opened.compatible, local33: !!model, engine: model?.engine?.() },
-      coverage: Math.round((frames.length * 100) / attempts),
+      coverage: frames.length === attempts ? 100 : Math.min(99, Math.round((frames.length * 100) / attempts)),
     };
   }
   return {
@@ -530,6 +541,7 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
       return result;
     },
     diagnostic,
+    engine,
     cancel: dispose,
   };
 }
