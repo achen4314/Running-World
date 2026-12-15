@@ -520,3 +520,74 @@ test('failed initialization identifies the model and stage without leaking nativ
     f.verifyCleanup();
   }
 });
+
+// Purely synthetic geometry: two anchors can predict opposite orientations
+// for a single runner. Neither the highest score nor the small box alone
+// identifies the person.
+function pairedProposals({
+  hip = [113, 112],
+  head = [112, 178],
+  upper = [113, 146],
+  direction = [0, 56],
+  stronger = false,
+} = {}) {
+  const out = boxes();
+  const score = new Float32Array(out['Identity_1:0'].data);
+  const v = new Float32Array(out['Identity:0'].data);
+  v[8] = 108;
+  v[9] = 80;
+  score[1] = stronger ? 6 : 1;
+  v.set(
+    [
+      head[0] - 4,
+      head[1] - 4,
+      40,
+      40,
+      hip[0] - 4,
+      hip[1] - 4,
+      hip[0] - 4 + direction[0],
+      hip[1] - 4 + direction[1],
+      upper[0] - 4,
+      upper[1] - 4,
+      0,
+      0,
+    ],
+    12,
+  );
+  return out;
+}
+test('running chooses the continuous upright track over a higher-scored reversed proposal', () => {
+  const { local } = fixture();
+  const prev = local.region(boxes(), 224, 224, 'run');
+  for (const stronger of [true, false]) {
+    const sample = pairedProposals({ stronger });
+    assert.equal(local.region(sample, 224, 224, 'run'), null, 'no prior lock means skip ambiguous frame');
+    const target = local.region(sample, 224, 224, 'run', prev);
+    assert.ok(target && target.cos > 0.99);
+    assert.equal(target.cx, 112);
+    assert.equal(target.cy, 112);
+    assert.equal(local.region(sample, 224, 224, 'run', { ...prev, cx: 28 }), null);
+    assert.throws(() => local.region(sample, 224, 224, 'pushup', prev), { code: 'multiple' });
+  }
+});
+test('two close face boxes cannot mask distinct bodies or a second upright subject', () => {
+  const { local } = fixture();
+  const prev = local.region(boxes(), 224, 224, 'run');
+  for (const other of [
+    { head: [112, 112], hip: [173, 112], upper: [173, 81], direction: [0, -56] },
+    { head: [120, 176], hip: [160, 120], upper: [160, 147] },
+    { head: [160, 140], hip: [113, 112], upper: [167, 85], direction: [0, -56] },
+    { head: [114, 179], hip: [111, 111], direction: [0, 22] },
+  ])
+    assert.throws(() => local.region(pairedProposals(other), 224, 224, 'run', prev), { code: 'multiple' });
+});
+test('same orientation and coincident torso can survive small-box drift', () => {
+  const { local } = fixture();
+  const target = local.region(
+    pairedProposals({ head: [142, 112], upper: [112, 85], direction: [0, -55] }),
+    224,
+    224,
+    'run',
+  );
+  assert.equal(target.cos, 1);
+});

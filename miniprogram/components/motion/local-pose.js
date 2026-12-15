@@ -74,7 +74,24 @@ function overlap(a, b) {
   const h = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
   return (w * h) / (a.w * a.h + b.w * b.h - w * h);
 }
-function region(outputs, width, height) {
+// The small face boxes are detector proposals, not person IDs. In profile
+// the runner's feet can yield a second, reversed estimate of the same body.
+// Compare physical locations in pixels, normalized by the smaller crop radius.
+function separation(a, b) {
+  const unit = 0.5 * Math.min(a.side, b.side);
+  return Math.hypot(a.cx - b.cx, a.cy - b.cy) / unit;
+}
+const alignment = (a, b) => a.cos * b.cos + a.sin * b.sin;
+const scaleRatio = (a, b) => Math.min(a.side, b.side) / Math.max(a.side, b.side);
+function continues(previous, roi) {
+  return (
+    previous &&
+    separation(previous, roi) < 0.35 &&
+    scaleRatio(previous, roi) > 0.65 &&
+    alignment(previous, roi) > 0.8
+  );
+}
+function region(outputs, width, height, id, previous) {
   const score = dataFor(outputs, anchors.length),
     features = dataFor(outputs, anchors.length * 12);
   const candidates = [];
@@ -99,17 +116,55 @@ function region(outputs, width, height) {
       w,
       h,
       score: score[i],
+      shoulderX: width / 2 + (x + features[k + 8] - 112) * scale,
+      shoulderY: height / 2 + (y + features[k + 9] - 112) * scale,
       roi: { cx, cy, side: radius * 2 * scale, cos: -dy / radius, sin: dx / radius },
     });
   }
   if (!candidates.length) return null;
   candidates.sort((a, b) => b.score - a.score);
-  const first = candidates[0];
-  if (candidates.some((c) => overlap(c, first) < 0.3)) {
+  const running = id === 'run';
+  // A higher logit on a shoe must not flip an established upright runner.
+  const first =
+    running && previous
+      ? candidates.find((c) => c.roi.cos > 0.5 && continues(previous, c.roi)) || candidates[0]
+      : candidates[0];
+  let ambiguous = false;
+  for (const c of candidates) {
+    if (c === first) continue;
+    const a = first.roi,
+      b = c.roi;
+    const distance = separation(a, b),
+      angle = alignment(a, b),
+      scale = scaleRatio(a, b);
+    const shoulderGap =
+      Math.hypot(first.shoulderX - c.shoulderX, first.shoulderY - c.shoulderY) /
+      (0.5 * Math.min(a.side, b.side));
+    if (overlap(c, first) >= 0.3 && !(distance > 0.6 && shoulderGap > 0.45)) continue;
+    if (distance < 0.2 && shoulderGap < 0.2 && scale > 0.7 && angle > 0.9) continue;
+    if (
+      running &&
+      distance < 0.3 &&
+      scale > 0.65 &&
+      angle < -0.5 &&
+      ((a.cos > 0.5 && b.cos < -0.4) || (b.cos > 0.5 && a.cos < -0.4))
+    ) {
+      // Without a previous valid frame we cannot choose between directions.
+      // Discard this frame rather than mixing people or inventing a skeleton.
+      if (a.cos <= 0.5 || !continues(previous, a)) ambiguous = true;
+      continue;
+    }
+    // A frame with only inverted/sideways alternatives around a common hip
+    // is not a reliable running observation. Never assign it to a runner.
+    if (running && a.cos < -0.4 && b.cos < 0.5 && distance < 0.35 && scale > 0.65) {
+      ambiguous = true;
+      continue;
+    }
     const err = Error('画面中有多人，请使用单人视频');
     err.code = 'multiple';
     throw err;
   }
+  if (ambiguous || (running && first.roi.cos < -0.4)) return null;
   return first.roi;
 }
 function recover(outputs, roi, width, height) {
@@ -149,6 +204,7 @@ function localPose(wx, loaders = split) {
   const files = wx.getFileSystemManager();
   const sessions = {},
     paths = [];
+  let previous = null;
   let closed = false,
     starting,
     abortLoad;
@@ -350,7 +406,7 @@ function localPose(wx, loaders = split) {
         }
       }
     },
-    async detect(image) {
+    async detect(image, id) {
       const { width, height } = image;
       // Yield between frames even when the graph runner finishes synchronously.
       if (sessions.person?.file || sessions.pose?.file) {
@@ -358,10 +414,16 @@ function localPose(wx, loaders = split) {
         check();
       }
       const boxes = await infer('person', sample(image));
-      const roi = region(boxes, width, height);
+      const roi = region(boxes, width, height, id, previous);
+      previous = null;
       if (!roi) return null;
       const output = await infer('pose', sample(image, roi));
-      return recover(output, roi, width, height);
+      const lm = recover(output, roi, width, height);
+      if (id === 'run' && lm && lm[11] && lm[12] && lm[23] && lm[24]) {
+        if (lm[11][1] + lm[12][1] > lm[23][1] + lm[24][1]) return null;
+        previous = roi;
+      }
+      return lm;
     },
     dispose,
   };

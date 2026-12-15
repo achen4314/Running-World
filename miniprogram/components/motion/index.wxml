@@ -1,5 +1,5 @@
 <view class="motion">
-  <view class="label">动作实验室<text class="small">4.1.3 · 跑姿 + 25 项测试</text></view>
+  <view class="label">动作实验室<text class="small">4.1.4 · 跑姿 + 25 项测试</text></view>
   <picker range="{{options}}" value="{{testIndex}}" bindchange="project" disabled="{{loading}}">
     <view class="pick"><text>{{option.name}}</text><text>切换项目　⌄</text></view>
   </picker>

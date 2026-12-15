@@ -4,11 +4,7 @@
 const joint = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, null, null, 31, 32, 29, 30];
 const unsupported = '当前微信或设备不支持本地人体检测，请使用动捕文件';
 function supportsLocal(wx) {
-  return (
-    typeof wx.createInferenceSession === 'function' &&
-    typeof require === 'function' &&
-    require('./local-pose').supported(wx)
-  );
+  return typeof require === 'function' && require('./local-pose').supported(wx);
 }
 function available(wx) {
   return (
@@ -19,11 +15,45 @@ function available(wx) {
 }
 function landmarks(anchors, id) {
   if (!Array.isArray(anchors) || !anchors.length) return null;
-  if (anchors.length !== 1) throw Error('画面中有多人，请使用单人视频');
-  const { points, confidence, score } = anchors[0];
-  if (points?.length !== 23 || confidence?.length !== 23)
-    throw failure('format', '当前设备的人体关键点格式不兼容');
-  if (!Number.isFinite(score) || score < 0.6) return null;
+  // VKBodyAnchor is type 5. Skip only known non-body types and empty
+  // placeholders. A second person may be cropped or too faint to measure.
+  let body;
+  for (const anchor of anchors) {
+    if (anchor == null) continue;
+    const { type, points, confidence, score } = anchor;
+    if ([0, 1, 2, 3, 6, 7, 8].includes(type)) continue;
+    if (
+      Object.prototype.toString.call(anchor) === '[object Object]' &&
+      type === undefined &&
+      points === undefined &&
+      confidence === undefined &&
+      score === undefined &&
+      !Object.keys(anchor).length
+    )
+      continue;
+    const aligned =
+      Array.isArray(points) &&
+      (Array.isArray(confidence) || ArrayBuffer.isView(confidence)) &&
+      points.length === confidence.length;
+    const bodyType = type === undefined || type === 5;
+    if (
+      bodyType &&
+      aligned &&
+      (points.length === 0 || points.length === 23) &&
+      score === 0 &&
+      Array.from(confidence).every((v) => v === 0)
+    )
+      continue;
+    if (!bodyType || !aligned || points.length !== 23 || !Number.isFinite(score) || score < 0 || score > 1) {
+      // Do not route an ambiguous scene through the single-person fallback.
+      if (anchors.length > 1) throw failure('ambiguous', '无法确认画面中只有一人，请检查入镜范围');
+      throw failure('format', '当前设备的人体关键点格式不兼容');
+    }
+    if (body) throw failure('multiple', '画面中有多人，请使用单人视频');
+    body = anchor;
+  }
+  if (!body || body.score < 0.6) return null;
+  const { points, confidence } = body;
   const lm = Array(33).fill(null);
   joint.forEach((index, i) => {
     if (index === null) return;
@@ -443,14 +473,26 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
       if (aspect && aspect !== input.width / input.height) throw Error('视频方向改变，请使用固定机位');
       aspect = input.width / input.height;
       seen = index;
-      const lm = model
-        ? usable(
-            await wait('local_detect', '本机 33 点识别', attempts ? 8000 : 15000, (done, fail) =>
-              model.detect(input).then(done, fail),
-            ),
-            id,
-          )
-        : landmarks(await identify(input, attempts === 0), id);
+      let lm;
+      try {
+        lm = model
+          ? usable(
+              await wait('local_detect', '本机 33 点识别', attempts ? 8000 : 15000, (done, fail) =>
+                model.detect(input, id).then(done, fail),
+              ),
+              id,
+            )
+          : landmarks(await identify(input, attempts === 0), id);
+      } catch (err) {
+        // Codec PTS units are unknown until the end of the clip. This is an
+        // approximate seek hint from the source FPS, never a measured interval.
+        if (err.code === 'multiple')
+          throw failure(
+            'multiple',
+            '约 ' + ((index - 1) / fps).toFixed(2) + ' 秒处疑似多人，请检查该片段后重试',
+          );
+        throw err;
+      }
       attempts++;
       if (lm) {
         frames.push({ t: pts - startPts, lm });
