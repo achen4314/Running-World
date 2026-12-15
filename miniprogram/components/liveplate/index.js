@@ -2,6 +2,7 @@ const { tracker, projection } = require('./tracker');
 const { localDay } = require('../../engine');
 const idle = {
   phase: 'idle',
+  cameras: [],
   error: '',
   settings: false,
   status: '',
@@ -75,24 +76,38 @@ Component({
       this.running = true;
       const id = ++this.serial;
       this.setData({ ...idle, phase: 'asking' });
-      wx.authorize({
-        scope: 'scope.camera',
-        fail: () => {
-          if (id === this.serial) this.exit(denied, true);
-        },
-        success: () => {
-          if (id !== this.serial) return;
-          this.lastFrame = Date.now();
-          this.watch = setInterval(() => {
-            if (id === this.serial && Date.now() - this.lastFrame > (this.track ? 2000 : 8000))
-              this.exit('未收到相机画面，请确认权限并使用手机微信', true);
-          }, 500);
-          this.setData({ phase: 'preview', status: '正在打开后置相机…' });
-        },
-      });
+      const asking = () => this.running && id === this.serial && this.data.phase === 'asking';
+      const fail = () => {
+        if (asking()) this.exit(denied, true);
+      };
+      const success = () => {
+        if (!asking()) return;
+        this.lastFrame = Date.now();
+        this.setData({ phase: 'preview', cameras: [{ id }], status: '正在打开后置相机…' });
+      };
+      const requested = Date.now();
+      this.watch = setInterval(() => {
+        if (id !== this.serial) return;
+        if (asking()) {
+          if (Date.now() - requested >= 30000) this.exit('相机授权未返回，请重试', true);
+        } else if (Date.now() - this.lastFrame > (this.track ? 2000 : 8000)) {
+          this.exit('未收到相机画面，请确认权限并使用手机微信', true);
+        }
+      }, 500);
+      try {
+        const pending = wx.authorize({ scope: 'scope.camera', success, fail });
+        if (typeof pending?.then === 'function') pending.then(success, fail);
+      } catch {
+        if (asking()) this.exit('无法发起相机授权，请重试', true);
+      }
     },
-    init() {
-      if (!this.running || this.listener || this.data.phase !== 'preview') return;
+    isCurrent(e) {
+      const id = e?.currentTarget?.dataset?.session;
+      return this.running && (id == null || Number(id) === this.serial);
+    },
+    init(e) {
+      if (!this.isCurrent(e)) return;
+      if (this.listener || this.data.phase !== 'preview') return;
       const id = this.serial;
       try {
         const camera = wx.createCameraContext();
@@ -127,22 +142,31 @@ Component({
         this.exit(unsupported);
       }
     },
-    stopped() {
-      if (this.running) this.exit('相机已停止，请重新打开');
+    stopped(e) {
+      if (this.isCurrent(e)) this.exit('相机已停止，请重新打开');
     },
-    failed() {
-      if (this.running) this.exit('无法打开相机，请确认权限或关闭占用相机的应用', true);
+    failed(e) {
+      if (this.isCurrent(e)) this.exit('无法打开相机，请确认权限或关闭占用相机的应用', true);
     },
     select(e) {
-      if (!this.track || this.data.phase !== 'preview') return;
+      if (!this.isCurrent(e) || !this.track || this.data.phase !== 'preview') return;
       const track = this.track;
       const touch = (e.changedTouches && e.changedTouches[0]) || (e.touches && e.touches[0]);
       if (!touch) return;
       const { clientX, clientY } = touch;
+      if (!Number.isFinite(clientX + clientY)) return;
+      const request = (this.selection = {});
       this.createSelectorQuery()
         .select('.native')
         .boundingClientRect((rect) => {
-          if (!rect || !rect.width || !rect.height || this.track !== track || this.data.phase !== 'preview')
+          if (
+            this.selection !== request ||
+            !rect ||
+            !rect.width ||
+            !rect.height ||
+            this.track !== track ||
+            this.data.phase !== 'preview'
+          )
             return;
           this.geometry = projection(rect, track.w, track.h);
           track.select(this.geometry.point(clientX, clientY));

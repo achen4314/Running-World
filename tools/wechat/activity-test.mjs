@@ -210,3 +210,165 @@ assert.equal(Object.keys(hooks).length, 0);
 console.log(
   'PASS component manual/file preview, save, duplicate prevention, BLE mocked scan, contact state, notification filtering, hide, listener cleanup',
 );
+
+// A pending adapter call can resolve after hiding the page and starting again.
+config.lifetimes.attached.call(component);
+let oldScan,
+  oldConnection,
+  stops = 0,
+  disconnects = 0;
+wx.stopBluetoothDevicesDiscovery = () => {
+  stops++;
+};
+wx.closeBLEConnection = () => {
+  disconnects++;
+};
+wx.startBluetoothDevicesDiscovery = (o) => {
+  oldScan = o.success;
+};
+component.scan();
+await flush();
+component.stop();
+wx.startBluetoothDevicesDiscovery = (o) => o.success({});
+component.scan();
+await flush();
+const previousStops = stops;
+oldScan({});
+await flush();
+assert.equal(stops, previousStops, 'late completion must not stop the new scan');
+const attach = async () => {
+  hooks.BluetoothDeviceFound({ devices: [{ deviceId: 'id' }] });
+  component.connect({ currentTarget: { dataset: { index: 0 } } });
+  await flush();
+};
+wx.createBLEConnection = (o) => {
+  oldConnection = o.success;
+};
+await attach();
+component.stop();
+wx.createBLEConnection = (o) => o.success({});
+component.scan();
+await flush();
+await attach();
+const previousDisconnects = disconnects;
+oldConnection({});
+await flush();
+assert.equal(disconnects, previousDisconnects, 'late completion must not drop the new link');
+send('id', [0, 255]);
+assert.equal(component.data.live, '—');
+send('id', [0, 142]);
+assert.equal(component.data.live, 142);
+hooks.BLEConnectionStateChange({ deviceId: 'id', connected: false });
+assert.equal(component.monitor, null);
+assert.equal(Object.keys(hooks).length, 0);
+console.log('PASS BLE stop and immediate retry ignore earlier pending connections and scans');
+
+for (const malformed of [
+  gpx.replace('lat="30"', 'lat=" "'),
+  gpx.replace('08:08:01Z', '08:08:00Z'),
+  gpx.replace('2025-10-10T08:08:00Z', '0'),
+  gpx.replace('2025-10-10', '2025-02-30'),
+])
+  assert.throws(() => fromFile(malformed, 'bad.gpx'));
+assert.throws(() => fromFile(tcx.replace('>3</DistanceMeters>', '>no</DistanceMeters>'), 'damaged.tcx'));
+assert.equal(manual({ ...m, km: '' }).activity.distanceRecorded, false);
+assert.equal(manual({ ...m, km: '0' }).activity.distanceRecorded, true);
+assert.throws(() => manual({ ...m, km: '0x10' }));
+console.log(
+  'PASS reject malformed coordinates, duplicate clocks and invalid distances, retain unmeasured vs zero',
+);
+
+wx.chooseMessageFile = () => {
+  throw Error('fixture exception');
+};
+component.pick();
+assert.equal(component.data.busy, false);
+assert.ok(component.data.error);
+wx.chooseMessageFile = (o) => o.success({ tempFiles: [{ name: 'bad.gpx', path: 'bad', size: 10 }] });
+wx.getFileSystemManager = () => {
+  throw Error('fixture exception');
+};
+component.pick();
+assert.equal(component.data.busy, false);
+assert.ok(component.data.error);
+let albumRequest;
+wx.chooseMessageFile = (o) => {
+  albumRequest = o;
+};
+component.pick();
+component.cancelPick();
+albumRequest.success({ tempFiles: [{ path: 'stale', name: 'old.gpx' }] });
+assert.equal(component.data.busy, false);
+assert.equal(component.data.preview, null);
+wx.chooseMessageFile = (o) => o.success({ tempFiles: [{ name: 'bad.gpx', path: 'bad', size: 10 }] });
+let stale;
+wx.getFileSystemManager = () => ({
+  readFile: (o) => {
+    stale = o;
+  },
+});
+component.pick();
+stale.fail({});
+component.pick();
+const newRequest = stale;
+assert.equal(component.data.busy, true);
+newRequest.fail({});
+component.pick();
+newRequest.success({ data: gpx });
+assert.equal(component.data.busy, true);
+assert.equal(component.data.preview, null);
+stale.success({ data: gpx });
+assert.equal(component.data.busy, false);
+assert.equal(component.data.preview.hr, 137);
+config.lifetimes.detached.call(component);
+console.log('PASS file selection and read failure recoverability, stale callbacks and retry');
+
+// Native adapter responses can also stall without invoking fail().
+{
+  let serial = 0,
+    stopped = '';
+  const timers = new Map();
+  const mod = { exports: {} };
+  vm.runInNewContext(source('heart'), {
+    wx,
+    module: mod,
+    require: () => E,
+    Date: Clock,
+    setTimeout(fn) {
+      timers.set(++serial, fn);
+      return serial;
+    },
+    clearTimeout(key) {
+      timers.delete(key);
+    },
+  });
+  const start = () =>
+    mod.exports.start({
+      end: (m) => {
+        stopped = m;
+      },
+      found() {},
+      sample() {},
+      ready() {},
+    });
+  const timeout = () => {
+    assert.equal(timers.size, 1);
+    [...timers.values()][0]();
+    assert.equal(timers.size, 0);
+    assert.equal(Object.keys(hooks).length, 0);
+  };
+  for (const muted of [true, false]) {
+    const session = start();
+    await session.scan();
+    hooks.BluetoothDeviceFound({ devices: [{ deviceId: 'id' }] });
+    await session.connect(0);
+    if (!muted) send('id', [0, 120]);
+    timeout();
+    assert.match(stopped, muted ? /未收到心率/ : /接收中断/);
+  }
+  wx.openBluetoothAdapter = () => {};
+  start().scan();
+  timeout();
+  assert.match(stopped, /启动超时/);
+}
+console.log('PASS interrupt silent Bluetooth streams and release all listeners and timers');

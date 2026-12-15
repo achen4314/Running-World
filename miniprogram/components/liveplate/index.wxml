@@ -4,6 +4,7 @@
   <view class="guide">正侧面固定手机，镜头对准杠铃行程中点。近侧圆片外缘要清晰，全程留在画面内。</view>
   <label class="row">实测圆片外径 · cm<input class="input" type="digit" maxlength="5" value="{{diameter}}" placeholder="如 45" bindinput="edit" disabled="{{phase==='asking'}}"/></label>
   <button class="btn green" bindtap="open" disabled="{{phase==='asking'}}" loading="{{phase==='asking'}}">打开相机</button>
+  <button wx:if="{{phase==='asking'}}" class="btn" bindtap="close">取消授权请求</button>
   <view class="issue" wx:if="{{error}}">{{error}}</view>
   <button wx:if="{{settings}}" class="btn" bindtap="permissions">打开权限设置</button>
  </block>
@@ -23,8 +24,8 @@
  <block wx:else>
   <view class="guide">{{status}}<text wx:if="{{fps}}"> · {{fps}} fps</text></view>
   <view class="lens" style="width:{{width}}rpx;height:{{height}}rpx">
-   <camera class="native" device-position="back" flash="off" frame-size="medium" bindinitdone="init" bindstop="stopped" binderror="failed" bindtap="select"></camera>
-   <cover-view wx:if="{{ring}}" class="ring" bindtap="select" style="left:{{ring.left}}px;top:{{ring.top}}px;width:{{ring.diameter}}px;height:{{ring.diameter}}px"></cover-view>
+   <camera wx:for="{{cameras}}" wx:key="id" data-session="{{item.id}}" class="native" device-position="back" flash="off" frame-size="medium" bindinitdone="init" bindstop="stopped" binderror="failed" bindtap="select"></camera>
+   <cover-view wx:if="{{ring}}" data-session="{{cameras[0].id}}" class="ring" bindtap="select" style="left:{{ring.left}}px;top:{{ring.top}}px;width:{{ring.diameter}}px;height:{{ring.diameter}}px"></cover-view>
   </view>
   <view class="feedback" wx:if="{{feedback}}">{{feedback}}</view>
   <view class="row">

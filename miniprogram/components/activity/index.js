@@ -33,6 +33,8 @@ Component({
     },
     detached() {
       this.active = false;
+      this.selection = null;
+      clearTimeout(this.readTimer);
       this.stop();
     },
   },
@@ -62,6 +64,7 @@ Component({
         name: a.name,
         at: E.localDay(a.at) + ' ' + getTime(when),
         km: +a.km.toFixed(3),
+        hasDistance: a.distanceRecorded ?? a.km > 0,
         duration: clock(a.seconds),
         hr: a.hr,
         channels: streams.map((s) => s.v[0]).join(' · '),
@@ -78,30 +81,41 @@ Component({
         this.issue(e.message);
       }
     },
+    cancelPick() {
+      if (!this.selection) return;
+      this.selection = null;
+      clearTimeout(this.readTimer);
+      this.setData({ busy: false, error: '' });
+    },
     pick() {
       if (this.data.busy) return;
+      const token = (this.selection = {});
       this.setData({ busy: true, error: '' });
+      const current = () => this.active && this.selection === token;
       const done = (error = '') => {
-        if (this.active) this.setData({ busy: false, error });
+        if (!current()) return;
+        clearTimeout(this.readTimer);
+        this.selection = null;
+        this.setData({ busy: false, error });
       };
-      wx.chooseMessageFile({
-        count: 1,
-        type: 'file',
-        extension: ['fit', 'gpx', 'tcx', 'FIT', 'GPX', 'TCX'],
-        fail: (e) => done(/cancel/i.test(e.errMsg || '') ? '' : '请从微信聊天中选择活动文件'),
-        success: (r) => {
-          if (!this.active) return;
-          const f = r.tempFiles && r.tempFiles[0];
-          if (!f || !f.path || !f.name) return done('没有找到活动文件');
-          if (f.size > 16 * 1024 * 1024) return done('请选择 16 MB 以内的文件');
-          this.record = null;
-          this.setData(idle);
+      const readFailed = () => done('文件读取失败，请重新选择');
+      const selected = (r) => {
+        if (!current() || token.reading) return;
+        token.reading = true;
+        this.record = null;
+        this.setData(idle);
+        const f = r?.tempFiles?.[0];
+        if (!f?.path || !f.name) return done('没有找到活动文件');
+        if (f.size > 16 * 1024 * 1024) return done('请选择 16 MB 以内的文件');
+        if (!/\.(fit|gpx|tcx)$/i.test(f.name)) return done('请选择 FIT、GPX 或 TCX');
+        this.readTimer = setTimeout(() => done('文件读取超时，请重新选择'), 30000);
+        try {
           wx.getFileSystemManager().readFile({
             filePath: f.path,
             ...(/\.fit$/i.test(f.name) ? {} : { encoding: 'utf8' }),
-            fail: () => done('文件读取失败，请重新选择'),
+            fail: readFailed,
             success: (res) => {
-              if (!this.active) return;
+              if (!current()) return;
               try {
                 this.show(records.fromFile(res.data, f.name));
                 done();
@@ -110,8 +124,24 @@ Component({
               }
             },
           });
-        },
-      });
+        } catch {
+          readFailed();
+        }
+      };
+      const fail = (e) => {
+        if (!token.reading) done(/cancel/i.test(e?.errMsg || '') ? '' : '请从微信聊天中选择活动文件');
+      };
+      try {
+        wx.chooseMessageFile({
+          count: 1,
+          type: 'file',
+          extension: ['fit', 'gpx', 'tcx', 'FIT', 'GPX', 'TCX'],
+          success: selected,
+          fail,
+        });
+      } catch {
+        fail();
+      }
     },
     scan() {
       if (this.monitor) return;

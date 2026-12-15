@@ -28,8 +28,15 @@ const summarize = (v) =>
     )
     .join(' · ')
     .slice(0, 180);
-function read() {
-  const saved = wx.getStorageSync(STORAGE) || [];
+// Only an omitted key means guest storage. A malformed account key must
+// never fall back to another user's charts or access unrelated app state.
+function storageKey(key = STORAGE) {
+  if (typeof key !== 'string' || !/^running-world-lab(?::[a-zA-Z0-9_-]+)?$/.test(key))
+    throw Error('图表账号标识无效，请重新登录');
+  return key;
+}
+function read(key) {
+  const saved = wx.getStorageSync(storageKey(key)) || [];
   if (!Array.isArray(saved)) throw Error('本机专项数据不可读，请先恢复备份');
   return saved.map((r) => E.validate(r.key, r.day, r.v, r.start));
 }
@@ -75,6 +82,7 @@ function renderSeries(panel, i, offset) {
 }
 Component({
   properties: {
+    storageKey: { type: String, value: STORAGE },
     target: {
       type: String,
       value: '',
@@ -86,7 +94,8 @@ Component({
       type: Object,
       value: null,
       observer() {
-        if (this.readyToDraw && this.data.detail && !this.data.source) this.detail(this.data.detail.id);
+        if (this.readyToDraw && this.data.detail && !this.data.source)
+          this.detail(this.data.detail.id, this.data.raceDates?.[this.data.raceIndex]);
       },
     },
   },
@@ -184,7 +193,7 @@ Component({
             races: Object.fromEntries(raceDates.slice(raceIndex).map((day) => [day, state.races[day]])),
           };
         this.setData({ raceDates, raceIndex });
-        this.results = M.panels(id, state, read()).filter((p) => p.data.length);
+        this.results = M.panels(id, state, read(this.properties.storageKey)).filter((p) => p.data.length);
         this.setData({ detail, source: '', panels: this.results.map((p) => p.title), error: '' });
         if (this.results.length) this.show(0);
       } catch (err) {
@@ -343,7 +352,7 @@ Component({
     history(key) {
       try {
         this.rows = E.schemas[key]
-          ? read().filter((r) => r.key === key)
+          ? read(this.properties.storageKey).filter((r) => r.key === key)
           : M.entries(this.properties.training?.[key]).map((r) => ({
               ...r,
               id: r.day,
@@ -397,34 +406,58 @@ Component({
     mode() {
       this.setData({ mode: this.data.mode === 'single' ? 'csv' : 'single', error: '' });
     },
+    saveResult(ok) {
+      const op = this.pendingSave;
+      this.pendingSave = null;
+      if (!op || !this.readyToDraw || this.data.detail?.id !== op.id || this.data.source !== op.key) return;
+      if (!ok) {
+        this.setData({ error: '保存失败，已保留输入，请重试' });
+        return;
+      }
+      this.detail(op.id, op.date);
+    },
     commit(key, records, remove = false) {
       if (E.schemas[key]) {
-        const all = new Map(read().map((r) => [r.id, r]));
+        const scope = storageKey(this.properties.storageKey);
+        const all = new Map(read(scope).map((r) => [r.id, r]));
         for (const row of records) {
           if (remove) all.delete(row.id);
           else all.set(row.id, row);
         }
-        wx.setStorageSync(STORAGE, Array.from(all.values()));
+        wx.setStorageSync(scope, Array.from(all.values()));
       } else {
-        const state = this.properties.training || {};
-        if (key === 'raceGoal' || key === 'goals') {
-          this.triggerEvent('save', { ...state, [key]: records[0].v });
-          this.detail(this.data.detail.id, this.data.raceDates?.[this.data.raceIndex]);
-          return;
+        const single = key === 'raceGoal' || key === 'goals';
+        const value = single ? records[0].v : { ...this.properties.training?.[key] };
+        if (!single)
+          for (const row of records) {
+            if (remove) delete value[row.day];
+            else value[row.day] = row.v;
+          }
+        // Parent owns training storage. Sending a snapshot here could overwrite
+        // newer logs. Stay on the editor until the parent confirms persistence.
+        this.pendingSave = {
+          id: this.data.detail.id,
+          key,
+          date: single
+            ? this.data.raceDates?.[this.data.raceIndex]
+            : records.length === 1
+              ? records[0].day
+              : null,
+        };
+        try {
+          this.triggerEvent('save', { [key]: value });
+        } catch {
+          this.saveResult(false);
         }
-        const dates = { ...state[key] };
-        for (const row of records) {
-          if (remove) delete dates[row.day];
-          else dates[row.day] = row.v;
-        }
-        this.triggerEvent('save', { ...state, [key]: dates });
+        return;
       }
       this.detail(this.data.detail.id, records.length === 1 ? records[0].day : null);
     },
     async save() {
-      if (this.pending) return;
+      if (this.pending || this.pendingSave) return;
       this.pending = true;
       try {
+        const scope = storageKey(this.properties.storageKey);
         const { source: key, date, mode, batch, values } = this.data;
         const records = mode === 'csv' ? M.parseBatch(key, batch) : [M.validate(key, date, values)];
         const saved = new Set(this.rows.map((r) => r.id));
@@ -434,7 +467,8 @@ Component({
           !(await confirm('确认保存', '共 ' + records.length + ' 条，将更新 ' + replace + ' 条同项记录。'))
         )
           return;
-        if (this.data.source !== key) return;
+        if (!this.readyToDraw || this.data.source !== key || storageKey(this.properties.storageKey) !== scope)
+          return;
         this.commit(key, records);
         if (E.schemas[key]) toast('已保存 ' + records.length + ' 条');
       } catch (err) {
@@ -444,10 +478,19 @@ Component({
       }
     },
     async remove(e) {
+      if (this.pending || this.pendingSave) return;
+      const scope = this.properties.storageKey;
       const { source: key } = this.data,
         row = this.rows[e.currentTarget.dataset.i];
       if (!row || !(await confirm('删除这条记录？', row.day + ' · ' + summarize(row.v)))) return;
-      if (this.data.source !== key) return;
+      if (
+        !this.readyToDraw ||
+        this.pendingSave ||
+        this.properties.storageKey !== scope ||
+        this.data.source !== key ||
+        this.rows[e.currentTarget.dataset.i] !== row
+      )
+        return;
       try {
         this.commit(key, [row], true);
       } catch (err) {

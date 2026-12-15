@@ -12,7 +12,15 @@ const event = (dataset) => ({ currentTarget: { dataset } });
 function mount() {
   const calls = [],
     events = [];
-  let wxOptions, config;
+  let wxOptions, config, api;
+  const timers = new Set();
+  const expire = () => {
+    for (const fn of [...timers]) {
+      timers.delete(fn);
+      fn();
+    }
+  };
+
   const player = {};
   for (const action of ['play', 'pause', 'stop', 'seek', 'playbackRate'])
     player[action] = (v) => calls.push([action, v]);
@@ -24,7 +32,14 @@ function mount() {
     Component(v) {
       config = v;
     },
-    wx: {
+    setTimeout(fn) {
+      timers.add(fn);
+      return fn;
+    },
+    clearTimeout(fn) {
+      timers.delete(fn);
+    },
+    wx: (api = {
       chooseMedia(o) {
         wxOptions = o;
       },
@@ -36,7 +51,7 @@ function mount() {
         assert.ok(component);
         return player;
       },
-    },
+    }),
   });
   const unit = {
     ...config.methods,
@@ -57,7 +72,7 @@ function mount() {
     wxOptions.complete();
     unit.metadata({ detail: { duration: 10.5 } });
   };
-  return { unit, events, calls, load, choose: () => wxOptions, config };
+  return { unit, events, calls, load, choose: () => wxOptions, config, api, expire };
 }
 
 test('45 cm over 600 ms is 0.75 m/s', () => {
@@ -156,4 +171,114 @@ test('detaching during a camera request prevents state changes', () => {
   config.lifetimes.detached.call(unit);
   choose().success({ tempFiles: [{ tempFilePath: 'stale.mp4' }] });
   assert.equal(unit.data.path, '');
+});
+test('manual video handles failed, rejected, canceled and stalled pickers and ignores their late callbacks', async () => {
+  const { unit, load, choose, config, api, expire } = mount();
+  load();
+  const pick = () => unit.choose(event({ from: 'album' }));
+  pick();
+  const previous = choose();
+  previous.fail({ errMsg: 'chooseMedia:fail timeout' });
+  assert.equal(unit.data.loading, false);
+  pick();
+  previous.complete();
+  assert.equal(unit.data.loading, true);
+  const canceled = choose();
+  unit.cancelPick();
+  pick();
+  const current = choose();
+  config.pageLifetimes.hide.call(unit);
+  expire();
+  assert.equal(unit.data.loading, true);
+  config.pageLifetimes.show.call(unit);
+  expire();
+  assert.equal(unit.data.loading, false);
+  current.success({ tempFiles: [{ tempFilePath: 'late.mp4' }] });
+  canceled.success({ tempFiles: [{ tempFilePath: 'canceled.mp4' }] });
+  assert.equal(unit.data.path, 'temp.mp4');
+  api.chooseMedia = () => {
+    throw Error('native failure');
+  };
+  pick();
+  assert.equal(unit.data.loading, false);
+  api.chooseMedia = async () => {
+    throw Error('native rejection');
+  };
+  pick();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(unit.data.loading, false);
+  assert.equal(unit.data.path, 'temp.mp4');
+});
+test('old video callbacks never replace or stop a newer video, and metadata timeout can be retried', () => {
+  const { unit, load, choose, expire, calls } = mount();
+  load();
+  const oldClip = unit.data.clips[0].id;
+  const first = choose();
+  unit.choose(event({ from: 'album' }));
+  choose().success({ tempFiles: [{ tempFilePath: 'second.mp4' }] });
+  first.success({ tempFiles: [{ tempFilePath: 'stale.mp4' }] });
+  const oldEvent = { ...event({ clip: oldClip }), detail: { duration: 500 } };
+  unit.metadata(oldEvent);
+  unit.failed(oldEvent);
+  assert.equal(unit.data.path, 'second.mp4');
+  assert.equal(unit.data.duration, 0);
+  expire();
+  assert.equal(unit.data.path, '');
+  assert.match(calls.at(-1)[1], /超时/);
+  load();
+  expire();
+  assert.equal(unit.data.duration, 10500);
+});
+test('seek and background pause reject late playback events; shorter metadata invalidates out-of-range marks', () => {
+  const { unit, load, config, events } = mount();
+  load();
+  unit.toggle();
+  unit.onPlay();
+  unit.seek(1900);
+  unit.onPlay();
+  unit.clock({ detail: { currentTime: 0.11 } });
+  unit.onEnd();
+  assert.equal(unit.data.cursor, 1900);
+  unit.mark(event({ key: 'a' }));
+  unit.toggle();
+  unit.onPlay();
+  config.pageLifetimes.hide.call(unit);
+  unit.clock({ detail: { currentTime: 0.11 } });
+  assert.equal(unit.data.cursor, 1900);
+  config.pageLifetimes.show.call(unit);
+  unit.seek(2500);
+  unit.mark(event({ key: 'b' }));
+  unit.input({ detail: { value: '45' } });
+  assert.equal(unit.data.result.metrics[0].value, 0.75);
+  unit.metadata({ detail: { duration: 2 } });
+  unit.save();
+  assert.equal(events.length, 0);
+  assert.equal(unit.data.cursor, 2000);
+  assert.equal(unit.data.result, null);
+});
+test('replay from the end seeks to zero without a competing pause request', () => {
+  const { unit, load, calls } = mount();
+  load();
+  unit.toggle();
+  unit.onPlay();
+  unit.onEnd();
+  const before = calls.length;
+  unit.toggle();
+  assert.deepEqual(calls.slice(before), [
+    ['seek', 0],
+    ['play', undefined],
+  ]);
+  unit.onPlay();
+  assert.equal(unit.data.cursor, 0);
+  assert.equal(unit.data.playing, true);
+});
+test('retaking a manual test from history opens the matching event and preserves the current clip', () => {
+  const { unit, config, load } = mount();
+  const setKind = config.properties.initialKind.observer.bind(unit);
+  setKind('jump');
+  assert.equal(unit.data.profile.kind, 'jump');
+  load();
+  setKind('speed');
+  assert.equal(unit.data.profile.kind, 'jump');
+  assert.ok(unit.data.path);
 });

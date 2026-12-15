@@ -56,6 +56,7 @@ Component({
     loading: false,
     detecting: false,
     choosing: false,
+    importing: false,
     canRetry: false,
     altPicker: false,
     stage: '',
@@ -193,7 +194,7 @@ Component({
       if (this.active) this.setData({ playing: false });
     },
     resume() {
-      if (!this.stage || !this.length) return;
+      if (this.hidden || this.data.loading || !this.stage || !this.length) return;
       this.stop();
       this.setData({ playing: true });
       let last = Date.now(),
@@ -235,6 +236,7 @@ Component({
           loading: false,
           detecting: false,
           choosing: false,
+          importing: false,
           percent: 0,
           stage: '',
           canRetry: !!this.videoFile,
@@ -247,10 +249,16 @@ Component({
     watchPicker(token) {
       clearTimeout(this.pickTimer);
       // This clock only runs while the page is visible, never in the album.
-      this.pickTimer = setTimeout(() => {
-        if (!this.hidden && this.videoToken === token && !token.file)
-          this.pickFailed(token, { errMsg: 'timeout' });
-      }, 90000);
+      this.pickTimer = setTimeout(
+        () => {
+          if (this.hidden || this.videoToken !== token || token.file) return;
+          if (token.importing) {
+            this.cancelVideo();
+            this.setData({ error: token.reading ? '读取动捕文件超时，请重试' : '未收到动捕文件，请重试' });
+          } else this.pickFailed(token, { errMsg: 'timeout' });
+        },
+        token.reading ? 15000 : 90000,
+      );
     },
     pickFailed(token, err) {
       if (this.videoToken !== token || !this.active || token.file) return;
@@ -359,45 +367,86 @@ Component({
       }
     },
     pickFile() {
-      if (this.data.loading) return;
+      if (!this.active || this.data.loading) return;
       this.pause();
-      this.setData({ loading: true, error: '' });
-      const fail = (message) => {
-        if (this.active) this.setData({ loading: false, error: message });
-      };
-      wx.chooseMessageFile({
-        count: 1,
-        type: 'file',
-        extension: ['json', 'csv', 'JSON', 'CSV'],
-        fail: (e) => fail(/cancel/.test(e.errMsg || '') ? '' : '无法打开文件，请从聊天中选择 JSON 或 CSV'),
-        success: (r) => {
-          if (!this.active) return;
-          const f = r.tempFiles && r.tempFiles[0];
-          if (!f || !f.path) return fail('未选择动捕文件');
-          if (f.size > 6 * 1024 * 1024) return fail('请选择 6 MB 内的动捕片段');
-          wx.getFileSystemManager().readFile({
-            filePath: f.path,
-            encoding: 'utf8',
-            fail: () => fail('文件读取失败，请重新选择'),
-            success: (file) => {
-              if (!this.active) return;
-              const { height, option, viewIndex, fps } = this.data;
-              try {
-                this.clear();
-                const s = E.motionImport(file.data, f.name || '', option.id, +height, views[viewIndex], +fps);
-                this.show(s, s.report.source === 'demo' ? '示例文件 · 仅预览' : s.detected);
-                this.setData({ loading: false });
-              } catch (e) {
-                fail(e.message || '请核对文件格式与测试项目');
-              }
-            },
-          });
-        },
+      // File, album and camera selection share one ownership token. A canceled
+      // file read must never overwrite a newer video or a different exercise.
+      const token = (this.videoToken = { importing: true });
+      const { height, option, viewIndex, fps } = this.data;
+      const current = () => this.active && this.videoToken === token;
+      this.setData({
+        loading: true,
+        choosing: true,
+        importing: true,
+        showClip: false,
+        error: '',
+        stage: '正在选择动捕文件',
       });
+      this.watchPicker(token);
+      const fail = (message) => {
+        if (!current()) return;
+        this.cancelVideo();
+        this.setData({ error: message });
+      };
+      const pickFailed = (e) => {
+        if (!token.reading)
+          fail(/cancel/i.test(e?.errMsg || '') ? '' : '无法打开文件，请从聊天中选择 JSON 或 CSV');
+      };
+      const selected = (response) => {
+        if (!current() || token.reading) return;
+        const f = response?.tempFiles?.[0];
+        if (!f?.path) return fail('未选择动捕文件');
+        if (f.size > 6 * 1024 * 1024) return fail('请选择 6 MB 内的动捕片段');
+        token.reading = true;
+        this.watchPicker(token);
+        this.setData({ stage: '正在读取动捕文件' });
+        const readFailed = () => fail('文件读取失败，请重新选择');
+        const loaded = (file) => {
+          if (!current()) return;
+          if (typeof file?.data !== 'string') return readFailed();
+          if (file.data.length > 6 * 1024 * 1024) return fail('请选择 6 MB 内的动捕片段');
+          try {
+            const result = E.motionImport(
+              file.data,
+              f.name || '',
+              option.id,
+              +height,
+              views[viewIndex],
+              +fps,
+            );
+            this.cancelVideo();
+            this.clear();
+            this.show(result, result.report.source === 'demo' ? '示例文件 · 仅预览' : result.detected);
+          } catch (e) {
+            fail(e.message || '请核对文件格式与测试项目');
+          }
+        };
+        try {
+          const op = wx
+            .getFileSystemManager()
+            .readFile({ filePath: f.path, encoding: 'utf8', fail: readFailed, success: loaded });
+          if (typeof op?.then === 'function') op.then((r) => r && loaded(r), readFailed);
+        } catch {
+          readFailed();
+        }
+      };
+      try {
+        const op = wx.chooseMessageFile({
+          count: 1,
+          type: 'file',
+          extension: ['json', 'csv', 'JSON', 'CSV'],
+          fail: pickFailed,
+          success: selected,
+        });
+        if (typeof op?.then === 'function') op.then((r) => r && selected(r), pickFailed);
+      } catch (e) {
+        pickFailed(e);
+      }
     },
     save() {
       const r = this.data.report;
-      if (!r || this.pendingSave === r || this.data.saved || r.source !== 'import') return;
+      if (this.data.loading || !r || this.pendingSave === r || this.data.saved || r.source !== 'import')
+        return;
       const at = Date.now();
       this.pendingSave = r;
       this.triggerEvent('finish', { ...r, id: 'pose-' + at.toString(36), day: E.localDay(at), at });

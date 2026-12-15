@@ -199,7 +199,33 @@ function sanitize(input) {
     throw Error('备份中没有可恢复的数据');
   return { app: 'Achen Running', version: 4, records, prefs: checked };
 }
+// A validated but empty snapshot (e.g. a profile-only export) has no
+// training data with which to replace a damaged store. Check the original
+// snapshot before merging local defaults, for both cloud and JSON restores.
+function canRepair(training) {
+  if (!isObject(training) || !Array.isArray(training.logs) || !Array.isArray(training.activities))
+    return false;
+  try {
+    const t = E.restorePrefs({ training: { ...training } }).training;
+    const measured = (r) =>
+      !['demo', 'sample', 'synthetic'].includes(r.source) && !String(r.id || '').startsWith('demo:');
+    return (
+      t.logs.some((r) => measured(r) && r.move.trim() && r.seconds >= 0) ||
+      t.activities.some((a) => measured(a) && a.km >= 0 && Number.isFinite(a.seconds) && a.seconds > 0) ||
+      !!t.reports?.some((r) => measured(r) && Number.isFinite(r.at) && r.metrics.length > 0) ||
+      !!(
+        t.plan?.ids?.length &&
+        Number.isInteger(t.plan.days) &&
+        t.plan.days > 0 &&
+        (t.plan.minutes > 0 || t.plan.seconds > 0)
+      )
+    );
+  } catch {
+    return false;
+  }
+}
 function snapshot(page) {
+  if (page.invalidCache) throw Error('训练缓存异常，请先恢复完整训练备份');
   return sanitize({
     app: 'Achen Running',
     version: 4,
@@ -216,7 +242,14 @@ function read(text) {
     invalid();
   }
 }
-const path = () => wx.env.USER_DATA_PATH + '/' + FILE;
+function backupPath(owner) {
+  if (typeof owner !== 'string' || (owner !== '' && !/^[A-Za-z0-9_-]+$/.test(owner)))
+    throw Error('备份账号无效，请重新登录');
+  // Encode ASCII IDs so accounts that differ only by case stay isolated even
+  // on case-insensitive file systems. The historical guest filename is unchanged.
+  const suffix = Array.from(owner, (c) => c.charCodeAt(0).toString(16)).join('');
+  return wx.env.USER_DATA_PATH + '/' + (suffix ? 'running-world-' + suffix + '.json' : FILE);
+}
 function exists(fs, file) {
   try {
     fs.accessSync(file);
@@ -225,9 +258,8 @@ function exists(fs, file) {
     return false;
   }
 }
-function saveFile(fs, json) {
-  const target = path(),
-    next = target + '.new',
+function saveFile(fs, target, json) {
+  const next = target + '.new',
     old = target + '.old';
   try {
     fs.writeFileSync(next, json, 'utf8');
@@ -270,16 +302,25 @@ async function run(page, operation) {
   if (page.data.busy) return;
   page.setData({ busy: true });
   try {
-    await operation();
+    const owner = page.owner,
+      state = page.state,
+      damaged = !!page.invalidCache;
+    const check = () => {
+      if (page.owner !== owner || page.state !== state || !!page.invalidCache !== damaged)
+        throw Error('账号或训练数据已变更，请重新操作');
+    };
+    await operation(backupPath(owner), check);
   } catch (err) {
     if (!/cancel/i.test(err?.errMsg || '')) notice(err instanceof Error ? err.message : '操作失败，请重试');
   } finally {
     page.setData({ busy: false });
   }
 }
-async function restore(page, source) {
+async function restore(page, source, check) {
   const { prefs, records } = read(source);
   const t = prefs.training;
+  const repair = !!page.invalidCache;
+  if (repair && !canRepair(t)) throw Error('训练缓存异常，需要完整训练备份');
   const summary = [
     t?.logs.length && t.logs.length + ' 组训练',
     t?.activities.length && t.activities.length + ' 条活动',
@@ -296,22 +337,26 @@ async function restore(page, source) {
     .filter(Boolean)
     .join('、');
   if (!(await confirm('核对备份内容', summary || '训练设置', '下一步'))) return;
+  check();
   if (
     !(await confirm(
       '确认恢复到本机？',
-      '备份中的非空项目将替换本机对应数据。未包含和空白项目会保留。',
+      repair
+        ? '训练缓存损坏。确认用备份替换损坏的训练数据及备份所含项目？'
+        : '备份中的非空项目将替换本机对应数据。未包含和空白项目会保留。',
       '确认恢复',
     ))
   )
     return;
-  const training = { ...page.state };
+  check();
+  const training = repair ? { ...t } : { ...page.state };
   for (const [key, value] of Object.entries(t || {})) {
     if (Array.isArray(value) && !value.length) continue;
     training[key] = value;
   }
   prefs.training = training;
   if (prefs.profile) prefs.profile = { ...page.data.prefs, ...prefs.profile };
-  if (page.restoreAll(training, prefs, records)) {
+  if (page.restoreAll(training, prefs, records, repair)) {
     page.preview = undefined;
     page.refresh();
     notice('已恢复本机数据');
@@ -319,41 +364,46 @@ async function restore(page, source) {
 }
 const methods = {
   exportBackup() {
-    return run(this, async () => {
+    return run(this, async (target, check) => {
       const fs = wx.getFileSystemManager();
       const json = JSON.stringify(snapshot(this));
       if (
-        exists(fs, path()) &&
+        (exists(fs, target) || exists(fs, target + '.old')) &&
         !(await confirm('更新本机备份？', '将替换上一次保存的本机 JSON 备份。', '更新备份'))
       )
         return;
-      saveFile(fs, json);
+      check();
+      saveFile(fs, target, json);
       if (typeof wx.shareFileMessage !== 'function' || !(await allowed())) return notice('已保存本机备份');
+      check();
       if (!(await confirm('备份已保存', '文件含个人训练数据，是否选择微信联系人转发？', '选择好友'))) return;
+      check();
       if (!(await allowed())) return notice('已保存本机备份');
+      check();
       try {
-        await call('shareFileMessage', { filePath: path(), fileName: FILE });
+        await call('shareFileMessage', { filePath: target, fileName: FILE });
       } catch {
         notice('未转发，已保存本机备份');
       }
     });
   },
   restoreBackup() {
-    return run(this, async () => {
+    return run(this, async (target, check) => {
       const fs = wx.getFileSystemManager();
-      const file = exists(fs, path()) ? path() : path() + '.old';
+      const file = exists(fs, target) ? target : target + '.old';
       if (!exists(fs, file)) throw Error('暂无本机备份');
-      await restore(this, fs.readFileSync(file, 'utf8'));
+      await restore(this, fs.readFileSync(file, 'utf8'), check);
     });
   },
   importBackup() {
-    return run(this, async () => {
+    return run(this, async (target, check) => {
       const res = await call('chooseMessageFile', { count: 1, type: 'file', extension: ['json', 'JSON'] });
+      check();
       const file = res.tempFiles?.[0];
       if (!file || !file.path || !/\.json$/i.test(file.name)) invalid();
       if (file.size > MAX_BYTES) throw Error('请选择 32 MB 以内的 JSON 备份');
-      await restore(this, wx.getFileSystemManager().readFileSync(file.path, 'utf8'));
+      await restore(this, wx.getFileSystemManager().readFileSync(file.path, 'utf8'), check);
     });
   },
 };
-module.exports = { methods, snapshot, read };
+module.exports = { methods, snapshot, read, canRepair };

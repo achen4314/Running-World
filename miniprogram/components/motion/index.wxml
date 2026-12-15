@@ -29,7 +29,7 @@
     <view wx:if="{{detecting||choosing}}" class="status">
       <view class="play"><text class="name">{{stage}}</text><text wx:if="{{detecting}}" class="number">{{percent}}%</text></view>
       <progress wx:if="{{detecting}}" percent="{{percent}}" activeColor="#384470" backgroundColor="#d6cdb4" stroke-width="5"/>
-      <button class="btn cancel" bindtap="cancelVideo">{{choosing?'取消选片':'取消识别'}}</button>
+      <button class="btn cancel" bindtap="cancelVideo">{{importing?'取消导入':choosing?'取消选片':'取消识别'}}</button>
     </view>
     <block wx:else>
     <view class="issue" wx:if="{{error}}">{{error}}</view>
@@ -47,7 +47,7 @@
     </view>
     </block>
   </view>
-  <view class="card" wx:if="{{report}}">
+  <view class="card" wx:if="{{report&&!loading}}">
     <view class="band">{{origin}} · {{angle}}</view>
     <view class="body">
       <view class="subtitle">{{report.label}} · {{report.score}} 分</view>

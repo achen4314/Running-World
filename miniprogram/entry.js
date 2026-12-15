@@ -1,8 +1,8 @@
 export { catalog, topics, schedule, localDay, findMove } from '../js/core/training.js';
-export { lessons, todayView, createLesson } from '../js/core/lessons.js';
+export { lessons, todayView, createLesson, countsForPlan } from '../js/core/lessons.js';
 export { budget, describeBudget, planDiff } from '../js/core/budget.js';
 export { coachReply, coachData } from '../js/core/assistant.js';
-export { linksFor, restorePrefs } from '../js/core/journey.js';
+export { linksFor, restorePrefs, retest } from '../js/core/journey.js';
 export { accountId, builtin } from '../js/ui/cloud.js';
 export { types, filterMoves, expand, parts, label, suggest } from '../js/core/gym.js';
 export { charts, legacy, schemas, sources, validate, parseFile, instructions } from '../js/core/lab-data.js';

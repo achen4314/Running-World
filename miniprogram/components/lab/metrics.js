@@ -20,10 +20,10 @@ function captures(state, key, day) {
     .map((r) => r.metrics?.find((m) => m.unit === unit)?.value)
     .filter((v) => Number.isFinite(v) && v > 0);
 }
-function importScores(state) {
+function importScores(state, method) {
   const scores = {};
   for (const r of eligibleReports(state)
-    .filter((r) => r.method === 'pose' && r.source === 'import')
+    .filter((r) => r.method === method && r.source === 'import')
     .sort((a, b) => a.at - b.at)) {
     const i = axisKeys.indexOf(r.type);
     if (i < 0 || !Number.isFinite(r.score) || r.score < 0 || r.score > 100) continue;
@@ -135,18 +135,31 @@ function validate(key, day, values) {
   if (values.length !== fields.length) throw Error('检查列数');
   const v = fields.map(([label, min, max, count], i) => {
     const num = (s) => {
-      if (!String(s).trim() || !Number.isFinite(+s) || +s < min || +s > max)
+      if (
+        !['string', 'number'].includes(typeof s) ||
+        !String(s).trim() ||
+        !Number.isFinite(+s) ||
+        +s < min ||
+        +s > max
+      )
         throw Error('检查「' + label + '」');
       return +s;
     };
     if (count === undefined) {
-      if (['wellness', 'labScores'].includes(key) && !String(values[i]).trim()) return null;
+      if (
+        ['wellness', 'labScores'].includes(key) &&
+        (values[i] == null || (typeof values[i] === 'string' && !values[i].trim()))
+      )
+        return null;
       return num(values[i]);
     }
-    const arr = String(values[i])
-      .trim()
-      .split(/[|\s，,]+/)
-      .map(num);
+    const arr = (
+      Array.isArray(values[i])
+        ? values[i]
+        : String(values[i])
+            .trim()
+            .split(/[|\s，,]+/)
+    ).map(num);
     if ((count && arr.length !== count) || arr.length > 500) throw Error('检查「' + label + '」的数量');
     return arr;
   });
@@ -190,7 +203,8 @@ function panels(id, state, rows, today = E.localDay(Date.now())) {
   const trend = E.loadTrend(s.effort || {});
   if (id === 'P01' || id === 'T33') {
     for (const [source, title] of [
-      [importScores(s), '动捕导入'],
+      [importScores(s, 'visionkit'), '微信视频'],
+      [importScores(s, 'pose'), '动捕导入'],
       [s.labScores, '手动评分'],
     ]) {
       const history = entries(source).reverse();

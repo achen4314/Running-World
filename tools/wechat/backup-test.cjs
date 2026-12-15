@@ -300,3 +300,195 @@ test('all date-indexed measurements, races and goals survive a local or website 
   await page.importBackup();
   assert.deepEqual(captured, doc.records);
 });
+
+test('account backup files, recovery copies and sharing are isolated from each other and from guest', async () => {
+  const { page, cfg } = platform();
+  const owners = ['', 'Runner_1-X', 'runner_1-x'];
+  for (const [i, owner] of owners.entries()) {
+    page.owner = owner;
+    page.state = { ...empty(), logs: [{ ...row, reps: i + 1 }] };
+    cfg.agreed = [true, true];
+    await page.exportBackup();
+  }
+  assert.equal(cfg.files.size, 3);
+  assert.ok(cfg.files.has(target));
+  assert.deepEqual(
+    cfg.shares.map((f) => f.fileName),
+    owners.map(() => 'running-world.json'),
+  );
+  assert.equal(new Set(cfg.shares.map((f) => f.filePath.toLowerCase())).size, 3);
+  for (const [i, owner] of owners.entries()) {
+    const path = cfg.shares[i].filePath;
+    if (owner) assert.ok(!cfg.files.get(path).includes(owner));
+    page.owner = owner;
+    page.state = empty();
+    cfg.agreed = [true, true];
+    let restored;
+    page.restoreAll = (training) => {
+      restored = training;
+      return true;
+    };
+    await page.restoreBackup();
+    assert.equal(restored.logs[0].reps, i + 1);
+  }
+  const path = cfg.shares[1].filePath;
+  cfg.files.set(path + '.old', cfg.files.get(path));
+  cfg.files.delete(path);
+  page.owner = 'no_previous';
+  const n = cfg.dialogs.length;
+  await page.restoreBackup();
+  assert.equal(cfg.dialogs.length, n);
+  assert.match(cfg.notice.at(-1), /暂无/);
+  page.owner = owners[1];
+  let fromOld;
+  page.restoreAll = (training) => {
+    fromOld = training;
+    return true;
+  };
+  cfg.agreed = [true, true];
+  await page.restoreBackup();
+  assert.equal(fromOld.logs[0].reps, 2);
+});
+
+test('invalid account values cannot be used to read or overwrite the guest file', async () => {
+  for (const owner of ['../account', 'x:y', 'a/b', 'a b', 'a.json', undefined, null, 123]) {
+    const { page, cfg } = platform();
+    page.owner = owner;
+    page.state = input().prefs.training;
+    cfg.files.set(target, JSON.stringify(input()));
+    cfg.agreed = [true, true, true, true];
+    await page.exportBackup();
+    await page.restoreBackup();
+    assert.equal(cfg.dialogs.length, 0);
+    assert.equal(cfg.shares.length, 0);
+    assert.equal(cfg.files.size, 1);
+    assert.equal(cfg.files.get(target), JSON.stringify(input()));
+    assert.deepEqual(cfg.storage, {});
+  }
+});
+
+test('invalid training cache blocks export and partial imports, including a plan without moves', async () => {
+  const { page, cfg } = platform();
+  page.owner = '';
+  page.invalidCache = true;
+  page.state = input().prefs.training;
+  cfg.files.set(target, 'last good');
+  cfg.agreed = Array(30).fill(true);
+  await page.exportBackup();
+  assert.equal(cfg.files.get(target), 'last good');
+  assert.equal(cfg.shares.length, 0);
+  let writes = 0;
+  page.restoreAll = () => {
+    writes++;
+    return true;
+  };
+  for (const training of [
+    undefined,
+    empty(),
+    { logs: [row] },
+    { ...empty(), favorites: ['calf'] },
+    { ...empty(), goals: [30, 20, 10, 2] },
+    { ...empty(), effort: { [date]: [10, 5] } },
+    { ...empty(), plan: { start: date, ids: [] } },
+    {
+      ...empty(),
+      reports: [{ id: 'sample', source: 'demo', at: row.at, metrics: [{ label: '评分', value: 100 }] }],
+    },
+  ]) {
+    const partial = input();
+    partial.prefs.training = training;
+    cfg.files.set('/chat', JSON.stringify(partial));
+    await page.importBackup();
+  }
+  assert.equal(writes, 0);
+  assert.equal(cfg.dialogs.length, 0);
+  assert.equal(page.invalidCache, true);
+});
+test('only a confirmed recovery with actual training content may repair a damaged cache', async () => {
+  const { page, cfg } = platform();
+  page.invalidCache = true;
+  cfg.files.set('/chat', JSON.stringify(input()));
+  const calls = [];
+  page.restoreAll = (...args) => {
+    calls.push(args);
+    return true;
+  };
+  cfg.agreed = [true, false];
+  await page.importBackup();
+  assert.match(cfg.dialogs.at(-1).content, /异常|损坏/);
+  assert.equal(calls.length, 0);
+  cfg.agreed = [true, true];
+  await page.importBackup();
+  assert.equal(calls[0][3], true);
+  page.invalidCache = false;
+  cfg.agreed = [true, true];
+  await page.importBackup();
+  assert.equal(calls[1][3], false);
+});
+
+test('new owner during picker, confirmation or privacy checks cannot receive or share stale account data', async () => {
+  for (const op of ['picker', 'confirm1', 'confirm2', 'replace', 'privacy1', 'privacy2', 'share']) {
+    const { page, cfg, wx } = platform();
+    page.owner = '';
+    page.state = input().prefs.training;
+    cfg.files.set('/chat', JSON.stringify(input()));
+    if (op === 'replace') cfg.files.set(target, 'prior');
+    let checks = 0,
+      dialogs = 0,
+      applied = 0;
+    page.restoreAll = () => {
+      applied++;
+      return true;
+    };
+    wx.showModal = ({ success }) => {
+      dialogs++;
+      if (op === 'confirm' + dialogs || op === 'replace' || op === 'share') page.owner = 'different';
+      success({ confirm: true });
+    };
+    wx.chooseMessageFile = ({ success }) => {
+      if (op === 'picker') page.owner = 'different';
+      success({ tempFiles: [cfg.chosen] });
+    };
+    wx.getPrivacySetting = ({ success }) => {
+      if (op === 'privacy' + ++checks) page.owner = 'different';
+      success({ needAuthorization: false });
+    };
+    if (op === 'picker' || op.startsWith('confirm')) await page.importBackup();
+    else await page.exportBackup();
+    assert.equal(applied, 0, op);
+    assert.equal(cfg.shares.length, 0, op);
+    if (op === 'replace') assert.equal(cfg.files.get(target), 'prior');
+    if (op === 'picker' || op === 'privacy1') assert.equal(dialogs, 0, op);
+    assert.equal(page.data.busy, false);
+  }
+});
+
+test('repair requires established training data, not default arrays or empty reports', () => {
+  const { backup } = platform();
+  const ok = (extra) => backup.canRepair({ ...empty(), ...extra });
+  assert.equal(backup.canRepair(undefined), false);
+  assert.equal(ok({}), false);
+  assert.equal(ok({ reports: [{ id: 'r', at: row.at, metrics: [] }] }), false);
+  assert.equal(ok({ logs: [{ ...row, id: 'demo:run' }] }), false);
+  assert.equal(ok({ activities: [{ at: row.at, km: 0, seconds: 10 }] }), true);
+  assert.equal(ok({ reports: input().prefs.training.reports }), true);
+  assert.equal(ok({ plan: { start: date, ids: ['airSquat'], days: 2, minutes: 10 } }), true);
+  assert.equal(ok({ plan: { start: date, ids: ['airSquat'] } }), false);
+});
+test('confirmed repair replaces only the selected account cache, preserving the old guest file', async () => {
+  const { page, cfg } = platform();
+  const key = 'running-world-v1:scope_1';
+  cfg.files.set(target, 'untouched');
+  cfg.files.set('/chat', JSON.stringify(input()));
+  cfg.storage[key] = { logs: 'damaged' };
+  page.loadSpace('scope_1');
+  assert.equal(page.invalidCache, true);
+  cfg.agreed = [true, true];
+  await page.importBackup();
+  assert.equal(page.invalidCache, false);
+  assert.deepEqual(cfg.storage[key].logs, [row]);
+  assert.equal(cfg.storage['running-world-v1'], undefined);
+  assert.equal(cfg.files.get(target), 'untouched');
+  assert.equal(cfg.storage['running-world-lab:scope_1'][0].key, 'pain');
+  assert.equal(cfg.storage['running-world-lab'], undefined);
+});

@@ -47,10 +47,10 @@
     </block>
     <button class="game lime" wx:elif="{{lesson.kind==='复测'}}" data-to="run" bindtap="goTo">跑姿复测</button>
     <view class="note" wx:else>今天没有计划内训练。</view>
-    <muscle bind:train="muscleTrain"/>
+    <muscle id="muscle" bind:train="muscleTrain"/>
   </block>
   <block wx:elif="{{tab===1}}">
-    <muscle bind:train="muscleTrain"/>
+    <muscle id="muscle" bind:train="muscleTrain"/>
     <input class="input" placeholder="搜动作、肌群或器械" value="{{search}}" bindinput="search" />
     <view class="chips"><button class="chip {{filter===item?'on':''}}" wx:for="{{groups}}" wx:key="*this" data-group="{{item}}" bindtap="group">{{item}}</button></view>
     <view class="title">动作库 · {{matches}}</view>
@@ -78,7 +78,7 @@
     <view class="answer" wx:if="{{reply}}">{{reply}}</view>
     <button wx:if="{{draft}}" class="game" bindtap="apply">{{action}}</button>
     <button wx:if="{{undo}}" class="link" bindtap="undo">撤销上次操作</button></view>
-    <button wx:if="{{answerLink||answerMove}}" bindtap="follow" class="game">进入对应功能</button>
+    <button wx:if="{{answerLink||answerMove||answerTimer}}" bindtap="follow" class="game">进入对应功能</button>
   </block>
   <block wx:elif="{{tab===4}}">
     <view class="poster body coach">
@@ -86,21 +86,22 @@
      <view class="actions"><button class="game" bindtap="changeProfile">训练目标</button><button class="game lime" data-to="lab" bindtap="goTo">图表库　↗</button></view>
     </view>
     <rw-progress training="{{labState}}" target="{{profileTarget}}" bind:go="openFromProfile"/>
-    <button class="task" data-to="cloud" bindtap="goTo">账号与备份　›</button><button class="task" data-to="me" bindtap="goTo">查看历史记录　›</button>
+    <button class="task" data-to="cloud" bindtap="goTo">{{logged?'账号与备份':'访客模式 · 登录或备份'}}　›</button><button class="task" data-to="me" bindtap="goTo">查看历史记录　›</button>
     <button class="task" data-path="home" bindtap="copy">复制 Running World 网址　↗</button>
   </block>
   <block wx:elif="{{tab==='cloud'}}">
-   <view class="title">本机备份</view>
+   <view class="title">{{logged?'个人备份':'访客备份'}}</view>
+   <view class="note">{{logged?'退出后切回本机访客，账号记录单独保存。':'当前是本机访客。登录后可查看自己的记录。'}}</view>
    <view class="actions"><button class="game" bindtap="exportBackup" disabled="{{busy}}">导出 JSON</button><button class="game" bindtap="importBackup" disabled="{{busy}}">恢复 JSON</button></view>
    <button class="link" bindtap="restoreBackup" disabled="{{busy}}">恢复上一次本机备份　›</button>
-   <view class="title">账号同步</view>
+   <view class="title">账号同步</view><view wx:if="{{lastSync}}" class="note">{{lastSync}}</view>
    <block wx:if="{{!logged}}">
     <input class="input" placeholder="用户名 · 3–24 位字母、数字、下划线" value="{{username}}" data-field="username" bindinput="field" />
     <input class="input" password placeholder="密码 · 至少 8 位" bindinput="passwordInput" />
     <view class="actions"><button class="game lime" data-op="login" bindtap="account" loading="{{busy}}">登录</button><button class="game" data-op="signup" bindtap="account">注册</button></view>
     <view class="note">请保管好密码，暂不支持邮件找回。</view>
    </block>
-   <block wx:else><view class="between">{{logged}}<button class="link" bindtap="account" data-op="logout">退出</button></view><view class="actions"><button class="game lime" data-op="up" bindtap="account" loading="{{busy}}">上传训练</button><button class="game" data-op="down" bindtap="account">恢复训练</button></view></block>
+   <block wx:else><view class="between">{{logged}}<button class="link" bindtap="account" disabled="{{busy}}" data-op="logout">退出</button></view><view class="actions"><button class="game lime" disabled="{{busy}}" data-op="up" bindtap="account" loading="{{busy}}">上传训练</button><button class="game" disabled="{{busy}}" data-op="down" bindtap="account">恢复训练</button></view></block>
   </block>
   <block wx:elif="{{tab==='run'||tab==='motion'}}">
    <view class="actions"><button class="game lime" data-to="camera" bindtap="goTo">拍摄与测速</button><button class="game" data-to="me" bindtap="goTo">历史记录</button></view>
@@ -108,16 +109,16 @@
   </block>
   <block wx:elif="{{tab==='capture'}}">
    <view class="actions"><button class="game" data-to="camera" bindtap="goTo">视频姿态</button><button class="game" data-to="plate" bindtap="goTo">实时测速</button><button class="game" data-to="tips" bindtap="goTo">机位指南</button></view>
-   <motion wx:if="{{destination==='video'||destination==='camera'}}" id="video-motion" target="{{destination==='video'?'import':'run'}}" bind:finish="captureResult"/>
+   <motion wx:if="{{destination==='video'||destination==='camera'}}" id="video-motion" target="{{destination==='video'?'import':captureTarget}}" bind:finish="captureResult"/>
    <liveplate wx:if="{{destination==='plate'}}" id="liveplate" bind:finish="captureResult"/>
-   <capture wx:if="{{destination==='tips'||destination==='plate'}}" id="capture" bind:finish="captureResult"/>
+   <capture wx:if="{{destination==='tips'||destination==='plate'}}" id="capture" initial-kind="{{manualKind}}" bind:finish="captureResult"/>
   </block>
-  <block wx:elif="{{tab==='lab'}}"><lab training="{{labState}}" target="{{chartTarget}}" bind:save="saveLab" bind:train="toTraining"/></block>
-  <block wx:elif="{{tab==='activity'}}"><activity id="activity" bind:finish="activityResult"/><view class="title">已导入 · {{km}} km</view><view class="task" wx:for="{{activities}}" wx:key="at">{{item.name}}<text class="small">{{item.km}} km · {{item.seconds}} 秒</text></view></block>
+  <block wx:elif="{{tab==='lab'}}"><lab id="lab" storage-key="{{labKey}}" training="{{labState}}" target="{{chartTarget}}" bind:save="saveLab" bind:train="toTraining"/></block>
+  <block wx:elif="{{tab==='activity'}}"><activity id="activity" bind:finish="activityResult"/><view class="title">已导入 · {{km}} km</view><view class="task" wx:for="{{activities}}" wx:key="at">{{item.name}}<text class="small">{{item.distanceRecorded===false?'未记录距离':item.km+' km'}} · {{item.seconds}} 秒</text></view></block>
   <block wx:elif="{{tab==='me'}}">
    <view class="actions"><button class="game" data-to="compare" bindtap="goTo">两次对比</button><button class="game" data-to="backup" bindtap="goTo">备份恢复</button></view>
    <view class="title">分析历史 · {{reports.length}}</view>
-   <button class="task" wx:for="{{reports}}" wx:key="id" data-i="{{index}}" bindtap="viewReport"><text class="move">{{item.label}}</text>{{item.day}}　›</button>
+   <button class="task" wx:for="{{reports}}" wx:key="id" data-i="{{index}}" bindtap="viewReport"><text class="move">{{item.label}}</text>{{reportDates[index]}}　›</button>
    <button class="game" wx:if="{{!reports.length}}" data-to="test" bindtap="goTo">开始动作测试</button>
    <view class="title">训练记录</view><view wx:if="{{!logs.length}}" class="note">完成第一组后，在这里回看。</view>
    <view class="task" wx:for="{{logs}}" wx:key="id"><view class="wide">{{item.name}}<view class="muted">{{item.text}}</view></view><button class="link" bindtap="remove" data-id="{{item.id}}">删除</button></view>
@@ -130,7 +131,7 @@
       <view class="muted">{{report.day}} · {{report.method==='visionkit'?'微信视频识别':report.method==='manual'?'手动标记':report.method==='plate'?'杠铃片追踪':'动捕分析'}}</view>
       <view class="task" wx:for="{{report.metrics}}" wx:key="index">{{item.label}}<text>{{item.value}} {{item.unit}}</text></view>
       <view class="task" wx:for="{{report.reps}}" wx:key="index">第 {{item.index}} 次　{{item.cm}} cm<text>{{item.speed}} m/s</text></view>
-      <button class="link" bindtap="deleteReport">删除报告</button>
+      <view class="between"><button class="link" bindtap="repeatTest">按同一项目复测　›</button><button class="link" bindtap="deleteReport">删除报告</button></view>
      </block>
      <view class="actions"><button class="game lime" data-to="{{report?'compare':'run'}}" bindtap="goTo">{{report?'两次对比':'跑姿分析'}}</button><button class="game" data-to="{{report?'me':'test'}}" bindtap="goTo">{{report?'记录':'动作测试'}}</button></view>
     </view>
@@ -138,11 +139,11 @@
   </block>
   <block wx:elif="{{tab==='compare'}}">
    <view class="title">两次对比</view>
-   <view class="note">选择相同动作、机位和采集方式的两条实测记录。</view>
+   <view class="note">选择两份同动作、机位和采集方式的实测报告。变化量为 A 减 B。</view>
    <view wx:if="{{summary}}" class="poster body"><view class="name">{{summary.label}}</view><view class="note">A　{{summary.a}}　/　B　{{summary.b}}</view>
     <view wx:for="{{summary.metrics}}" wx:key="index" class="task"><text>{{item.label}}</text>{{item.value}} / {{item.previous}}　{{item.delta}} {{item.unit}}</view>
    </view>
-   <view class="task" wx:for="{{reports}}" wx:key="id"><text class="move">{{item.label}} · {{item.day}}</text><button data-side="leftIndex" data-i="{{index}}" bindtap="comparePick" class="chip {{leftIndex===index?'on':''}}">A</button><button data-side="rightIndex" data-i="{{index}}" bindtap="comparePick" class="chip {{rightIndex===index?'on':''}}">B</button></view>
+   <view class="task" wx:for="{{reports}}" wx:key="id"><text class="move">{{item.label}} · {{reportDates[index]}}</text><button data-side="leftIndex" data-i="{{index}}" bindtap="comparePick" class="chip {{leftIndex===index?'on':''}}">A</button><button data-side="rightIndex" data-i="{{index}}" bindtap="comparePick" class="chip {{rightIndex===index?'on':''}}">B</button></view>
    <button class="game" data-to="test" bindtap="goTo">新增测试</button>
   </block>
 </view>

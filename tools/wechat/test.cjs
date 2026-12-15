@@ -397,7 +397,10 @@ test('cloud snapshot round trip preserves web-only content, mixed sets, plan, ge
   assert.deepEqual(remote.snapshot, base);
   a.platform.confirm = true;
   await a.page.account(event({ op: 'up' }));
-  const expected = { ...base, prefs: { ...base.prefs, training: a.platform.storage } };
+  const stored = a.platform.extras['running-world-v1:fixture'];
+  assert.deepEqual(stored, a.page.state);
+  assert.deepEqual(a.platform.storage.logs, [], 'the original guest records remain unchanged');
+  const expected = { ...base, prefs: { ...base.prefs, training: stored } };
   assert.deepEqual(remote.snapshot, expected);
   assert.equal(a.platform.requests.at(-1).data.owner, 'fixture');
   assert.equal(restorePrefs(remote.snapshot.prefs).training.logs.length, 5);
@@ -408,7 +411,9 @@ test('cloud snapshot round trip preserves web-only content, mixed sets, plan, ge
   assert.deepEqual(b.platform.storage, blank());
   b.platform.confirm = true;
   await b.page.account(event({ op: 'down' }));
-  assert.deepEqual(b.platform.storage, a.platform.storage);
+  assert.deepEqual(b.platform.storage, blank());
+  assert.deepEqual(b.platform.extras['running-world-v1:fixture'], stored);
+  assert.deepEqual(b.page.state, stored);
   assert.equal(b.page.data.weekly, 5);
   assert.equal(b.page.data.calendar.length, 28);
   assert.equal(b.page.data.lesson.gear, '哑铃');
@@ -594,14 +599,19 @@ test('graph, sensor streams and profile survive cloud upload and restore with ro
   assert.equal(remote.snapshot.prefs.graph.skin, 1);
   const b = createApp(blank(), { 'running-world-profile': { goal: '力量训练' } });
   await connect(b, remote.snapshot);
-  b.platform.blocked = 'running-world-v1';
+  b.platform.blocked = b.page.storageKey('running-world-v1');
   await b.page.account(event({ op: 'down' }));
   assert.deepEqual(b.platform.extras, { 'running-world-profile': { goal: '力量训练' } });
   assert.deepEqual(b.platform.storage, blank());
   b.platform.blocked = null;
   await b.page.account(event({ op: 'down' }));
-  assert.deepEqual(b.platform.storage, before);
-  assert.deepEqual(b.platform.extras, a.platform.extras);
+  assert.deepEqual(b.platform.storage, blank());
+  assert.deepEqual(b.platform.extras[b.page.storageKey('running-world-v1')], before);
+  assert.deepEqual(b.page.state, before);
+  for (const key of ['running-world-profile', 'running-world-lab', 'running-world-atlas']) {
+    assert.deepEqual(b.platform.extras[b.page.storageKey(key)], a.platform.extras[a.page.storageKey(key)]);
+  }
+  assert.equal(b.platform.extras['running-world-profile'].goal, '力量训练');
   assert.equal(b.page.data.skin, 1);
 });
 test('motion reports reject demos, deduplicate, calculate only comparable values, and honor deletion cancellation', async () => {
@@ -924,12 +934,309 @@ test('coach sends only an approved summary, never a write draft, notes, graph, m
 test('measurement routes open their own controls, including manual re-tests', () => {
   const { page } = createApp();
   const template = fs.readFileSync(main.replace(/\.js$/, '.wxml'), 'utf8');
-  for(const id of ['camera','tips','plate','video']){
+  for (const id of ['camera', 'tips', 'plate', 'video']) {
     page.visit(id);
-    assert.equal(page.data.tab,'capture');
-    assert.equal(page.data.destination,id);
+    assert.equal(page.data.tab, 'capture');
+    assert.equal(page.data.destination, id);
   }
   assert.match(template, /<capture wx:if="[^"]*destination==='tips'/);
   assert.match(template, /<liveplate wx:if="[^"]*destination==='plate'/);
   assert.match(template, /<motion wx:if="[^"]*destination==='video'/);
+});
+
+test('a changed coach instruction cannot apply the previous workout draft', () => {
+  const { page } = createApp();
+  page.ask(event({ q: '记录徒手深蹲12次2组' }));
+  assert.ok(page.data.draft);
+  page.field(event({ field: 'question' }, '记录哑铃卧推12次3组'));
+  assert.equal(page.data.draft, false);
+  page.apply();
+  assert.equal(page.state.logs.length, 0);
+  page.ask(event());
+  page.apply();
+  assert.equal(page.state.logs.length, 3);
+  assert.ok(page.state.logs.every((l) => l.move === 'dbBench'));
+});
+
+test('assistant opens original modules, demonstrations, timers and unrelated training without adopting preview', () => {
+  const { page } = createApp();
+  const cases = [
+    ['打开动作库', 1],
+    ['打开图表库', 'lab'],
+    ['打开拍摄', 'capture'],
+    ['打开杠铃测速', 'capture'],
+    ['俯卧撑怎么做', 'motion'],
+    ['打开运动图谱', 'atlas'],
+  ];
+  for (const [q, tab] of cases) {
+    page.visit('coach');
+    page.ask(event({ q }));
+    page.follow();
+    assert.equal(page.data.tab, tab, q);
+    if (q.includes('测速')) assert.equal(page.data.destination, 'plate');
+    if (q.includes('俯卧撑')) assert.equal(page.data.motionTarget, 'pushup');
+  }
+  page.ask(event({ q: '打开哑铃深蹲' }));
+  page.follow();
+  assert.equal(page.data.active.id, 'og-0413');
+  page.close();
+  page.pick(event({ i: 1 }));
+  page.muscleTrain({ detail: { ids: ['pushup'] } });
+  page.record();
+  assert.equal(page.state.logs.length, 1);
+  assert.equal(page.state.logs[0].move, 'pushup');
+  assert.equal(page.state.plan, undefined);
+});
+test('switching accounts isolates graph, reports, training, profile and lab without rewriting guest data', async () => {
+  const { page, platform } = createApp();
+  const op = async (op) => page.account(event({ op }));
+  let uid = 'a';
+  const remote = {};
+  platform.respond = ({ path, data, method }) => {
+    if (path === '/auth/v1/token')
+      return { user: { id: uid }, access_token: 'fixture', expires_at: 4102444800 };
+    if (path === '/auth/v1/logout') return {};
+    if (method === 'GET') return remote[uid] ? [{ payload: remote[uid] }] : [];
+    remote[uid] = data.payload;
+    return [{ owner: uid }];
+  };
+  const login = async (id) => {
+    uid = id;
+    page.field(event({ field: 'username' }, 'tester' + id));
+    page.passwordInput(event({}, 'fixture-only'));
+    await op('login');
+    assert.equal(page.owner, id);
+  };
+  await login('a');
+  page.ask(event({ q: '记录徒手深蹲12次2组' }));
+  page.apply();
+  page.editNode(event());
+  page.setData({ editTitle: 'A 的笔记' });
+  page.saveNode();
+  platform.extras[page.data.labKey] = [{ key: 'pain', day: '2026-12-15', v: ['膝', 1] }];
+  platform.extras[page.storageKey('running-world-profile')] = { goal: 'A' };
+  page.captureResult({
+    detail: {
+      id: 'a',
+      at: Date.now(),
+      kind: 'run',
+      method: 'pose',
+      metrics: [{ label: '步频', value: 170 }],
+    },
+  });
+  await op('up');
+  assert.equal(remote.a.prefs.training.logs.length, 2);
+  await op('logout');
+  assert.equal(page.state.logs.length, 0);
+  assert.equal(page.data.report, null);
+  await login('b');
+  assert.equal(page.state.logs.length, 0);
+  assert.equal(page.graph.notes.length, 0);
+  assert.equal(page.data.question, '');
+  assert.equal(page.data.reply, '');
+  assert.equal(page.data.report, null);
+  assert.equal(page.data.reports.length, 0);
+  assert.deepEqual(page.extraPrefs(), {});
+  assert.notEqual(page.data.prefs.goal, 'A');
+  assert.equal(page.data.labKey, 'running-world-lab:b');
+  page.ask(event({ q: '记录俯卧撑9次' }));
+  page.apply();
+  await op('up');
+  assert.equal(remote.b.prefs.training.logs.length, 1);
+  assert.equal(remote.b.prefs.training.logs[0].move, 'pushup');
+  assert.equal(remote.b.prefs.graph, undefined);
+  assert.equal(remote.b.prefs.training.reports, undefined);
+  await op('logout');
+  await login('a');
+  assert.equal(page.state.logs.length, 2);
+  assert.equal(page.data.report.id, 'a');
+  assert.equal(page.graph.notes.length, 1);
+  assert.equal(page.data.prefs.goal, 'A');
+  assert.equal(page.extraPrefs()['lab.v1'].length, 1);
+  assert.deepEqual(platform.storage, blank());
+});
+test('guest records only transfer when explicitly confirmed', async () => {
+  const app = createApp();
+  app.page.ask(event({ q: '记录徒手深蹲12次2组' }));
+  app.page.apply();
+  app.platform.confirm = false;
+  await connect(app, null);
+  assert.equal(app.page.state.logs.length, 0);
+  assert.equal(app.platform.storage.logs.length, 2);
+  await app.page.account(event({ op: 'logout' }));
+  assert.equal(app.page.state.logs.length, 2);
+});
+test('an empty device or snapshot does not erase measurements on the other side', async () => {
+  const app = createApp();
+  const row = { id: 'fixture', day: '2025-11-10', at: 1234, seconds: 50, move: 'pushup' };
+  const entry = {
+    app: 'Achen Running',
+    version: 4,
+    records: [],
+    prefs: { training: { ...blank(), logs: [row] } },
+  };
+  const remote = await connect(app, entry);
+  await app.page.account(event({ op: 'up' }));
+  assert.deepEqual(remote.snapshot, entry);
+  await app.page.account(event({ op: 'down' }));
+  assert.equal(app.page.state.logs.length, 1);
+  remote.snapshot = { ...entry, prefs: { training: blank() } };
+  await app.page.account(event({ op: 'down' }));
+  assert.equal(app.page.state.logs.length, 1);
+});
+test('corrupt training storage cannot be overwritten by activity import or partial restore', () => {
+  const damaged = { ...blank(), reports: [{ id: 'a', metrics: {} }] };
+  const { page, platform } = createApp(damaged);
+  const saved = [];
+  page.selectComponent = () => ({ saveResult: (ok) => saved.push(ok) });
+  assert.ok(page.invalidCache);
+  page.activityResult({
+    currentTarget: { id: 'activity' },
+    detail: { activity: { at: 1732000000000, km: 3.5, seconds: 900 } },
+  });
+  assert.deepEqual(saved, [false]);
+  assert.equal(page.restoreAll(blank(), { profile: { goal: '测试' } }), false);
+  assert.deepEqual(platform.storage, damaged);
+  assert.equal(page.invalidCache, true);
+  assert.equal(platform.extras['running-world-lab'], undefined);
+});
+test('lab receives a write acknowledgement and patches do not discard other data', () => {
+  const { page, platform } = createApp();
+  const saved = [];
+  page.selectComponent = (sel) => ({ saveResult: (ok) => saved.push([sel, ok]) });
+  page.ask(event({ q: '记录徒手深蹲12次2组' }));
+  page.apply();
+  const detail = { goals: [15, 20, 60, 3] };
+  platform.full = true;
+  page.saveLab({ detail });
+  assert.equal(page.state.goals, undefined);
+  platform.full = false;
+  page.saveLab({ detail });
+  assert.deepEqual(page.state.goals, detail.goals);
+  assert.equal(page.state.logs.length, 2);
+  assert.deepEqual(saved, [
+    ['#lab', false],
+    ['#lab', true],
+  ]);
+});
+test('same-day plan replacement does not inherit a previous cycle and genuine retests follow deletion', async () => {
+  const { page, platform } = createApp();
+  await page.adopt();
+  const old = page.state.plan.id;
+  const logs = page.data.lesson.tasks.flatMap((t) =>
+    Array.from({ length: t.sets }, () => ({
+      day: page.state.plan.start,
+      move: t.id,
+      seconds: 15,
+      at: 1,
+      planId: old,
+    })),
+  );
+  page.save({ ...page.state, logs });
+  assert.equal(page.data.calendar[0].done, true);
+  page.pick(event({ i: 0 }));
+  await page.adopt();
+  assert.notEqual(page.state.plan.id, old);
+  assert.equal(page.data.calendar[0].done, false);
+  assert.equal(page.data.lesson.count, 0);
+  assert.equal(page.state.logs.length, logs.length);
+  platform.advance(6 * 86400);
+  page.onShow();
+  const r = {
+    id: 'r1',
+    kind: 'run',
+    method: 'visionkit',
+    at: Date.parse(page.data.calendar[6].day + 'T12:00:00'),
+    metrics: [{ label: '步频', value: 171 }],
+  };
+  page.captureResult({ detail: { ...r, source: 'sample' } });
+  assert.equal(page.data.reports.length, 0);
+  page.captureResult({ detail: { ...r, id: 'strength', kind: 'speed' } });
+  assert.equal(page.data.calendar[6].done, false);
+  page.captureResult({ detail: r });
+  assert.equal(page.data.calendar[6].done, true);
+  await page.deleteReport();
+  assert.equal(page.data.calendar[6].done, false);
+});
+
+test('switching to camera keeps the chosen test, compare uses the selected history record, and repeat opens the original measurement', () => {
+  const { page } = createApp();
+  page.visit('test');
+  page.selectComponent = (selector) =>
+    selector === '#motion' ? { data: { option: { id: 'pushup' } } } : undefined;
+  page.visit('camera');
+  assert.equal(page.data.captureTarget, 'pushup');
+  page.visit('home');
+  page.visit('camera');
+  assert.equal(page.data.captureTarget, 'run');
+  const measure = (id, value, at, method = 'manual') => ({
+    id,
+    kind: 'jump',
+    method,
+    at,
+    day: '2026-12-15',
+    label: '跳跃',
+    metrics: [{ label: '高度', value, unit: 'cm' }],
+  });
+  const reports = [
+    measure('latest', 33, 3000),
+    measure('selected', 30, 2000),
+    measure('different', 20, 1500, 'other'),
+    measure('previous', 27, 1000),
+  ];
+  page.save({ ...page.state, reports });
+  page.viewReport(event({ i: 1 }));
+  page.visit('compare');
+  assert.equal(page.data.leftIndex, 1);
+  assert.equal(page.data.rightIndex, 3);
+  assert.equal(page.data.summary.metrics[0].delta, '+3');
+  page.viewReport(event({ i: 1 }));
+  page.repeatTest();
+  assert.equal(page.data.destination, 'tips');
+  assert.equal(page.data.manualKind, 'jump');
+  assert.equal(
+    page.diff(reports[0], { ...reports[1], metrics: [{ label: '高度', value: 0.3, unit: 'm' }] }),
+    null,
+  );
+});
+test('bad cloud owner or incomplete snapshot cannot overwrite a damaged training cache', async () => {
+  const app = createApp();
+  await connect(app, null);
+  const { page, platform } = app;
+  const key = page.storageKey('running-world-v1');
+  const damaged = { ...blank(), reports: [{}] };
+  platform.extras[key] = structuredClone(damaged);
+  page.loadSpace('fixture');
+  const r = {
+    app: 'Achen Running',
+    version: 4,
+    prefs: { training: { ...blank(), favorites: ['pushup'] } },
+    records: [],
+  };
+  platform.respond = () => [{ owner: 'fixture', payload: r }];
+  await page.account(event({ op: 'down' }));
+  assert.deepEqual(platform.extras[key], damaged);
+  assert.ok(page.invalidCache);
+  const log = { at: 1234, day: '2026-12-15', move: 'airSquat', seconds: 30 };
+  r.prefs.training.logs = [log];
+  platform.respond = () => [{ owner: 'other', payload: r }];
+  await page.account(event({ op: 'down' }));
+  assert.deepEqual(platform.extras[key], damaged);
+  platform.respond = () => [{ owner: 'fixture', payload: r }];
+  await page.account(event({ op: 'down' }));
+  assert.equal(page.invalidCache, false);
+  assert.deepEqual(platform.extras[key].logs, [log]);
+});
+test('an offline sign-out immediately drops account state and private exercise drafts', async () => {
+  const app = createApp();
+  await connect(app, null);
+  app.page.ask(event({ q: '记录徒手深蹲10次' }));
+  assert.ok(app.page.pending);
+  app.platform.respond = () => null;
+  const done = app.page.account(event({ op: 'logout' }));
+  assert.equal(app.page.owner, '');
+  assert.equal(app.page.auth, null);
+  assert.equal(app.page.pending, null);
+  assert.equal(app.page.data.question, '');
+  await done;
 });

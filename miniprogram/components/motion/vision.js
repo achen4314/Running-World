@@ -126,7 +126,12 @@ function videoTask(wx, file, id, progress = () => {}) {
       const timer = setTimeout(() => finish(reject, failure(code + '_timeout', title + '超时')), ms);
       try {
         const op = run(success, fail);
-        if (typeof op?.then === 'function') op.then(undefined, fail);
+        // Metadata and conversion may return their payload via a Promise.
+        // A detection Promise never replaces the matching updateAnchors event.
+        if (typeof op?.then === 'function') {
+          const returnsFile = code === 'metadata' || code === 'convert';
+          op.then(returnsFile ? (value) => value && success(value) : undefined, fail);
+        }
       } catch (err) {
         fail(err);
       }

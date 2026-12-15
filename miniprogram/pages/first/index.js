@@ -4,6 +4,76 @@ const all = [...E.catalog, ...Object.keys(shards).flatMap((key) => E.expand(key,
 const day = () => E.localDay(Date.now());
 const empty = () => ({ logs: [], activities: [], favorites: [] });
 const STORE = 'running-world-v1';
+const TRAINING_FIELDS = [
+  'logs',
+  'activities',
+  'favorites',
+  'reports',
+  'routine',
+  'wellness',
+  'feelings',
+  'effort',
+  'races',
+  'goals',
+  'raceGoal',
+  'labScores',
+  'labSpeeds',
+  'labPace',
+];
+function hasTraining(data) {
+  return !!(data?.plan || data?.dayPlan || TRAINING_FIELDS.some((k) => Object.keys(data?.[k] || {}).length));
+}
+function dataCounts(state) {
+  return (
+    (state?.logs?.length || 0) +
+    ' 组训练 · ' +
+    (state?.activities?.length || 0) +
+    ' 条活动 · ' +
+    (state?.reports?.length || 0) +
+    ' 份报告'
+  );
+}
+const isMeasured = (r) =>
+  !!r && !['demo', 'sample', 'synthetic'].includes(r.source) && !String(r.id).startsWith('demo:');
+function comparable(a, b) {
+  return !!(
+    a &&
+    b &&
+    a.id !== b.id &&
+    (a.weight ?? null) === (b.weight ?? null) &&
+    a.kind === b.kind &&
+    a.type === b.type &&
+    a.view === b.view &&
+    a.method === b.method
+  );
+}
+function reportDate(row) {
+  const stamp = new Date(row.at);
+  const day = row.day || (Number.isFinite(row.at) ? E.localDay(row.at) : '');
+  return Number.isFinite(stamp.getTime())
+    ? day +
+        ' ' +
+        String(stamp.getHours()).padStart(2, '0') +
+        ':' +
+        String(stamp.getMinutes()).padStart(2, '0')
+    : day;
+}
+function coachRoute(q) {
+  const phrase = q.replace(/[？?！!。]/g, '').trim();
+  const command = phrase.replace(/^(?:请帮我|帮我|请)?(?:打开|进入|查看|前往|去)\s*/, '');
+  const direct = E.base.find(([, name]) => name === command);
+  if (direct) return { to: direct[0], text: '打开' + direct[1] };
+  if (/^(?:杠铃片?|实时|力量)?(?:测速|vbt)$/i.test(command))
+    return { to: 'plate', text: '先标定杠铃片直径，再开启实时测速。' };
+  if (/^(?:拍摄|拍视频|录像)$/.test(command)) return { to: 'camera', text: '选择项目并查看拍摄机位。' };
+  if (/^(?:图表库|运动图表库|图表)$/.test(command)) return { to: 'lab', text: '打开运动图表库' };
+  if (/^(?:首页|图谱|运动图谱|知识图谱)$/.test(command)) return { to: 'home', text: '回到运动图谱' };
+  if (
+    /^(?:怎么做|如何做)|(?:怎么做|怎么练|如何做|示范|教程)$/.test(phrase) &&
+    !/记录|计划|安排|替换/.test(phrase)
+  )
+    return { query: '查看' + phrase };
+}
 const toast = (title) => wx.showToast({ title, icon: 'none', duration: 2300 });
 const confirm = (title, content) =>
   new Promise((resolve) =>
@@ -12,6 +82,7 @@ const confirm = (title, content) =>
 const uid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
 const format = (t) => Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
 const { graphData, methods } = require('./atlas');
+const { canRepair } = require('./backup');
 const tabs = {
   train: 0,
   library: 1,
@@ -129,8 +200,60 @@ Page({
     this.searchMoves = all;
     const capsule = wx.getMenuButtonBoundingClientRect();
     if (capsule && capsule.top > 0) this.setData({ top: capsule.top, bar: capsule.height });
+    this.loadSpace('');
+  },
+  storageKey(base) {
+    return this.owner ? base + ':' + this.owner : base;
+  },
+  loadSpace(owner) {
+    if (owner && !/^[A-Za-z0-9_-]+$/.test(owner)) throw Error('账号标识无效');
+    this.spaceVersion = (this.spaceVersion || 0) + 1;
+    this.owner = owner;
+    this.invalidCache = false;
+    this.preview = this.previous = this.pending = this.toEdit = null;
+    this.password = '';
+    this.close();
+    this.setData({
+      labKey: this.storageKey('running-world-lab'),
+      question: '',
+      reply: '',
+      draft: false,
+      undo: false,
+      answerLink: '',
+      answerMove: '',
+      answerTimer: '',
+      cloudOnce: false,
+      asking: false,
+      swapFrom: '',
+      active: null,
+      report: null,
+      reports: [],
+      leftIndex: -1,
+      rightIndex: -1,
+      planEdit: false,
+      library: [],
+      search: '',
+      filter: '全部',
+      historyLimit: 60,
+      chosen: [],
+      flags: {},
+      choiceNames: '',
+      planName: '',
+      chartTarget: '',
+      username: '',
+      lastSync: '',
+      captureTarget: 'run',
+      manualKind: 'speed',
+      kg: '',
+      reps: '',
+      afterName: '',
+      atDay: '',
+    });
     try {
-      this.state = E.restorePrefs({ training: wx.getStorageSync(STORE) || empty() }).training;
+      this.state = E.restorePrefs({
+        training: wx.getStorageSync(this.storageKey(STORE)) || empty(),
+      }).training;
+      if (this.state.reports) this.state.reports = this.state.reports.filter(isMeasured);
     } catch {
       this.state = empty();
       this.invalidCache = true;
@@ -138,12 +261,22 @@ Page({
     }
     this.setup();
     this.setData({
-      prefs: wx.getStorageSync('running-world-profile') || { goal: '改善跑姿', gear: '徒手' },
+      prefs: this.loadProfile(),
       workouts: E.catalog
         .filter((m) => !['walk', 'march'].includes(m.id))
         .map((m) => ({ id: m.id, name: m.name })),
     });
     this.refresh();
+  },
+  loadProfile() {
+    try {
+      return (
+        wx.getStorageSync(this.storageKey('running-world-profile')) || { goal: '改善跑姿', gear: '徒手' }
+      );
+    } catch {
+      toast('个人设置暂时不可读取');
+      return { goal: '改善跑姿', gear: '徒手' };
+    }
   },
   onResize() {
     this.setup();
@@ -158,6 +291,9 @@ Page({
     this.stopInterval();
   },
   onUnload() {
+    this.spaceVersion++;
+    this.auth = null;
+    this.password = '';
     this.stopInterval();
   },
   save(next, restore = false) {
@@ -166,7 +302,7 @@ Page({
       return false;
     }
     try {
-      wx.setStorageSync(STORE, next);
+      wx.setStorageSync(this.storageKey(STORE), next);
     } catch {
       toast('保存失败，请检查设备空间');
       return false;
@@ -187,6 +323,7 @@ Page({
       n: counts[i],
       h: Math.max(4, Math.round((100 * counts[i]) / Math.max(1, ...counts))),
     }));
+    const runs = (s.reports || []).filter((r) => r.kind === 'run');
     const calendar = s.plan
       ? Array.from({ length: 28 }, (_, i) => {
           const t = E.schedule(s.plan, i, s.dayPlan);
@@ -196,12 +333,14 @@ Page({
             kind: t.kind,
             now: t.day === day(),
             done:
-              t.kind === '训练' &&
-              t.ids.every(
-                (id) =>
-                  s.logs.filter((r) => r.day === t.day && r.move === id).length >=
-                  (t.blocks?.find((b) => b.id === id)?.sets || 1),
-              ),
+              t.kind === '复测'
+                ? !!E.retest(runs, t.day)
+                : t.kind === '训练' &&
+                  t.ids.every(
+                    (id) =>
+                      s.logs.filter((r) => r.day === t.day && r.move === id && E.countsForPlan(r, s.plan))
+                        .length >= (t.blocks?.find((b) => b.id === id)?.sets || 1),
+                  ),
           };
         })
       : [];
@@ -225,30 +364,29 @@ Page({
       activities: s.activities,
       km: distance.toFixed(1),
       reports: records,
+      reportDates: records.map(reportDate),
       report,
       summary,
       leftIndex,
       rightIndex,
       paused: !!s.paused,
-      planTitle: s.plan?.title || '',
+      planTitle: s.plan ? s.plan.title || '我的计划' : '',
       total: s.logs.length,
       weekly: counts.reduce((a, b) => a + b, 0),
       seconds: Math.round(s.logs.reduce((sum, l) => sum + l.seconds, 0) / 60),
-      logs: s.logs
-        .slice(0, this.data.historyLimit || 60)
-        .map((l) => ({
-          id: l.id,
-          name: l.exerciseName || trainingName(l.move)?.name || '训练',
-          text: [
-            l.day,
-            E.types[l.setType],
-            l.kg != null ? l.kg + ' kg' : '',
-            l.reps ? l.reps + ' 次' : '',
-            l.seconds ? l.seconds + ' 秒' : '',
-          ]
-            .filter(Boolean)
-            .join(' · '),
-        })),
+      logs: s.logs.slice(0, this.data.historyLimit || 60).map((l) => ({
+        id: l.id,
+        name: l.exerciseName || trainingName(l.move)?.name || '训练',
+        text: [
+          l.day,
+          E.types[l.setType],
+          l.kg != null ? l.kg + ' kg' : '',
+          l.reps ? l.reps + ' 次' : '',
+          l.seconds ? l.seconds + ' 秒' : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      })),
       budget: lesson.budget ? E.describeBudget(lesson.budget) : '',
     });
     if (this.data.tab === 1) this.list();
@@ -264,6 +402,19 @@ Page({
     this.visit(e.currentTarget.dataset.to);
   },
   visit(id) {
+    if (this.data.busy && this.data.tab === 'cloud' && !['backup', 'cloud'].includes(id))
+      return toast('同步操作进行中');
+    if (id === 'camera') {
+      const selected =
+        this.data.tab === 'motion' ? this.selectComponent?.('#motion')?.data?.option?.id : null;
+      const previous = this.data.tab === 'capture' ? this.data.captureTarget : null;
+      this.setData({ captureTarget: selected || previous || 'run' });
+    } else if (id === 'tips' || id === 'plate') {
+      const selected =
+        this.data.tab === 'capture' ? this.selectComponent?.('#video-motion')?.data?.option?.id : null;
+      this.setData({ manualKind: 'speed', captureTarget: selected || this.data.captureTarget || 'run' });
+    }
+    if (id === 'compare' && this.data.tab === 'report') this.compareCurrent();
     if (this.preview != null) {
       this.preview = undefined;
       this.refresh();
@@ -288,6 +439,7 @@ Page({
       this.refresh();
     }
     if (tab === 'atlas') this.reflow();
+    if (tab !== 'cloud') this.password = '';
     const title = {
       trend: '评分趋势',
       summary: '训练总结',
@@ -416,7 +568,12 @@ Page({
   open(id) {
     if (this.state.paused) return toast('请先在计划页恢复训练');
     const m = trainingName(id);
-    if (!m) return;
+    if (!m) return toast('未找到动作，请在动作库重新选择');
+    // A direct exercise from a muscle map or search is not plan adoption.
+    if (this.preview != null) {
+      this.preview = undefined;
+      this.refresh();
+    }
     const t = this.data.lesson.tasks.find((t) => t.id === id);
     const last = this.state.logs.find((l) => l.move === id);
     this.setData({
@@ -472,7 +629,12 @@ Page({
     this.tick();
   },
   field(e) {
-    this.setData({ [e.currentTarget.dataset.field]: e.detail.value });
+    const field = e.currentTarget.dataset.field;
+    if (field === 'question' && e.detail.value !== this.data.question) {
+      this.pending = null;
+      this.setData({ draft: false, reply: '', answerMove: '', answerTimer: '', answerLink: '', action: '' });
+    }
+    this.setData({ [field]: e.detail.value });
   },
   kind(e) {
     this.setData({ setType: Number(e.detail.value) });
@@ -579,7 +741,8 @@ Page({
       this.setData({ reply: r.text + '\n登录后可使用云端查询。', answerLink: 'cloud', answerMove: '' });
       return;
     }
-    const state = this.state;
+    const state = this.state,
+      version = this.spaceVersion;
     const summary = E.coachData(info, []);
     const body = {
       action: 'coach',
@@ -603,7 +766,8 @@ Page({
       if (!res?.text?.trim()) throw Error('未收到云端回复');
       if (this.state === state && this.data.question === q) this.setData({ reply: res.text });
     } catch {
-      if (this.data.question === q) this.setData({ reply: r.text + '\n本次使用本地教练，云端查询未完成。' });
+      if (this.spaceVersion === version && this.state === state && this.data.question === q)
+        this.setData({ reply: r.text + '\n本次使用本地教练，云端查询未完成。' });
     } finally {
       this.setData({ asking: false });
     }
@@ -618,6 +782,7 @@ Page({
       )
       .map((r) => ({
         ...r,
+        kind: r.method === 'plate' ? 'test' : r.kind,
         cadence: r.metrics.find((m) => m.label === '步频')?.value,
         speeds: r.method === 'plate' ? r.reps : [],
         result: { metrics: r.metrics },
@@ -627,10 +792,11 @@ Page({
       data: this.state,
       prefs: this.data.prefs,
       profile: this.data.prefs,
-      lab: wx.getStorageSync('running-world-lab') || [],
+      lab: wx.getStorageSync(this.storageKey('running-world-lab')) || [],
     };
-    const r = E.coachReply(q, info);
-    this.pending = r.patch ? { patch: r.patch, before: this.state, day: day() } : null;
+    const link = coachRoute(q);
+    const r = link?.to ? link : E.coachReply(link?.query || q, info);
+    this.pending = r.patch ? { query: q, patch: r.patch, before: this.state, day: day() } : null;
     this.setData({
       question: q,
       reply: r.text,
@@ -638,13 +804,16 @@ Page({
       action: r.action || '',
       answerLink: r.chartId ? 'chart:' + r.chartId : r.test || r.to || '',
       answerMove: r.libraryMove || '',
+      answerTimer: r.timerMove?.id || '',
+      undo: !r.patch && !!this.previous && this.previous.after === this.state,
     });
-    if (this.data.cloudOnce && !r.patch) return this.cloudQuery(q, info, r);
+    if (this.data.cloudOnce && !link && !r.patch) return this.cloudQuery(q, info, r);
     this.setData({ cloudOnce: false });
   },
   apply() {
     const p = this.pending;
-    if (!p || this.state !== p.before || p.day !== day()) return toast('请重新生成');
+    if (!p || p.query !== this.data.question.trim() || this.state !== p.before || p.day !== day())
+      return toast('请重新生成');
     this.preview = undefined;
     if (this.save({ ...this.state, ...p.patch })) {
       this.previous = { before: p.before, after: this.state };
@@ -666,34 +835,35 @@ Page({
       },
     });
   },
+  repeatTest() {
+    const r = this.data.report;
+    if (!r) return this.visit('test');
+    if (r.method === 'manual') {
+      this.setData({ manualKind: r.kind, destination: 'tips' });
+      return this.switchTab('capture');
+    }
+    if (r.method === 'plate') return this.visit('plate');
+    this.visit(r.kind === 'run' ? 'run' : r.type || 'test');
+  },
+  compareCurrent() {
+    const { reports, report } = this.data;
+    if (!report) return;
+    const leftIndex = reports.findIndex((row) => row.id === report.id);
+    const rightIndex = reports.findIndex(
+      (row, i) => i > leftIndex && comparable(report, row) && this.diff(report, row),
+    );
+    this.setData({ leftIndex, rightIndex, summary: this.diff(report, reports[rightIndex]) });
+  },
   summary(rows) {
-    const first = rows[0],
-      second =
-        first &&
-        rows
-          .slice(1)
-          .find(
-            (r) =>
-              (r.weight ?? null) === (first.weight ?? null) &&
-              r.kind === first.kind &&
-              r.type === first.type &&
-              r.view === first.view &&
-              r.method === first.method,
-          );
-    return this.diff(first, second);
+    const a = rows[0];
+    for (const b of rows.slice(1)) {
+      const match = this.diff(a, b);
+      if (match) return match;
+    }
+    return null;
   },
   diff(a, b) {
-    if (
-      !a ||
-      !b ||
-      a.id === b.id ||
-      (a.weight ?? null) !== (b.weight ?? null) ||
-      a.type !== b.type ||
-      a.kind !== b.kind ||
-      a.view !== b.view ||
-      a.method !== b.method
-    )
-      return null;
+    if (!comparable(a, b)) return null;
     const metrics = [];
     for (const x of a.metrics || []) {
       const y = b.metrics?.find((m) => m.label === x.label && m.unit === x.unit);
@@ -707,24 +877,19 @@ Page({
         delta: (delta > 0 ? '+' : '') + delta,
       });
     }
-    return { a: a.day, b: b.day, label: a.label, metrics };
+    return metrics.length ? { a: reportDate(a), b: reportDate(b), label: a.label, metrics } : null;
   },
   comparePick(e) {
     const { i, side } = e.currentTarget.dataset;
     this.setData({ [side]: +i, summary: null });
     const a = this.data.reports[this.data.leftIndex],
       b = this.data.reports[this.data.rightIndex];
-    if (a && b && a.id !== b.id) {
-      if (
-        (a.weight ?? null) !== (b.weight ?? null) ||
-        a.type !== b.type ||
-        a.method !== b.method ||
-        a.view !== b.view ||
-        a.kind !== b.kind
-      )
-        return toast('请选择同一动作、机位、负重及采集方法');
-      this.setData({ summary: this.diff(a, b) });
-    }
+    if (!a || !b) return;
+    if (a.id === b.id) return toast('请选择两份不同的报告');
+    if (!comparable(a, b)) return toast('请选择同一动作、机位、负重及采集方法');
+    const summary = this.diff(a, b);
+    if (!summary) return toast('没有可对比的同单位指标');
+    this.setData({ summary });
   },
   captureResult(e) {
     const r = e.detail,
@@ -732,7 +897,7 @@ Page({
     if (
       !r ||
       !r.id ||
-      r.source === 'demo' ||
+      !isMeasured(r) ||
       !Array.isArray(r.metrics) ||
       !r.metrics.length ||
       r.metrics.some((m) => !Number.isFinite(m?.value) || typeof m.label !== 'string')
@@ -758,8 +923,10 @@ Page({
     this.switchTab('report');
   },
   async deleteReport() {
-    const id = this.data.report.id;
-    if (await confirm('删除本条分析？', '该分析会从历史和对比中移除。'))
+    const id = this.data.report?.id,
+      previousState = this.state;
+    if (!id) return;
+    if ((await confirm('删除本条分析？', '该分析会从历史和对比中移除。')) && this.state === previousState)
       this.save({
         ...this.state,
         reports: this.state.reports.filter((r) => r.id !== id),
@@ -780,7 +947,8 @@ Page({
     this.switchTab(0);
   },
   saveLab(e) {
-    this.save({ ...this.state, ...e.detail });
+    const ok = this.save({ ...this.state, ...e.detail });
+    this.selectComponent?.('#lab')?.saveResult(ok);
   },
   activityResult(e) {
     const source = e.currentTarget?.id && this.selectComponent?.('#' + e.currentTarget.id);
@@ -789,7 +957,7 @@ Page({
       const { activity, streams } = e.detail;
       const merged = E.mergeActivity(
         this.state,
-        wx.getStorageSync('running-world-lab') || [],
+        wx.getStorageSync(this.storageKey('running-world-lab')) || [],
         activity,
         streams || [],
       );
@@ -802,6 +970,7 @@ Page({
     }
   },
   follow() {
+    if (this.data.answerTimer) return this.open(this.data.answerTimer);
     if (this.data.answerMove) {
       this.setData({ search: this.data.answerMove, filter: '全部' });
       return this.switchTab(1);
@@ -815,16 +984,16 @@ Page({
       ['lab.v1', 'lab'],
       ['profile', 'profile'],
     ]) {
-      const value = wx.getStorageSync('running-world-' + key);
+      const value = wx.getStorageSync(this.storageKey('running-world-' + key));
       if (value) result[field] = value;
     }
     return result;
   },
-  restoreAll(training, prefs, records) {
+  restoreAll(training, prefs, records, allowRepair = false) {
     const keys = {
-        'lab.v1': 'running-world-lab',
-        graph: 'running-world-atlas',
-        profile: 'running-world-profile',
+        'lab.v1': this.storageKey('running-world-lab'),
+        graph: this.storageKey('running-world-atlas'),
+        profile: this.storageKey('running-world-profile'),
       },
       old = {};
     const before = this.state,
@@ -832,6 +1001,10 @@ Page({
       invalid = this.invalidCache;
     try {
       if (!training) throw Error('缺少训练快照');
+      if (invalid && (!allowRepair || !canRepair(training)))
+        throw Error('本机记录异常，请先恢复完整训练备份');
+      if (Array.isArray(training.reports))
+        training = { ...training, reports: training.reports.filter(isMeasured) };
       if (records !== undefined) {
         if (!Array.isArray(records)) throw Error('网页记录格式错误');
         const merge = (a, b) =>
@@ -879,7 +1052,7 @@ Page({
           old[k] = wx.getStorageSync(k);
           wx.setStorageSync(k, prefs[field]);
         }
-      old[STORE] = wx.getStorageSync(STORE);
+      old[this.storageKey(STORE)] = wx.getStorageSync(this.storageKey(STORE));
       if (!this.save(prefs.training, true)) throw Error('未写入训练数据');
       if (prefs.graph) this.setup();
       if (prefs.profile) this.setData({ prefs: prefs.profile });
@@ -912,7 +1085,7 @@ Page({
       editDays: p.days,
       editMinutes: p.minutes || 15,
       chosen: p.ids,
-      planName: p.title,
+      planName: p.title || '我的计划',
     });
   },
   setChoices(ids) {
@@ -948,7 +1121,7 @@ Page({
     )
       return toast('每周 1–4 天，每次 2–180 分钟，至少选一项');
     const next = E.createLesson({
-      title: this.data.planName.trim() || '我的计划',
+      title: (this.data.planName || '').trim() || '我的计划',
       days,
       minutes,
       ids,
@@ -965,6 +1138,7 @@ Page({
   },
   async swap(e) {
     const d = this.data.calendar[e.currentTarget.dataset.i];
+    if (!d || !this.state.plan) return toast('请先查看最新训练日历');
     if (
       d.day < day() ||
       d.done ||
@@ -975,19 +1149,31 @@ Page({
     if (!this.data.swapFrom) return this.setData({ swapFrom: d.day });
     const from = this.data.swapFrom;
     this.setData({ swapFrom: '' });
-    if (from < day() || this.state.dayPlan?.day === from || this.state.logs.some((l) => l.day === from))
+    if (
+      from < day() ||
+      this.data.calendar.find((c) => c.day === from)?.done ||
+      this.state.dayPlan?.day === from ||
+      this.state.logs.some((l) => l.day === from)
+    )
       return toast('请重新选择日期');
     if (from === d.day) return;
-    if (await confirm('调换两天安排', from + ' ⇄ ' + d.day))
+    const prev = this.state;
+    if ((await confirm('调换两天安排', from + ' ⇄ ' + d.day)) && this.state === prev)
       this.save({ ...this.state, plan: E.swapPlan(this.state.plan, from, d.day, day()) });
   },
   changeProfile() {
+    const version = this.spaceVersion;
     const goals = ['改善跑姿', '力量训练', '动作评估', '养成运动习惯'];
     wx.showActionSheet({
       itemList: goals,
       success: ({ tapIndex }) => {
+        if (version !== this.spaceVersion || !goals[tapIndex]) return;
         const prefs = { ...this.data.prefs, goal: goals[tapIndex] };
-        wx.setStorageSync('running-world-profile', prefs);
+        try {
+          wx.setStorageSync(this.storageKey('running-world-profile'), prefs);
+        } catch {
+          return toast('训练目标未保存，请检查本机空间');
+        }
         this.setData({ prefs });
       },
     });
@@ -998,16 +1184,20 @@ Page({
   async account(e) {
     if (this.data.busy) return;
     const op = e.currentTarget.dataset.op;
+    if (this.data.asking) return toast('请等待本次教练查询结束');
+    const version = this.spaceVersion;
     this.setData({ busy: true });
     try {
       const request = this.request.bind(this);
       if (op === 'logout') {
         try {
-          await request('/auth/v1/logout', {});
-        } catch {
-        } finally {
+          const closing = request('/auth/v1/logout', {});
           this.auth = null;
+          this.loadSpace('');
           this.setData({ logged: '' });
+          await closing;
+        } catch {
+          toast('本机已退出，网络不可用');
         }
         return;
       }
@@ -1021,9 +1211,33 @@ Page({
           password,
         });
         if (!auth?.user?.id || !auth.access_token) throw Error('请确认账号后重新登录');
+        if (this.spaceVersion !== version) return;
+        const owner = auth.user.id;
+        if (!/^[a-zA-Z0-9_-]+$/.test(owner)) throw Error('账号标识无效，请重新登录');
+        const guest =
+          this.owner || this.invalidCache || this.invalidGraph
+            ? null
+            : { training: this.state, prefs: this.extraPrefs() };
         this.auth = auth;
-        this.password = '';
+        this.loadSpace(owner);
         this.setData({ logged: name });
+        // Legacy storage remains on this device. Never silently assign it to an account.
+        if (
+          guest &&
+          !this.invalidCache &&
+          !this.invalidGraph &&
+          !hasTraining(this.state) &&
+          !Object.keys(this.extraPrefs()).length &&
+          (hasTraining(guest.training) ||
+            guest.prefs.graph?.notes?.length ||
+            guest.prefs['lab.v1']?.length) &&
+          (await confirm(
+            '复制访客记录到当前账号？',
+            dataCounts(guest.training) + '。仅复制属于你的记录，原件仍保留在访客区。取消可从云端恢复。',
+          ))
+        ) {
+          this.restoreAll(guest.training, guest.prefs);
+        }
         return;
       }
       if (!this.auth) throw Error('请先登录');
@@ -1031,8 +1245,15 @@ Page({
         this.auth = await request('/auth/v1/token?grant_type=refresh_token', {
           refresh_token: this.auth.refresh_token,
         });
-      const rows = await request('/rest/v1/achen_backups?select=payload,updated_at&limit=1');
+      if (!this.auth?.user?.id || this.auth.user.id !== this.owner) throw Error('账号已变化，请重新登录');
+      const before = this.state;
+      const rows = await request('/rest/v1/achen_backups?select=owner,payload,updated_at&limit=1');
+      if (this.spaceVersion !== version || this.state !== before) throw Error('本机记录已变化，请重新同步');
+      if (!Array.isArray(rows) || (rows[0]?.owner && rows[0].owner !== this.owner))
+        throw Error('无法核对云端记录归属');
       const old = rows[0]?.payload;
+      if (old && (old.app !== 'Achen Running' || old.version !== 4 || !old.prefs))
+        throw Error('云端备份格式不匹配，已保留原数据');
       if (op === 'down') {
         if (
           !old?.prefs?.training &&
@@ -1042,17 +1263,56 @@ Page({
         )
           throw Error('暂无训练快照');
         const restored = E.restorePrefs(old.prefs);
-        const training = restored.training || this.state;
-        if (await confirm('恢复训练？', '将以快照中的训练、图谱和图表替换对应本机数据。')) {
+        const incoming = hasTraining(restored.training);
+        if (
+          !incoming &&
+          !restored.graph?.notes?.length &&
+          !restored['lab.v1']?.length &&
+          !old.records?.length &&
+          !restored.profile &&
+          !restored.graph
+        )
+          throw Error('云端没有可恢复的记录');
+        const training = incoming ? restored.training : this.state;
+        if (this.invalidCache && !canRepair(restored.training)) throw Error('本机记录异常，需要完整训练备份');
+        if (
+          this.invalidCache &&
+          !(await confirm('替换损坏的训练缓存？', '确认后将用这份云端训练备份替换当前无法读取的记录。'))
+        )
+          return;
+        if (
+          await confirm(
+            '恢复训练？',
+            '云端 ' +
+              dataCounts(restored.training) +
+              '\n本机 ' +
+              dataCounts(this.state) +
+              '\n恢复会替换对应内容，空训练快照保留本机训练。',
+          )
+        ) {
+          if (this.spaceVersion !== version || before !== this.state) return toast('记录已变化，请重新同步');
           this.preview = undefined;
-          if (this.restoreAll(training, restored, old.records || [])) toast('训练已恢复');
+          if (this.restoreAll(training, restored, old.records || [], this.invalidCache)) {
+            this.setData({ lastSync: '已恢复 · ' + reportDate({ at: Date.now() }) });
+            toast('训练已恢复');
+          }
         }
       } else if (
         op === 'up' &&
-        (await confirm('上传训练？', '上传本机训练、图谱与图表记录，替换云端对应内容，保留网页视频分析。'))
+        (await confirm(
+          '上传训练？',
+          '本机 ' +
+            dataCounts(this.state) +
+            '\n云端 ' +
+            dataCounts(old?.prefs?.training) +
+            '\n上传会替换云端对应内容，保留网页视频分析。',
+        ))
       ) {
-        if (this.invalidCache) throw Error('请先恢复本机训练数据');
+        if (this.spaceVersion !== version || before !== this.state) return toast('记录已变化，请重新同步');
+        if (this.invalidCache || this.invalidGraph) throw Error('请先恢复本机训练数据或图谱');
         const { webRecords = [], ...training } = this.state;
+        if (!hasTraining(training) && hasTraining(old?.prefs?.training))
+          throw Error('本机训练为空，已保留云端记录，请先恢复训练');
         const records = Array.from(
           new Map([...webRecords, ...(old?.records || [])].map((r) => [r.id, r])).values(),
         );
@@ -1067,6 +1327,7 @@ Page({
           { Prefer: 'resolution=merge-duplicates,return=representation' },
         );
         if (res?.[0]?.owner !== this.auth.user.id) throw Error('云端未确认');
+        this.setData({ lastSync: '已上传 · ' + reportDate({ at: Date.now() }) });
         toast('训练已上传');
       }
     } catch (err) {

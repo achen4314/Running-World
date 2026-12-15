@@ -31,6 +31,7 @@ const anchors = {
   profile: [83, 89],
 };
 const key = 'running-world-atlas';
+const graphKey = (page) => (page.storageKey ? page.storageKey(key) : key);
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const graphData = {
   nav,
@@ -49,11 +50,30 @@ const graphData = {
 function setup() {
   const d = wx.getWindowInfo?.() || { windowWidth: 390, windowHeight: 844 };
   this.viewport = d;
+  const owner = graphKey(this);
+  if (this.graphKey !== owner) {
+    this.suppress = 0;
+    this.setData({
+      editing: false,
+      editId: '',
+      editTitle: '',
+      editBody: '',
+      showSearch: false,
+      results: [],
+      keyword: '',
+      guide: false,
+      zoom: 1,
+    });
+  }
+  this.graphKey = owner;
+  this.gesture = null;
   try {
-    this.graph = restorePrefs({ graph: wx.getStorageSync(key) || { notes: [], styles: {} } }).graph;
+    this.graph = restorePrefs({ graph: wx.getStorageSync(owner) || { notes: [], styles: {} } }).graph;
+    this.invalidGraph = false;
   } catch {
+    this.invalidGraph = true;
     this.graph = { notes: [], styles: {} };
-    wx.showToast({ title: '图谱位置异常，已恢复默认视图', icon: 'none' });
+    wx.showToast({ title: '图谱读取异常，请重新打开或恢复备份', icon: 'none' });
   }
   this.graph.positions ||= {};
   this.graph.mobile ||= {};
@@ -79,6 +99,7 @@ function layout() {
   const R = full ? 1.46 : 1;
   const width = w * R,
     H = height * R;
+  const coords = this.gesture?.preview || this.graph;
   const extra = this.graph.notes.map((n, i) => ['note' + i, n.title, 0, 0, 0, 0, 4]);
   const recent = [];
   for (const row of this.state?.reports || []) {
@@ -112,7 +133,7 @@ function layout() {
     if (!note && !record && !full && !linked && (!anchors[id] || (personal && !filter.has(id)))) continue;
     const isCrew = crew.includes(id) && (!simple || id === 'run');
     const saved =
-      (mode === 'home' && this.graph.mobile[id]?.map((x) => 100 * x)) || this.graph.positions[mode + id];
+      (mode === 'home' && coords.mobile[id]?.map((x) => 100 * x)) || coords.positions[mode + id];
     const pos = saved || (note ? [50, 50] : full || record || !anchors[id] ? n.slice(4, 6) : anchors[id]);
     const style = this.graph.styles[id] || {};
     const node = {
@@ -201,38 +222,41 @@ function layout() {
 const methods = {
   setup,
   reflow: layout,
-  saveGraph() {
-    try {
-      wx.setStorageSync(key, this.graph);
-    } catch {
-      wx.showToast({ title: '图谱保存失败', icon: 'none' });
+  saveGraph(next = this.graph, changes) {
+    if (this.invalidGraph || this.graphKey !== graphKey(this)) {
+      wx.showToast({ title: '请重新打开图谱或恢复备份', icon: 'none' });
+      return false;
     }
+    try {
+      wx.setStorageSync(this.graphKey, next);
+    } catch {
+      wx.showToast({ title: '图谱保存失败，请检查空间后重试', icon: 'none' });
+      return false;
+    }
+    this.graph = next;
+    if (changes?.zoom === 1) this.offset = [0, 0];
+    if (changes) this.setData(changes);
     this.reflow();
+    return true;
   },
   setMode(e) {
     const mode = e.currentTarget.dataset.mode;
     if (mode === 'simple') {
-      this.graph.simple = !this.data.simple;
-      this.setData({ simple: this.graph.simple });
+      const simple = !this.data.simple;
+      this.saveGraph({ ...this.graph, simple }, { simple });
     } else {
-      this.graph.mode = this.data.mode === mode ? 'home' : mode;
-      this.graph.personal = this.graph.mode === 'mine';
-      this.setData({ mode: this.graph.mode, zoom: 1 });
-      this.offset = [0, 0];
+      const next = this.data.mode === mode ? 'home' : mode;
+      this.saveGraph({ ...this.graph, mode: next, personal: next === 'mine' }, { mode: next, zoom: 1 });
     }
-    this.saveGraph();
   },
   resetLayout() {
+    const original = this.graph;
     wx.showModal({
       title: '恢复默认布局？',
       content: '保留笔记、配色和训练记录。',
       success: ({ confirm }) => {
-        if (!confirm) return;
-        this.graph.mobile = {};
-        this.graph.positions = {};
-        this.offset = [0, 0];
-        this.setData({ zoom: 1 });
-        this.saveGraph();
+        if (!confirm || original !== this.graph) return;
+        this.saveGraph({ ...original, mobile: {}, positions: {} }, { zoom: 1 });
       },
     });
   },
@@ -268,12 +292,14 @@ const methods = {
         zoom: clamp((g.zoom * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)) / g.span, 0.65, 2.6),
       });
     } else if (g.start) {
-      this.graph.positions[this.data.mode + g.id] = [
+      // Dragging only previews a position until touchend has written it to storage.
+      g.preview ||= { mobile: { ...this.graph.mobile }, positions: { ...this.graph.positions } };
+      g.preview.positions[this.data.mode + g.id] = [
         (100 * (g.start[0] + dx / g.zoom)) / this.width,
         (100 * (g.start[1] + dy / g.zoom)) / this.height,
       ];
       if (this.data.mode === 'home')
-        this.graph.mobile[g.id] = this.graph.positions[this.data.mode + g.id].map((v) =>
+        g.preview.mobile[g.id] = g.preview.positions[this.data.mode + g.id].map((v) =>
           clamp(v / 100, 0.04, 0.96),
         );
     } else {
@@ -285,11 +311,12 @@ const methods = {
     this.reflow();
   },
   endDrag() {
-    if (this.gesture?.moved) {
-      this.suppress = Date.now() + 250;
-      if (this.gesture.start) this.saveGraph();
-    }
+    const gesture = this.gesture;
     this.gesture = null;
+    if (gesture?.moved) {
+      this.suppress = Date.now() + 250;
+      if (gesture.preview && !this.saveGraph({ ...this.graph, ...gesture.preview })) this.reflow();
+    }
   },
   tapNode(e) {
     if (Date.now() < this.suppress) return;
@@ -335,30 +362,43 @@ const methods = {
   saveNode() {
     const d = this.data,
       id = d.editId || 'note' + this.graph.notes.length;
+    if (!d.editing) return;
     if (!d.editTitle.trim()) return wx.showToast({ title: '请填写名称', icon: 'none' });
+    const notes = this.graph.notes.slice();
     if (d.editNote)
-      this.graph.notes[Number(id.slice(4))] = {
+      notes[Number(id.slice(4))] = {
         title: d.editTitle.trim(),
         body: d.editBody,
         parent: base[d.editParent][0],
       };
-    this.graph.styles[id] = { color: d.editColor, size: d.editSize };
-    this.cancelEdit();
-    this.saveGraph();
+    const styles = { ...this.graph.styles, [id]: { color: d.editColor, size: d.editSize } };
+    if (this.saveGraph({ ...this.graph, notes, styles })) this.cancelEdit();
   },
   deleteNode() {
-    const i = Number(this.data.editId.slice(4));
+    const original = this.graph;
+    const id = this.data.editId;
+    if (!this.data.editing || !id?.startsWith('note')) return;
+    const i = Number(id.slice(4));
+    if (!original.notes[i]) return;
     wx.showModal({
       title: '删除知识节点？',
       success: ({ confirm }) => {
-        if (!confirm) return;
-        this.graph.notes.splice(i, 1);
-        for (let j = i; j <= this.graph.notes.length; j++) {
+        if (!confirm || original !== this.graph || !this.data.editing || this.data.editId !== id) return;
+        const next = {
+          ...original,
+          notes: original.notes.slice(),
+          styles: { ...original.styles },
+          mobile: { ...original.mobile },
+          positions: { ...original.positions },
+        };
+        if (original.desktop) next.desktop = { ...original.desktop };
+        next.notes.splice(i, 1);
+        for (let j = i; j <= next.notes.length; j++) {
           for (const [obj, prefix] of [
-            [this.graph.styles, ''],
-            [this.graph.mobile, ''],
-            [this.graph.desktop || {}, ''],
-            ...['home', 'full', 'mine'].map((k) => [this.graph.positions, k]),
+            [next.styles, ''],
+            [next.mobile, ''],
+            [next.desktop || {}, ''],
+            ...['home', 'full', 'mine'].map((k) => [next.positions, k]),
           ]) {
             const key = prefix + 'note' + j,
               v = obj[prefix + 'note' + (j + 1)];
@@ -366,8 +406,7 @@ const methods = {
             else delete obj[key];
           }
         }
-        this.cancelEdit();
-        this.saveGraph();
+        if (this.saveGraph(next)) this.cancelEdit();
       },
     });
   },
@@ -409,16 +448,12 @@ const methods = {
   },
   setFocus(e) {
     const id = e.currentTarget.dataset.to;
-    this.graph.focus = id;
-    this.setData({ focus: id, guide: false, mode: 'mine' });
-    this.graph.mode = 'mine';
-    this.saveGraph();
-    this.visit(id);
+    const next = { ...this.graph, focus: id, mode: 'mine', personal: true };
+    if (this.saveGraph(next, { focus: id, guide: false, mode: 'mine', zoom: 1 })) this.visit(id);
   },
   skinNext() {
-    this.graph.skin = (this.data.skin + 1) % 12;
-    this.setData({ skin: this.graph.skin });
-    this.saveGraph();
+    const skin = (this.data.skin + 1) % 12;
+    this.saveGraph({ ...this.graph, skin }, { skin });
   },
 };
 module.exports = { graphData, methods };

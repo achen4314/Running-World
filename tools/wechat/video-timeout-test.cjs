@@ -59,6 +59,7 @@ function fixture(options = {}) {
     getVideoInfo({ success }) {
       infoCalls++;
       if (options.hangInfo && infoCalls === 1) return;
+      if (options.promiseInfo) return Promise.resolve({ fps: 30, duration: 2 });
       success({ fps: 30, duration: 2 });
     },
     createVKSession() {
@@ -334,4 +335,116 @@ test('a rejecting picker and dual callback / Promise bridges settle only once', 
   select();
   await time.advance(1);
   assert.equal(c.data.canRetry, false, 'the previous clip cannot be mistaken for a failed selection');
+});
+
+test('promise-only video metadata advances immediately without a duplicate read', async () => {
+  const ctx = fixture({ promiseInfo: true });
+  const { value, error } = await ctx.finish();
+  assert.ifError(error);
+  assert.equal(value.frames.length, 60);
+  assert.equal(ctx.calls().infoCalls, 1);
+});
+
+const fileSelection = { tempFiles: [{ path: 'data.json', name: 'data.json', size: 30 }] };
+test('file picker and delayed file reads are cancelable without losing the previous report', async () => {
+  const { c, wx, time, hide, show } = mount();
+  const report = { source: 'import', label: 'fixture' };
+  c.data.report = report;
+  let picker, read;
+  wx.chooseMessageFile = (o) => {
+    picker = o;
+  };
+  wx.getFileSystemManager = () => ({
+    readFile: (o) => {
+      read = o;
+    },
+  });
+  c.pickFile();
+  assert.equal(c.data.importing, true);
+  assert.ok(c.data.choosing && c.data.stage);
+  hide();
+  await time.advance(180000);
+  assert.equal(c.data.loading, true);
+  show();
+  await time.advance(91000);
+  assert.equal(c.data.loading, false);
+  assert.match(c.data.error, /未收到动捕/);
+  c.pickFile();
+  picker.success(fileSelection);
+  hide();
+  await time.advance(180000);
+  assert.equal(c.data.loading, true);
+  show();
+  await time.advance(16000);
+  assert.equal(c.data.loading, false);
+  assert.match(c.data.error, /文件超时/);
+  read.success({ data: '{}' });
+  assert.equal(c.data.report, report);
+  assert.equal(time.timers.size, 0);
+});
+
+test('canceled file callbacks cannot replace a camera task or its retry clip', async () => {
+  const { c, wx, time, select, requests, jobs } = mount();
+  let input;
+  wx.chooseMessageFile = (o) => o.success(fileSelection);
+  wx.getFileSystemManager = () => ({
+    readFile: (o) => {
+      input = o;
+    },
+  });
+  c.pickFile();
+  c.cancelVideo();
+  select('camera');
+  requests[0].success({ tempFiles: [sample] });
+  jobs[0].progress(46, '正在分析动作');
+  input.success({ data: '{}' });
+  input.fail({});
+  assert.equal(c.data.report, null);
+  assert.equal(c.data.percent, 46);
+  assert.equal(c.data.loading, true);
+  assert.equal(c.data.detecting, true);
+  jobs[0].fail(Error('mock detection failed'));
+  await time.advance(1);
+  assert.equal(c.data.canRetry, true);
+  assert.equal(c.videoFile, sample);
+});
+
+test('rejected and throwing file APIs unlock the form; duplicate results are ignored', async () => {
+  const { c, wx, time } = mount();
+  wx.chooseMessageFile = () => {
+    throw Error('private/path');
+  };
+  c.pickFile();
+  assert.equal(c.data.loading, false);
+  assert.doesNotMatch(c.data.error, /private/);
+  wx.chooseMessageFile = () => Promise.reject({ errMsg: 'user cancel' });
+  c.pickFile();
+  await time.advance(1);
+  assert.equal(c.data.error, '');
+  assert.equal(c.data.loading, false);
+  wx.chooseMessageFile = () => Promise.resolve(fileSelection);
+  wx.getFileSystemManager = () => {
+    throw Error('private/file');
+  };
+  c.pickFile();
+  await time.advance(1);
+  assert.equal(c.data.loading, false);
+  assert.match(c.data.error, /读取失败/);
+  let reads = 0;
+  wx.chooseMessageFile = ({ success }) => {
+    success(fileSelection);
+    return Promise.resolve(fileSelection);
+  };
+  wx.getFileSystemManager = () => ({
+    readFile: () => {
+      reads++;
+      return Promise.resolve({ data: '{}' });
+    },
+  });
+  c.pickFile();
+  await time.advance(1);
+  assert.equal(reads, 1);
+  assert.equal(c.data.report.source, 'import');
+  assert.equal(c.data.loading, false);
+  assert.equal(time.timers.size, 0);
 });

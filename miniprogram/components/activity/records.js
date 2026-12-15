@@ -27,7 +27,7 @@ function pointsFromXml(xml, tcx) {
     ended = false;
   const attr = (s, name) => {
     const m = s.match(new RegExp('\\s' + name + '\\s*=\\s*["\']([^"\']+)["\']', 'i'));
-    return m ? Number(m[1]) : NaN;
+    return m && m[1].trim() ? Number(m[1]) : NaN;
   };
   xml = xml
     .replace(/<!--[\s\S]*?-->/g, '')
@@ -42,6 +42,7 @@ function pointsFromXml(xml, tcx) {
       if (stack.pop() !== match[2]) throw Error('文件缺少闭合标签');
       if (name === group) {
         if (!current || !Number.isFinite(current.t)) throw Error('轨迹点缺少有效时间');
+        if (points.length && current.t <= points[points.length - 1].t) throw Error('轨迹点时间重复或倒序');
         if (Math.abs(current.x) > 180 || Math.abs(current.y) > 90 || current.d < 0)
           throw Error('轨迹点数据超出范围');
         if (!tcx && ![current.x, current.y].every(Number.isFinite)) throw Error('轨迹点缺少经纬度');
@@ -50,9 +51,19 @@ function pointsFromXml(xml, tcx) {
       } else if (current && text) {
         const bpm = name === 'value' && /(:|^)heartratebpm$/i.test(stack[stack.length - 1]);
         const key = bpm ? 'hr' : field[name];
-        if (key === 't') current.t = Date.parse(text);
-        else if (key && Number.isFinite(Number(text)))
+        if (key === 't') {
+          const day = text.slice(0, 10);
+          if (
+            !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(text) ||
+            !Number.isFinite(Date.parse(day)) ||
+            new Date(day).toISOString().slice(0, 10) !== day
+          )
+            throw Error('轨迹点时间无效');
+          current.t = Date.parse(text);
+        } else if (Object.hasOwn(field, name) || bpm) {
+          if (!Number.isFinite(Number(text))) throw Error('轨迹点数值无效');
           current[key] = Number(text) * (key === 'speed' ? 3.6 : 1);
+        }
       }
       if (!stack.length) ended = true;
     } else if (!match[6]) {
@@ -124,7 +135,9 @@ function manual({ name, day, time, km, min, sec, hr }) {
   )
     throw Error('请核对活动开始时间');
   if (!name.trim()) throw Error('请填写活动名称');
-  if (!Number.isFinite(+km) || +km < 0 || +km > 1000) throw Error('距离需在 0 到 1000 公里之间');
+  const distanceRecorded = km != null && String(km).trim() !== '';
+  if (distanceRecorded && (!/^\d+(?:\.\d+)?$/.test(String(km).trim()) || !Number.isFinite(+km) || +km > 1000))
+    throw Error('距离需在 0 到 1000 公里之间');
   if (!Number.isInteger(+min) || !Number.isInteger(+sec) || +min < 0 || +sec < 0 || +sec >= 60)
     throw Error('请填写分钟和秒，秒数需小于 60');
   const seconds = +min * 60 + +sec;
@@ -133,7 +146,9 @@ function manual({ name, day, time, km, min, sec, hr }) {
   return result({
     name: name.trim(),
     at: date.getTime(),
-    km: +km,
+    // Existing summaries sum numeric km. Keep an explicit availability flag.
+    km: distanceRecorded ? +km : 0,
+    distanceRecorded,
     seconds,
     hr: hr === '' ? null : +hr,
     splits: [],

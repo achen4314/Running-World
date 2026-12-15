@@ -26,14 +26,16 @@ const E = run(bundle);
 const plot = run(read('plot.js'));
 const M = run(read('metrics.js'), { '../../engine': E });
 const incident = (dataset = {}, value) => ({ currentTarget: { dataset }, detail: { value } });
-function create(training = {}, rows = [], target = '') {
+function create(training = {}, rows = [], target = '', storageKey, stores) {
   const platform = { rows: structuredClone(rows), confirm: true, notices: [], events: [] };
   const wx = {
     getStorageSync(key) {
+      if (stores) return structuredClone(stores.get(key));
       assert.equal(key, 'running-world-lab');
       return structuredClone(platform.rows);
     },
     setStorageSync(key, data) {
+      if (stores) return stores.set(key, structuredClone(data));
       assert.equal(key, 'running-world-lab');
       if (platform.full) throw Error('空间不足');
       platform.rows = structuredClone(data);
@@ -55,7 +57,7 @@ function create(training = {}, rows = [], target = '') {
   const page = {
     ...cfg.methods,
     data: structuredClone(cfg.data),
-    properties: { training: structuredClone(training), target },
+    properties: { training: structuredClone(training), target, storageKey },
     setData(data, done) {
       Object.assign(this.data, data);
       done?.();
@@ -63,8 +65,13 @@ function create(training = {}, rows = [], target = '') {
     triggerEvent(name, detail) {
       platform.events.push(name);
       if (name === 'save') {
-        this.properties.training = structuredClone(detail);
-        cfg.properties.training.observer.call(this);
+        platform.lastPatch = structuredClone(detail);
+        if (platform.defer) return;
+        if (!platform.full) {
+          this.properties.training = { ...this.properties.training, ...structuredClone(detail) };
+          cfg.properties.training.observer.call(this);
+        }
+        this.saveResult?.(!platform.full);
       }
     },
   };
@@ -436,4 +443,159 @@ test('canvas measures the native view, ignores stale draw callbacks and falls ba
   detach();
   requests.shift()([null]);
   assert.equal(page.data.plotError, false);
+});
+
+test('daily records keep edits and history until parent storage succeeds, and send only changed keys', async () => {
+  const { page, platform } = create({ logs: [{ id: 'earlier' }], effort: { '2025-01-01': [10, 3] } });
+  page.detail('T04');
+  page.edit(incident({ key: 'effort' }));
+  page.fill(incident({ i: 0 }));
+  page.changeField(incident({ i: 0 }, '45'));
+  platform.full = true;
+  await page.save();
+  assert.equal(page.data.source, 'effort');
+  assert.deepEqual(page.data.values, ['45', '3']);
+  assert.deepEqual(page.properties.training.effort['2025-01-01'], [10, 3]);
+  assert.ok(page.data.error);
+  assert.deepEqual(platform.lastPatch, { effort: { '2025-01-01': [45, 3] } });
+  platform.full = false;
+  await page.save();
+  assert.equal(page.data.source, '');
+  assert.deepEqual(page.properties.training.effort['2025-01-01'], [45, 3]);
+  page.edit(incident({ key: 'effort' }));
+  platform.full = true;
+  await page.remove(incident({ i: 0 }));
+  assert.equal(page.data.source, 'effort');
+  assert.equal(page.data.recent.length, 1);
+  assert.ok(page.data.error);
+});
+test('delayed acknowledgement blocks duplicate goal writes and cannot close another chart', async () => {
+  const { page, platform } = create();
+  page.detail('P22');
+  page.edit(incident({ key: 'goals' }));
+  platform.defer = true;
+  await page.save();
+  await page.save();
+  assert.equal(page.data.source, 'goals');
+  assert.deepEqual(platform.events, ['save']);
+  page.detail('P29');
+  page.edit(incident({ key: 'wellness' }));
+  page.saveResult(true);
+  assert.equal(page.data.source, 'wellness');
+});
+test('native video scores stay distinct from pose imports and synthetic records', () => {
+  const day = '2025-01-01';
+  const actual = { day, source: 'import', kind: 'test', method: 'visionkit', type: 'squat', score: 0 };
+  const state = {
+    reports: [actual, { ...actual, score: 91, method: 'pose' }, { ...actual, score: 99, source: 'demo' }],
+  };
+  for (const id of ['P01', 'T33']) {
+    const rows = M.panels(id, state, []);
+    assert.equal(rows.length, 2);
+    assert.equal(rows.find((p) => p.title.includes('微信视频')).data[0][1], 0);
+    assert.equal(rows.find((p) => p.title.includes('动捕导入')).data[0][1], 91);
+  }
+});
+test('nulls and booleans are never silently converted to a measured zero', () => {
+  const day = '2025-01-01';
+  for (const values of [
+    [false, 0],
+    [null, 0],
+    [0, null],
+    [[], 0],
+  ])
+    assert.throws(() => M.validate('effort', day, values));
+  assert.deepEqual(M.validate('labScores', day, [0, null, null, null, null, null, null, null]).v, [
+    0,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+  ]);
+});
+
+test('guest and account chart writes and deletes stay in separate storage keys', async () => {
+  const guest = 'running-world-lab',
+    a = guest + ':Runner_A-123',
+    b = guest + ':runner_b';
+  const day = '2025-01-01',
+    stores = new Map([[guest, [E.validate('vo', day, [35])]]]);
+  for (const [key, value] of [
+    [a, 46],
+    [b, 58],
+  ]) {
+    const { page } = create({}, [], 'T10', key, stores);
+    assert.equal(page.data.panels.length, 0);
+    page.edit(incident({ key: 'vo' }));
+    assert.equal(page.data.recent.length, 0);
+    page.changeDate(incident({}, day));
+    page.changeField(incident({ i: 0 }, String(value)));
+    await page.save();
+    assert.deepEqual(stores.get(key), [E.validate('vo', day, [value])]);
+  }
+  const { page } = create({}, [], 'T10', a, stores);
+  assert.equal(page.data.points[0].text, '46');
+  page.edit(incident({ key: 'vo' }));
+  assert.equal(page.data.recent.length, 1);
+  await page.remove(incident({ i: 0 }));
+  assert.deepEqual(stores.get(a), []);
+  assert.equal(create({}, [], 'T10', b, stores).page.data.points[0].text, '58');
+  assert.equal(create({}, [], 'T10', undefined, stores).page.data.points[0].text, '35');
+});
+
+test('invalid account keys fail closed and never fall back to the guest key', async () => {
+  const stores = new Map([['running-world-lab', [E.validate('vo', '2025-01-01', [36])]]]);
+  const reads = [];
+  const original = stores.get.bind(stores);
+  stores.get = (k) => {
+    reads.push(k);
+    return original(k);
+  };
+  for (const key of [
+    '',
+    null,
+    'running-world-v1',
+    'running-world-lab:',
+    'running-world-lab:X:Y',
+    'running-world-lab:A/B',
+    'running-world-lab:user%',
+    'running-world-lab:\n',
+  ]) {
+    const { page } = create({}, [], 'T10', key, stores);
+    assert.ok(page.data.error);
+    assert.equal(page.data.panels.length, 0);
+    page.edit(incident({ key: 'vo' }));
+    page.changeField(incident({ i: 0 }, '55'));
+    await page.save();
+    assert.ok(page.data.error);
+  }
+  assert.deepEqual(reads, []);
+  assert.equal(stores.size, 1);
+});
+
+test('a chart replacement or deletion awaiting confirmation cannot cross a changed account or detached page', async () => {
+  const a = 'running-world-lab:a',
+    b = 'running-world-lab:b',
+    day = '2025-01-01';
+  const before = [
+    [a, [E.validate('vo', day, [45])]],
+    [b, [E.validate('vo', day, [70])]],
+  ];
+  for (const operation of ['save', 'remove']) {
+    for (const detachPage of [false, true]) {
+      const stores = new Map(structuredClone(before));
+      const { page, detach } = create({}, [], 'T10', a, stores);
+      page.edit(incident({ key: 'vo' }));
+      page.fill(incident({ i: 0 }));
+      page.changeField(incident({ i: 0 }, '89'));
+      const pending = page[operation](incident({ i: 0 }));
+      if (detachPage) detach();
+      else page.properties.storageKey = b;
+      await pending;
+      assert.deepEqual([...stores], before);
+    }
+  }
 });

@@ -6,6 +6,7 @@
  <block wx:if="{{mode===0}}">
   <view class="hint">在微信聊天中选择 FIT、GPX 或 TCX，最多 16 MB。保存分段和逐秒数据，忽略原始坐标。</view>
   <button class="action" loading="{{busy}}" disabled="{{busy}}" bindtap="pick">选择活动文件</button>
+  <button wx:if="{{busy}}" class="action" bindtap="cancelPick">取消导入</button>
  </block>
  <block wx:elif="{{mode===1}}">
   <label class="cell">活动名称<input class="field" value="{{name}}" maxlength="30" data-field="name" bindinput="field"/></label>
@@ -42,7 +43,7 @@
   <view class="mini">{{preview.at}}</view>
   <view class="stats">
    <view>{{preview.duration}}<view class="mini">时长</view></view>
-   <view wx:if="{{preview.km}}">{{preview.km}}<view class="mini">公里</view></view>
+   <view wx:if="{{preview.hasDistance}}">{{preview.km}}<view class="mini">公里</view></view>
    <view wx:if="{{preview.hr}}">{{preview.hr}}<view class="mini">平均心率</view></view>
   </view>
   <view class="mini" wx:if="{{preview.splits}}">{{preview.splits}} 个分段</view>

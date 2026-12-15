@@ -280,3 +280,56 @@ test('30-second cutoff closes the listener and requires explicit confirmation to
   assert.equal(events.length, 0);
   assert.equal(comp.data.result.reps.length, 1);
 });
+test('permission timeout, synchronous exception, rejection and cancellation allow a new camera request', async () => {
+  const { wx, comp, permission, advance, watch } = mount();
+  comp.edit({ detail: { value: '45' } });
+  comp.open();
+  const expired = permission();
+  advance(31000);
+  assert.equal(comp.data.phase, 'idle');
+  assert.equal(watch(), null);
+  comp.open();
+  const canceled = permission();
+  comp.close();
+  comp.open();
+  canceled.success();
+  expired.fail();
+  assert.equal(comp.data.phase, 'asking');
+  permission().success();
+  assert.equal(comp.data.phase, 'preview');
+  permission().fail();
+  assert.equal(comp.data.phase, 'preview');
+  comp.close();
+  wx.authorize = () => {
+    throw Error('mock native error');
+  };
+  comp.open();
+  assert.equal(comp.running, false);
+  assert.equal(comp.data.phase, 'idle');
+  assert.equal(watch(), null);
+  wx.authorize = async () => {
+    throw Error('mock native denial');
+  };
+  comp.open();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(comp.data.phase, 'idle');
+  assert.equal(comp.data.diameter, '45');
+  assert.equal(watch(), null);
+});
+test('stale stop, error or init events cannot affect a newer camera', () => {
+  const { comp, open, stops, permission } = mount();
+  open();
+  const stale = { currentTarget: { dataset: { session: comp.serial } } };
+  comp.close();
+  comp.open();
+  permission().success();
+  comp.init(stale);
+  assert.equal(comp.listener, null);
+  comp.init();
+  comp.stopped(stale);
+  comp.failed(stale);
+  assert.equal(comp.data.phase, 'preview');
+  assert.equal(stops(), 1);
+  comp.close();
+  assert.equal(stops(), 2);
+});
