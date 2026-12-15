@@ -55,12 +55,20 @@ Component({
     fps: '30',
     loading: false,
     detecting: false,
+    choosing: false,
+    canRetry: false,
+    altPicker: false,
+    stage: '',
     percent: 0,
     slow: false,
   },
   lifetimes: {
     attached() {
       this.active = true;
+      this.hidden = false;
+      this.setData({
+        hasAltPicker: typeof wx.chooseVideo === 'function' && typeof wx.chooseMedia === 'function',
+      });
       this.select(targetIndex(this.data.target), this.data.target === 'import');
     },
     ready() {
@@ -69,6 +77,7 @@ Component({
     },
     detached() {
       this.active = false;
+      this.videoFile = null;
       this.cancelVideo();
       this.stop();
       this.frames = null;
@@ -77,13 +86,24 @@ Component({
   },
   pageLifetimes: {
     hide() {
+      this.hidden = true;
       this.pause();
       if (this.data.showClip) this.setData({ showClip: false });
+      // Opening the native picker may hide this page. Keep its callback alive.
+      clearTimeout(this.pickTimer);
       if (this.videoJob) this.cancelVideo();
+    },
+    show() {
+      this.hidden = false;
+      const token = this.videoToken;
+      if (!token || !this.data.choosing) return;
+      if (token.file) return this.analyzeVideo(token.file);
+      this.watchPicker(token);
     },
   },
   methods: {
     select(index, showImport = false) {
+      this.videoFile = null;
       this.cancelVideo();
       const option = options[index] || options[0];
       this.setData({ testIndex: index, option, angle: front(option.view), viewIndex: 0 });
@@ -104,6 +124,8 @@ Component({
       this.setData({ viewIndex: +e.detail.value });
     },
     clear() {
+      this.videoFile = null;
+      this.setData({ canRetry: false, altPicker: false });
       this.stop();
       this.frames = null;
       this.stage = null;
@@ -205,63 +227,136 @@ Component({
     },
     cancelVideo() {
       this.videoToken = null;
+      clearTimeout(this.pickTimer);
       if (this.videoJob) this.videoJob.cancel();
       this.videoJob = null;
-      if (this.active) this.setData({ loading: false, detecting: false, percent: 0 });
+      if (this.active)
+        this.setData({
+          loading: false,
+          detecting: false,
+          choosing: false,
+          percent: 0,
+          stage: '',
+          canRetry: !!this.videoFile,
+          altPicker: false,
+        });
     },
     reviewClip() {
       if (this.data.clip) this.setData({ showClip: !this.data.showClip });
     },
+    watchPicker(token) {
+      clearTimeout(this.pickTimer);
+      // This clock only runs while the page is visible, never in the album.
+      this.pickTimer = setTimeout(() => {
+        if (!this.hidden && this.videoToken === token && !token.file)
+          this.pickFailed(token, { errMsg: 'timeout' });
+      }, 90000);
+    },
+    pickFailed(token, err) {
+      if (this.videoToken !== token || !this.active || token.file) return;
+      const msg = String(err?.errMsg || '');
+      // A failed replacement must not present the previous clip as the new one.
+      if (!/cancel/i.test(msg)) this.videoFile = null;
+      this.cancelVideo();
+      if (/cancel/i.test(msg)) return;
+      const denied = /auth|denied|permission|privacy/i.test(msg);
+      const error = denied
+        ? '请检查微信相册或相机权限'
+        : /timeout|超时/i.test(msg)
+          ? '微信未读到视频，请先在相册下载原片再重试'
+          : '视频未读入，请检查原片是否保存在本机';
+      this.setData({ error, altPicker: !denied && !token.alternate && typeof wx.chooseVideo === 'function' });
+    },
     chooseVideo(e) {
       if (this.data.loading) return;
       if (!vision.available(wx)) return this.setData({ error: vision.unsupported });
-      const { option, viewIndex, height } = this.data;
-      if (!(+height >= 60 && +height <= 250)) return this.setData({ error: '身高需在 60 至 250 cm' });
+      if (!(+this.data.height >= 60 && +this.data.height <= 250))
+        return this.setData({ error: '身高需在 60 至 250 cm' });
       this.pause();
-      const token = (this.videoToken = {});
-      const current = () => this.active && this.videoToken === token;
-      this.setData({ loading: true, error: '', percent: 0 });
-      wx.chooseMedia({
-        count: 1,
-        mediaType: ['video'],
-        sourceType: [e.currentTarget.dataset.from],
-        camera: 'back',
-        maxDuration: 30,
-        sizeType: ['original'],
-        fail: (err) => {
-          if (!current()) return;
-          this.cancelVideo();
-          if (!/cancel/i.test(err.errMsg || '')) this.setData({ error: '请选择视频，或检查微信媒体权限' });
-        },
-        success: async (response) => {
-          if (!current()) return;
-          this.clear();
-          this.setData({ detecting: true });
-          try {
-            const job = vision.videoTask(wx, response.tempFiles?.[0], option.id, (percent) => {
-              if (current()) this.setData({ percent });
-            });
-            this.videoJob = job;
-            const { frames, meta, coverage } = await job.run();
-            if (!current()) return;
-            const result = E.motionImport(
-              JSON.stringify({ frames, meta }),
-              'video.json',
-              option.id,
-              +height,
-              views[viewIndex],
-            );
-            result.report.method = 'visionkit';
-            result.report.coverage = coverage;
-            this.setData({ clip: response.tempFiles[0].tempFilePath });
-            this.show(result, '微信视频识别 · 有效帧 ' + coverage + '%');
-          } catch (err) {
-            if (current()) this.setData({ error: err.message || '视频分析中断，请更换片段或导入动捕文件' });
-          } finally {
-            if (current()) this.cancelVideo();
-          }
-        },
+      const from = e.currentTarget.dataset.from;
+      const alternate = from === 'compat' || typeof wx.chooseMedia !== 'function';
+      const sourceType = [from === 'camera' ? 'camera' : 'album'];
+      const token = (this.videoToken = { alternate });
+      this.setData({
+        loading: true,
+        choosing: true,
+        stage: from === 'camera' ? '正在打开相机' : '正在读取相册',
+        error: '',
+        showClip: false,
+        altPicker: false,
+        percent: 0,
       });
+      this.watchPicker(token);
+      const fail = (err) => this.pickFailed(token, err);
+      const success = (response) => {
+        if (!this.active || token !== this.videoToken || token.file) return;
+        const file = response?.tempFiles?.[0] || response;
+        if (!file?.tempFilePath) return fail({});
+        clearTimeout(this.pickTimer);
+        token.file = file;
+        // Some clients return the file before the native picker dismisses.
+        if (!this.hidden) return this.analyzeVideo(file);
+      };
+      const common = { sourceType, camera: 'back', maxDuration: 30, success, fail };
+      try {
+        const request = alternate
+          ? wx.chooseVideo({ ...common, compressed: false })
+          : wx.chooseMedia({ ...common, count: 1, mediaType: ['video'], sizeType: ['original'] });
+        if (typeof request?.then === 'function') request.then((r) => r && success(r), fail);
+      } catch (err) {
+        fail(err);
+      }
+    },
+    retryVideo() {
+      if (!this.active || this.data.loading || !this.videoFile) return;
+      if (!(+this.data.height >= 60 && +this.data.height <= 250))
+        return this.setData({ error: '身高需在 60 至 250 cm' });
+      return this.analyzeVideo(this.videoFile);
+    },
+    async analyzeVideo(file) {
+      const { option, viewIndex, height } = this.data;
+      const token = (this.videoToken = {});
+      const current = () => this.active && token === this.videoToken;
+      this.clear();
+      this.videoFile = file;
+      this.setData({
+        loading: true,
+        choosing: false,
+        detecting: true,
+        percent: 0,
+        stage: '正在读取视频信息',
+      });
+      try {
+        const job = vision.videoTask(wx, file, option.id, (percent, stage) => {
+          if (current()) this.setData({ percent, stage });
+        });
+        this.videoJob = job;
+        const { frames, meta, coverage } = await job.run();
+        if (!current()) return;
+        const result = E.motionImport(
+          JSON.stringify({ frames, meta }),
+          'video.json',
+          option.id,
+          +height,
+          views[viewIndex],
+        );
+        result.report.method = 'visionkit';
+        result.report.coverage = coverage;
+        if (meta.compatible) result.report.converted = true;
+        this.videoFile = null;
+        this.setData({ clip: file.tempFilePath });
+        this.show(
+          result,
+          (meta.compatible ? '本机兼容转换' : '微信视频识别') + ' · 有效帧 ' + coverage + '%',
+        );
+      } catch (err) {
+        if (current()) {
+          if (['unsupported', 'permission', 'duration', 'path'].includes(err.code)) this.videoFile = null;
+          this.setData({ error: err.message || '视频分析中断，请重试' });
+        }
+      } finally {
+        if (current()) this.cancelVideo();
+      }
     },
     pickFile() {
       if (this.data.loading) return;

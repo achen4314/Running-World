@@ -94,6 +94,8 @@ vm.runInNewContext(source('index.js'), {
         ? vision
         : unit.exports,
   wx,
+  setTimeout,
+  clearTimeout,
   setInterval: (fn) => {
     interval = fn;
     return 1;
@@ -302,3 +304,68 @@ assert.equal(events.at(-1)[1].method, 'visionkit');
 assert.ok(!JSON.stringify(events.at(-1)).includes('clip.mp4'));
 config.lifetimes.detached.call(comp);
 console.log('PASS album selection, pose estimation report, temporary video review and no video persisted');
+
+// Exercise the actual adapter through MP4 compatibility fallback. The mock
+// decoder refuses the original in both modes and only accepts its local copy.
+function convertFixture(changes = {}) {
+  const mock = mockVideo('run');
+  const { getVideoInfo, createVideoDecoder } = mock.api;
+  const modes = [];
+  let conversions = 0;
+  mock.api.getVideoInfo = ({ src, success }) => {
+    getVideoInfo({ success: (info) => success(src === 'copy.mp4' ? { ...info, ...changes } : info) });
+  };
+  mock.api.createVideoDecoder = () => {
+    const api = createVideoDecoder(),
+      start = api.start;
+    api.start = (args) => {
+      modes.push([args.source, args.mode]);
+      if (args.source === file.tempFilePath) return Promise.reject({ errCode: 88 });
+      return start({ ...args, source: file.tempFilePath });
+    };
+    return api;
+  };
+  mock.api.compressVideo = ({ src, fps, success }) => {
+    conversions++;
+    assert.equal(src, file.tempFilePath);
+    assert.equal(fps, 30);
+    success({ tempFilePath: 'copy.mp4' });
+  };
+  return { mock, modes, conversions: () => conversions };
+}
+{
+  const { mock, modes, conversions } = convertFixture();
+  const job = vision.videoTask(mock.api, file, 'run');
+  const first = job.run();
+  assert.equal(job.run(), first);
+  const result = await first;
+  assert.equal(result.meta.compatible, true);
+  assert.deepEqual(modes, [
+    ['clip.mp4', 1],
+    ['clip.mp4', 0],
+    ['copy.mp4', 1],
+  ]);
+  assert.equal(conversions(), 1);
+  assert.equal(result.coverage, 100);
+  assert.deepEqual(mock.closed(), [1, 3]);
+  assert.equal(JSON.stringify(result).includes('.mp4'), false);
+}
+for (const change of [{ fps: 25 }, { duration: 1 }]) {
+  const { mock } = convertFixture(change);
+  await assert.rejects(vision.videoTask(mock.api, file, 'run').run(), /帧率或时长改变/);
+  assert.deepEqual(mock.closed(), [1, 2]);
+}
+{
+  const pooled = new Uint8Array(4 * 48 * 64 + 11);
+  const frame = pooled.subarray(3, 3 + 4 * 48 * 64);
+  frame.set([77, 22, 4, 255]);
+  const output = vision.image({ width: 64, height: 48, data: frame }, {});
+  const turned = vision.image({ width: 64, height: 48, data: frame }, { orientation: 'right' });
+  pooled.fill(0);
+  assert.equal(output.frameBuffer.byteLength, 4 * 48 * 64);
+  assert.deepEqual([...new Uint8Array(output.frameBuffer, 0, 4)], [77, 22, 4, 255]);
+  assert.deepEqual([...new Uint8Array(turned.frameBuffer, 4 * 47, 4)], [77, 22, 4, 255]);
+}
+console.log(
+  'PASS conversion fallback, unchanged cadence and duration, pooled RGBA offsets, release and deduplication',
+);

@@ -4,8 +4,9 @@
 const joint = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, null, null, 31, 32, 29, 30];
 const unsupported = '当前微信或设备不支持本地人体检测，请使用动捕文件';
 function available(wx) {
-  return ['chooseMedia', 'getVideoInfo', 'createVideoDecoder', 'createVKSession'].every(
-    (k) => typeof wx[k] === 'function',
+  return (
+    (typeof wx.chooseMedia === 'function' || typeof wx.chooseVideo === 'function') &&
+    ['getVideoInfo', 'createVideoDecoder', 'createVKSession'].every((k) => typeof wx[k] === 'function')
   );
 }
 function landmarks(anchors, id) {
@@ -42,8 +43,8 @@ function landmarks(anchors, id) {
   return lm;
 }
 
-// Keep a single outstanding detectBody call. Every updateAnchors event belongs
-// to one decoded frame, never to wall-clock time or model processing speed.
+// Use the RGBA bytes of this frame only. A decoder can reuse its buffer or
+// return a view into a larger pool. VisionKit takes a standalone ArrayBuffer.
 function image(frame, info) {
   const { width: w, height: h, data } = frame;
   if (!Number.isInteger(w) || !Number.isInteger(h) || w < 48 || h < 48 || data?.byteLength !== w * h * 4)
@@ -56,8 +57,16 @@ function image(frame, info) {
   const k = Math.max(1, w / 640, h / 640);
   const width = Math.round((turn ? h : w) / k),
     height = Math.round((turn ? w : h) / k);
-  if (k === 1 && direction === 'up') return { width, height, frameBuffer: data };
-  const src = new Uint32Array(data),
+  const view = ArrayBuffer.isView(data);
+  const buffer = view ? data.buffer : data;
+  const offset = view ? data.byteOffset : 0;
+  if (k === 1 && direction === 'up') {
+    return { width, height, frameBuffer: buffer.slice(offset, offset + data.byteLength) };
+  }
+  const src =
+      offset % 4
+        ? new Uint32Array(buffer.slice(offset, offset + data.byteLength))
+        : new Uint32Array(buffer, offset, w * h),
     out = new Uint32Array(width * height);
   for (let j = 0; j < height; j++)
     for (let i = 0; i < width; i++) {
@@ -76,119 +85,271 @@ function image(frame, info) {
   return { width, height, frameBuffer: out.buffer };
 }
 
-function videoTask(wx, file, id, progress) {
-  let decoder,
-    session,
-    resolveFrame,
-    rejectWait,
-    timer,
-    closed = false,
-    ended = false;
-  const onEnd = () => {
-    ended = true;
-  };
-  const onBody = (anchors) => {
-    if (!closed && resolveFrame) resolveFrame(anchors);
-  };
-  function dispose() {
-    if (closed) return;
-    closed = true;
-    if (rejectWait) rejectWait(Error('已取消识别'));
-    clearTimeout(timer);
-    resolveFrame = null;
-    if (session) {
-      try {
-        session.off('updateAnchors', onBody);
-      } catch {}
-      try {
-        session.stop();
-      } catch {}
-      try {
-        session.destroy();
-      } catch {}
-    }
-    if (decoder) {
-      try {
-        decoder.off('ended', onEnd);
-      } catch {}
-      try {
-        Promise.resolve(decoder.remove()).catch(() => {});
-      } catch {}
-    }
+// Time limits apply to one operation, not to the duration of the workout.
+// Distinguish a native error (including a synchronous exception) from a timer.
+function failure(code, message, reason) {
+  const errno = typeof reason === 'number' ? reason : (reason?.errno ?? reason?.errCode);
+  const error = Error(message + (Number.isInteger(errno) ? '（微信 ' + errno + '）' : ''));
+  error.code = code;
+  return error;
+}
+const cancelled = () => failure('cancelled', '已取消识别');
+function videoTask(wx, file, id, progress = () => {}) {
+  let closed = false,
+    pending,
+    decoder,
+    detector,
+    result;
+  let percent = 0,
+    singleImageMode = false;
+  function stage(value, text) {
+    if (closed) throw cancelled();
+    percent = Math.max(percent, value);
+    progress(percent, text);
+    if (closed) throw cancelled();
   }
-  function wait(run, message, ms = 8000) {
+  // Only one native operation is outstanding. Late callbacks are bound to
+  // their own completed operation, including after cancellation and retry.
+  function wait(code, title, ms, run) {
     return new Promise((resolve, reject) => {
-      if (closed) return reject(Error('已取消识别'));
-      const done = (fn, value) => {
-        if (rejectWait !== fail) return;
+      if (closed) return reject(cancelled());
+      const finish = (handler, value) => {
+        if (pending !== cancel) return;
+        pending = null;
         clearTimeout(timer);
-        rejectWait = null;
-        resolveFrame = null;
-        fn(value);
+        handler(value);
       };
-      const fail = (err) => done(reject, err instanceof Error ? err : Error(message));
-      rejectWait = fail;
-      timer = setTimeout(() => fail(), ms);
+      const cancel = () => finish(reject, cancelled());
+      const success = (value) => finish(resolve, value);
+      const fail = (reason) => finish(reject, failure(code, title + '失败', reason));
+      pending = cancel;
+      const timer = setTimeout(() => finish(reject, failure(code + '_timeout', title + '超时')), ms);
       try {
-        run((value) => done(resolve, value), fail);
-      } catch {
-        fail();
+        const op = run(success, fail);
+        if (typeof op?.then === 'function') op.then(undefined, fail);
+      } catch (err) {
+        fail(err);
       }
     });
   }
+
+  function releaseSession() {
+    const old = detector;
+    detector = null;
+    if (!old) return;
+    old.resolve = null;
+    try {
+      old.api.off('updateAnchors', old.update);
+    } catch {}
+    try {
+      old.api.stop();
+    } catch {}
+    try {
+      old.api.destroy();
+    } catch {}
+  }
+  function releaseDecoder() {
+    const old = decoder;
+    decoder = null;
+    if (!old) return;
+    clearTimeout(old.poll);
+    try {
+      old.api.off('ended', old.end);
+    } catch {}
+    try {
+      Promise.resolve(old.api.remove()).catch(() => {});
+    } catch {}
+  }
+  function dispose() {
+    if (closed) return;
+    closed = true;
+    if (pending) pending();
+    releaseSession();
+    releaseDecoder();
+  }
+
+  async function startSession() {
+    stage(2, singleImageMode ? '重新启动人体识别' : '正在启动人体识别');
+    const state = { resolve: null };
+    try {
+      state.api = wx.createVKSession({ track: { body: { mode: 2 } }, version: 'v1' });
+      if (state.api) detector = state;
+      if (!state.api?.detectBody) throw Error();
+      // Static detection has one update per call, even for an empty array.
+      // addAnchors/removeAnchors must not advance the video clock.
+      state.update = (anchors) => {
+        if (!closed && detector === state && state.resolve) state.resolve(anchors);
+      };
+      state.api.on('updateAnchors', state.update);
+    } catch (e) {
+      throw failure('unsupported', unsupported, e);
+    }
+    const code = await wait('init', '启动人体识别', 18000, (done) => state.api.start(done));
+    if (!code) return;
+    if ([104, 112, 1025, 1026, 2003001, 2003002].includes(code))
+      throw failure('permission', '未获得微信视觉检测授权，请检查隐私设置或导入动捕文件', code);
+    if ([2000002, 2000003, 2000004].includes(code)) throw failure('unsupported', unsupported, code);
+    throw failure('init', '无法启动微信人体识别，请重试', code);
+  }
+  async function restartSession() {
+    releaseSession();
+    singleImageMode = true;
+    await startSession();
+  }
+  async function identify(input, first) {
+    // Keep a copy for exactly one recovery. The native bridge may detach
+    // the submitted buffer. Never reuse a session after a missed callback.
+    const detect = () => {
+      if (closed) throw cancelled();
+      const state = detector;
+      return wait('detect', first ? '识别首帧人体' : '识别人体', first ? 12000 : 5000, (done) => {
+        state.resolve = done;
+        return state.api.detectBody({
+          ...input,
+          frameBuffer: singleImageMode ? input.frameBuffer : input.frameBuffer.slice(0),
+          scoreThreshold: 0.6,
+          sourceType: singleImageMode ? 1 : 0,
+        });
+      }).finally(() => {
+        state.resolve = null;
+      });
+    };
+    try {
+      return await detect();
+    } catch (err) {
+      if (closed || singleImageMode || !['detect', 'detect_timeout'].includes(err.code)) throw err;
+      await restartSession();
+      stage(6, '正在用兼容模式识别同一帧');
+      return detect();
+    }
+  }
+
+  async function infoFor(src, fallback) {
+    const info = await wait('metadata', '读取视频信息', 12000, (success, fail) =>
+      wx.getVideoInfo({ src, success, fail }),
+    );
+    const fps = Number(info?.fps || fallback?.fps);
+    const duration = Number(info?.duration || fallback?.duration);
+    if (!(duration > 0 && duration <= 30.1)) throw failure('duration', '请截取 30 秒以内的视频');
+    if (!(fps >= 15 && fps <= 240)) throw failure('fps', '请使用帧率为 15–240 fps 的原速视频');
+    return { ...info, fps, duration };
+  }
+  async function readableInfo(src) {
+    stage(1, '正在读取视频信息');
+    try {
+      return await infoFor(src, file);
+    } catch (err) {
+      if (closed || !['metadata', 'metadata_timeout'].includes(err.code)) throw err;
+      stage(1, '正在重新读取本机视频');
+      return infoFor(src, file);
+    }
+  }
+
+  async function openDecoder(src, mode) {
+    releaseDecoder();
+    stage(3, mode ? '正在打开视频' : '正在切换解码模式');
+    const current = { ended: false };
+    current.end = () => {
+      current.ended = true;
+    };
+    await wait('decode_start', '打开视频解码器', 10000, (done, fail) => {
+      current.api = wx.createVideoDecoder();
+      if (current.api) decoder = current;
+      if (!current.api?.getFrameData) return fail();
+      current.api.on('ended', current.end);
+      return Promise.resolve(current.api.start({ source: src, mode, abortAudio: true })).then(done, fail);
+    });
+    stage(4, '正在读取视频首帧');
+    const frame = await nextFrame(0, 0);
+    if (!frame) throw failure('decode_first', '视频没有可解码的首帧');
+    return frame;
+  }
+
+  function nextFrame(index, expected) {
+    const first = index === 0;
+    const started = Date.now();
+    return wait(
+      first ? 'decode_first' : 'decode_frame',
+      first ? '读取视频首帧' : '解码视频中段',
+      first ? 12000 : 8000,
+      (done, fail) => {
+        const target = decoder;
+        const poll = () => {
+          if (closed || target !== decoder) return;
+          let frame;
+          try {
+            frame = target.api.getFrameData();
+          } catch (e) {
+            return fail(e);
+          }
+          if (frame || target.ended) return done(frame);
+          // getFrameData() may temporarily return null. Some devices also
+          // omit ended after draining the last frame. Only accept a full
+          // clip within one frame of its declared duration in that case.
+          if (!first && Math.abs(index - expected) <= 1 && Date.now() - started >= 900) return done(null);
+          target.poll = setTimeout(poll, 16);
+        };
+        poll();
+      },
+    );
+  }
+
+  async function firstFrame(src, info) {
+    for (const mode of [1, 0]) {
+      try {
+        return { frame: await openDecoder(src, mode), info };
+      } catch (err) {
+        releaseDecoder();
+        if (closed || !err.code?.startsWith('decode_')) throw err;
+        if (!mode && typeof wx.compressVideo !== 'function') throw err;
+      }
+    }
+    // The original stays on the device. Only retry a compatible local copy
+    // when neither decoder mode can open it. Reject changed time bases.
+    stage(4, '正在本机转换视频格式');
+    const converted = await wait('convert', '转换本机视频', 45000, (success, fail) =>
+      wx.compressVideo({
+        src,
+        resolution: Math.min(1, 1280 / Math.max(info.width || 0, info.height || 0, 1)),
+        fps: Math.round(info.fps),
+        bitrate: Math.round(Math.min(12000, Math.max(3000, info.bitrate || 6000))),
+        success,
+        fail,
+      }),
+    );
+    const tempFilePath = converted?.tempFilePath;
+    if (!tempFilePath || tempFilePath === src) throw failure('convert', '无法生成兼容视频，请换用 MP4 原片');
+    const copy = await infoFor(tempFilePath);
+    if (Math.abs(copy.duration - info.duration) > 1 / info.fps || Math.abs(copy.fps - info.fps) > 0.1)
+      throw failure('convert_clock', '转换后帧率或时长改变，请使用原速 MP4 视频');
+    return { frame: await openDecoder(tempFilePath, 1), info: copy, compatible: true };
+  }
+
   async function read() {
-    if (!available(wx)) throw Error(unsupported);
+    if (!available(wx)) throw failure('unsupported', unsupported);
     const src = file?.tempFilePath;
-    if (!src) throw Error('未能读取视频');
-    const info = await wait((success, fail) => wx.getVideoInfo({ src, success, fail }), '无法读取视频信息');
-    const fps = Number(info.fps),
-      duration = Number(info.duration || file.duration);
-    if (!(duration > 0 && duration <= 30.1)) throw Error('请截取 30 秒以内的视频');
-    if (!(fps >= 15 && fps <= 240)) throw Error('请使用帧率为 15–240 fps 的原速视频');
-    if (closed) throw Error('已取消识别');
-    session = wx.createVKSession({ track: { body: { mode: 2 } } });
-    if (!session || !session.detectBody) throw Error(unsupported);
-    session.on('updateAnchors', onBody);
-    await wait(
-      (resolve, fail) =>
-        session.start((code) => {
-          if (!code) return resolve();
-          if ([104, 112, 1025, 1026, 2003001, 2003002].includes(code))
-            fail(Error('未获得微信视觉检测授权，请检查隐私设置或导入动捕文件'));
-          else fail();
-        }),
-      unsupported,
-      15000,
-    );
-    if (closed) throw Error('已取消识别');
-    decoder = wx.createVideoDecoder();
-    if (!decoder || !decoder.getFrameData) throw Error(unsupported);
-    decoder.on('ended', onEnd);
-    await wait(
-      (resolve, fail) =>
-        Promise.resolve(decoder.start({ source: src, mode: 1, abortAudio: true })).then(resolve, fail),
-      '视频无法解码，请尝试普通 MP4 视频',
-    );
+    if (!src) throw failure('path', '未能读取视频');
+    const original = await readableInfo(src);
+    try {
+      await startSession();
+    } catch (err) {
+      if (closed || !['init_timeout', 'init'].includes(err.code)) throw err;
+      await restartSession();
+    }
+    const opened = await firstFrame(src, original);
+    const { info } = opened;
+    const { fps, duration } = info;
     const frames = [],
       skip = Math.max(1, Math.ceil(fps / 60)),
       expected = fps * duration;
     let index = 0,
       attempts = 0,
-      emptySince = 0,
       startPts,
       lastPts,
-      aspect,
-      percent = 0;
-    while (!closed) {
-      const f = decoder.getFrameData();
-      if (!f) {
-        if (ended) break;
-        if (!emptySince) emptySince = Date.now();
-        if (Date.now() - emptySince > 4000) throw Error('视频解码超时，请重新选择');
-        await new Promise((r) => setTimeout(r, 15));
-        continue;
-      }
-      emptySince = 0;
+      aspect;
+    stage(5, '正在识别视频首帧');
+    for (let f = opened.frame; f; f = await nextFrame(index, expected)) {
+      if (closed) throw cancelled();
       const pts = f.pkPts;
       if (!Number.isFinite(pts) || (index > 0 && pts <= lastPts))
         throw Error('视频缺少连续时间戳，请更换视频');
@@ -199,45 +360,36 @@ function videoTask(wx, file, id, progress) {
       const input = image(f, info);
       if (aspect && aspect !== input.width / input.height) throw Error('视频方向改变，请使用固定机位');
       aspect = input.width / input.height;
-      const anchors = await wait(
-        (resolve) => {
-          resolveFrame = resolve;
-          session.detectBody({ ...input, scoreThreshold: 0.6, sourceType: 0 });
-        },
-        '人体识别超时，请重新选择视频',
-        5000,
-      );
+      const anchors = await identify(input, attempts === 0);
       attempts++;
       const lm = landmarks(anchors, id);
       if (lm) frames.push({ t: pts - startPts, lm });
-      const next = Math.min(99, Math.floor((index * 100) / expected));
-      if (next >= percent + 2) {
-        percent = next;
-        progress(percent);
-      }
+      const next = Math.min(99, 6 + Math.floor((index * 93) / expected));
+      if (attempts === 1 || next >= percent + 2) stage(next, '正在分析动作');
     }
-    if (closed) throw Error('已取消识别');
+    if (closed) throw cancelled();
     if (frames.length < 20 || frames.length / attempts < 0.7)
       throw Error('可见帧不足，请让全身和关节清晰入镜');
-    if (Math.abs(index - expected) > Math.max(fps * 0.55, expected * 0.06))
+    if (Math.abs(index - expected) > Math.max(2, expected * 0.06))
       throw Error('解码帧数与视频时长不符，请更换原速视频');
-    // pkPts is the original codec time base. Convert the observed span using
-    // the media frame rate, preserving actual gaps and nonuniform frame times.
+    // Normalize original codec timestamps to ms, never use inference time.
     const ms = ((index - 1) * 1000) / fps / (lastPts - startPts);
     for (let i = 0; i < frames.length; i++) {
       frames[i].t *= ms;
       if (i && frames[i].t - frames[i - 1].t > (id === 'run' ? 160 : 300))
         throw Error('中途失去跟踪，请保持全程单人入镜');
     }
-    return { frames, meta: { aspect }, coverage: Math.round((frames.length * 100) / attempts) };
+    stage(100, '正在生成报告');
+    return {
+      frames,
+      meta: { aspect, compatible: !!opened.compatible },
+      coverage: Math.round((frames.length * 100) / attempts),
+    };
   }
   return {
-    run: async () => {
-      try {
-        return await read();
-      } finally {
-        dispose();
-      }
+    run() {
+      if (!result) result = read().finally(dispose);
+      return result;
     },
     cancel: dispose,
   };

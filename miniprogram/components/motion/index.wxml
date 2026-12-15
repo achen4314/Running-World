@@ -17,18 +17,24 @@
     </view>
   </block>
   <view class="box">
-    <view class="subtitle">视频姿态分析</view>
-    <view class="help">选择 30 秒内的单人原速视频。使用微信人体检测在本机提取关节，按上方所选项目分析。</view>
+    <view class="play">
+      <view class="subtitle">视频姿态分析</view>
+      <button wx:if="{{hasAltPicker && !loading && !altPicker}}" class="compact alt" data-from="compat" bindtap="chooseVideo">兼容选片</button>
+    </view>
+    <view class="help">单人原速视频，最长 30 秒。视频仅在本机分析。</view>
     <view class="play">
       <label class="param">身高 cm<input class="entry" type="number" maxlength="3" value="{{height}}" data-field="height" bindinput="field" disabled="{{loading}}"/></label>
       <picker class="param" wx:if="{{!testIndex}}" range="{{views}}" value="{{viewIndex}}" bindchange="view" disabled="{{loading}}">机位<view class="entry">{{views[viewIndex]}}⌄</view></picker>
     </view>
-    <block wx:if="{{detecting}}">
-      <view class="name">正在识别 · {{percent}}%</view>
-      <progress percent="{{percent}}" activeColor="#384470" backgroundColor="#d6cdb4" stroke-width="5"/>
-      <button class="btn cancel" bindtap="cancelVideo">取消识别</button>
-    </block>
+    <view wx:if="{{detecting||choosing}}" class="status">
+      <view class="play"><text class="name">{{stage}}</text><text wx:if="{{detecting}}" class="number">{{percent}}%</text></view>
+      <progress wx:if="{{detecting}}" percent="{{percent}}" activeColor="#384470" backgroundColor="#d6cdb4" stroke-width="5"/>
+      <button class="btn cancel" bindtap="cancelVideo">{{choosing?'取消选片':'取消识别'}}</button>
+    </view>
     <block wx:else>
+    <view class="issue" wx:if="{{error}}">{{error}}</view>
+    <button class="btn green again" wx:if="{{canRetry}}" disabled="{{loading}}" bindtap="retryVideo">重试此视频</button>
+    <button class="btn again" wx:if="{{altPicker}}" disabled="{{loading}}" data-from="compat" bindtap="chooseVideo">兼容选片</button>
     <view class="play">
       <button class="btn green" data-from="album" bindtap="chooseVideo" disabled="{{loading}}">从相册分析</button>
       <button class="btn" data-from="camera" bindtap="chooseVideo" disabled="{{loading}}">拍摄并分析</button>
@@ -40,7 +46,6 @@
       <button class="btn" bindtap="demo" disabled="{{loading}}">{{start?'重新示范':'查看示范'}}</button>
     </view>
     </block>
-    <view class="issue" wx:if="{{error}}">{{error}}</view>
   </view>
   <view class="card" wx:if="{{report}}">
     <view class="band">{{origin}} · {{angle}}</view>

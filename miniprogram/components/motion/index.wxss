@@ -178,3 +178,26 @@
   margin-top: 22rpx;
   background: #171927;
 }
+
+.status {
+  margin: 24rpx 0;
+}
+.status .play {
+  margin-bottom: 15rpx;
+}
+.status .number {
+  font-variant-numeric: tabular-nums;
+}
+.motion .again {
+  margin: 16rpx 0;
+}
+.motion .compact.alt {
+  width: auto;
+  padding: 0 12rpx;
+  font-weight: 700;
+  color: #324d70;
+  line-height: 64rpx;
+  margin: 0;
+  border-bottom: 2rpx solid #a7c5e4;
+  border-radius: 0;
+}
