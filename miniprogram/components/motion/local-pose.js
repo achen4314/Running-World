@@ -132,9 +132,12 @@ function recover(outputs, roi, width, height) {
   }
   return lm;
 }
+function portableAvailable() {
+  return typeof WXWebAssembly !== 'undefined' && typeof WXWebAssembly.instantiate === 'function';
+}
 function supported(wx) {
   return (
-    typeof wx.createInferenceSession === 'function' &&
+    (portableAvailable() || typeof wx.createInferenceSession === 'function') &&
     typeof wx.getFileSystemManager === 'function' &&
     !!wx.env?.USER_DATA_PATH &&
     typeof require.async === 'function'
@@ -160,6 +163,7 @@ function localPose(wx, loaders = split) {
       5: '创建推理会话',
       6: '启动推理引擎',
       7: '运行模型',
+      8: '加载本机计算模块',
     }[stage];
     const msg = String(e?.errMsg || e?.message || '');
     const errno = e?.errno ?? e?.errCode ?? (typeof e === 'number' ? e : null);
@@ -168,13 +172,15 @@ function localPose(wx, loaders = split) {
         ? '可用空间不足'
         : Number(errno) === 2004010 || /environment not ready/i.test(msg)
           ? '微信引擎尚未就绪'
-          : /开发者工具|devtools/i.test(msg)
-            ? '请在手机微信中测试'
-            : /unsupported|not support|不支持/i.test(msg)
-              ? '微信引擎不支持此操作'
-              : /network|网络|download/i.test(msg)
-                ? '请检查网络'
-                : '';
+          : Number(errno) === 2004001
+            ? '微信无法创建本机会话'
+            : /开发者工具|devtools/i.test(msg)
+              ? '请在手机微信中测试'
+              : /unsupported|not support|不支持/i.test(msg)
+                ? '微信引擎不支持此操作'
+                : /network|网络|download/i.test(msg)
+                  ? '请检查网络'
+                  : '';
     const issue = Error(
       id +
         ' · ' +
@@ -202,6 +208,9 @@ function localPose(wx, loaders = split) {
       '-' +
       name +
       '.onnx';
+    // Use the packaged CPU kernels first. They consume model bytes directly,
+    // without creating the native session that can fail with WeChat 2004001.
+    let buffer = portableAvailable() ? new Uint8Array(model.size) : null;
     let size = 0,
       part = 0,
       step = '1';
@@ -220,7 +229,8 @@ function localPose(wx, loaders = split) {
         const expected = part === 1 ? Math.ceil(model.size / 2) : Math.floor(model.size / 2);
         if (data?.byteLength !== expected) throw Error('模型分片长度不符');
         step = '3.' + part;
-        if (size === 0) {
+        if (buffer) buffer.set(new Uint8Array(data), size);
+        else if (size === 0) {
           paths.push(path);
           files.writeFileSync(path, data);
         } else files.appendFileSync(path, data);
@@ -228,8 +238,29 @@ function localPose(wx, loaders = split) {
       }
       check();
       step = '4';
-      if (size !== model.size || (files.statSync && files.statSync(path).size !== model.size))
+      if (size !== model.size || (!buffer && files.statSync && files.statSync(path).size !== model.size))
         throw Error('模型长度不符');
+      if (buffer) {
+        step = '8';
+        notify(label + ' · 加载本机计算模块');
+        try {
+          const runner = await require('./portable').open(name, buffer.buffer);
+          if (closed) {
+            runner.destroy();
+            check();
+          }
+          sessions[name] = runner;
+          return;
+        } catch (e) {
+          check();
+          if (typeof wx.createInferenceSession !== 'function') throw e;
+          step = '3';
+          paths.push(path);
+          files.writeFileSync(path, buffer.buffer);
+          buffer = null;
+          if (files.statSync && files.statSync(path).size !== model.size) throw Error('模型长度不符');
+        }
+      }
       notify(label + ' · 启动引擎');
       step = '5';
       const session = wx.createInferenceSession({
@@ -269,6 +300,7 @@ function localPose(wx, loaders = split) {
       try {
         session.destroy();
       } catch {}
+    for (const key of Object.keys(sessions)) delete sessions[key];
     for (const path of paths)
       try {
         files.unlinkSync(path);
@@ -291,6 +323,10 @@ function localPose(wx, loaders = split) {
         });
       return starting;
     },
+    engine() {
+      const kind = Object.values(sessions).map((s) => s.file || 'native');
+      return kind.includes('scalar') ? '通用计算' : kind.includes('simd') ? '并行计算' : '微信推理';
+    },
     async verify(notify) {
       for (const name of ['person', 'pose']) {
         check();
@@ -299,7 +335,14 @@ function localPose(wx, loaders = split) {
           const data = new Float32Array(models[name].shape.reduce((a, b) => a * b)).buffer;
           const out = await infer(name, data);
           for (const n of name === 'person' ? [2254, 27048] : [1, 195]) {
-            if (!dataFor(out, n).every(Number.isFinite)) throw Error('无效结果');
+            const values = dataFor(out, n);
+            if (!values.every(Number.isFinite)) throw Error('无效结果');
+            // Compare a deterministic FP32 activation from each head against
+            // ONNX Runtime CPU. An all-zero output is not a passing self-test.
+            if (sessions[name].file) {
+              const reference = { 2254: -216.066803, 27048: -12.928257, 195: 122.014008, 1: 0 };
+              if (Math.abs(values[0] - reference[n]) > 0.05) throw Error('自检结果异常');
+            }
           }
         } catch (e) {
           check();
@@ -309,6 +352,11 @@ function localPose(wx, loaders = split) {
     },
     async detect(image) {
       const { width, height } = image;
+      // Yield between frames even when the graph runner finishes synchronously.
+      if (sessions.person?.file || sessions.pose?.file) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        check();
+      }
       const boxes = await infer('person', sample(image));
       const roi = region(boxes, width, height);
       if (!roi) return null;

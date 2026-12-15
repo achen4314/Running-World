@@ -15,3 +15,4 @@ miniprogram/art/
 tools/wechat/models/.cache/
 miniprogram/person[12]/
 miniprogram/pose[12]/
+miniprogram/kernels/

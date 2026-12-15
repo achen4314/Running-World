@@ -331,8 +331,8 @@ Component({
         this.videoJob = vision.checkLocal(wx, (text) => {
           if (current()) this.setData({ stage: text });
         });
-        await this.videoJob.run();
-        if (current()) this.setData({ checkStatus: '已通过 · 两个模型均能加载和运行。' });
+        const engine = await this.videoJob.run();
+        if (current()) this.setData({ checkStatus: '已通过 · ' + engine + '，两项运算正常。' });
       } catch (e) {
         if (current())
           this.setData({
@@ -388,6 +388,7 @@ Component({
         );
         result.report.method = meta.local33 ? 'local33' : 'visionkit';
         result.report.coverage = coverage;
+        if (meta.engine) result.report.engine = meta.engine;
         if (meta.compatible) result.report.converted = true;
         this.videoFile = null;
         this.setData({ clip: file.tempFilePath });

@@ -148,7 +148,7 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
         if (reason?.code === 'multiple')
           return finish(reject, failure('multiple', '画面中有多人，请使用单人视频'));
         if (code === 'load_model') {
-          const safeStep = /^[DP][1-7](?:\.[12])?$/.test(reason?.modelStep);
+          const safeStep = /^[DP][1-8](?:\.[12])?$/.test(reason?.modelStep);
           return finish(
             reject,
             failure(code, safeStep ? reason.message : '未能启动本机识别，请先运行设备自检'),
@@ -478,7 +478,7 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
     stage(100, '正在生成报告');
     return {
       frames,
-      meta: { aspect, compatible: !!opened.compatible, local33: !!model },
+      meta: { aspect, compatible: !!opened.compatible, local33: !!model, engine: model?.engine?.() },
       coverage: Math.round((frames.length * 100) / attempts),
     };
   }
@@ -508,6 +508,7 @@ function checkLocal(wx, progress) {
           timer = setTimeout(() => reject(failure('check_timeout', '自检超时，请检查网络后重试')), 60000);
         });
         await Promise.race([runner.start(progress).then(() => runner.verify(progress)), cutoff]);
+        return runner.engine();
       } finally {
         done();
       }

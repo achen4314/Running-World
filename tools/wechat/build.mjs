@@ -5,6 +5,16 @@ import { packModels } from './models/pack.mjs';
 process.chdir(fileURLToPath(new URL('../../', import.meta.url)));
 const root = 'miniprogram';
 packModels(root);
+fs.mkdirSync(root + '/kernels', { recursive: true });
+for (const variant of ['scalar', 'simd']) {
+  const bytes = Buffer.from(
+    fs.readFileSync('tools/wechat/models/runtime/' + variant + '.base64', 'utf8'),
+    'base64',
+  );
+  const mod = new WebAssembly.Module(bytes);
+  if (WebAssembly.Module.imports(mod).length) throw Error('Unexpected WASM dependency');
+  fs.writeFileSync(root + '/kernels/' + variant + '.wasm', bytes);
+}
 await build({
   absWorkingDir: process.cwd(),
   entryPoints: [root + '/entry.js'],
