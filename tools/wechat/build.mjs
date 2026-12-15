@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { packModels } from './models/pack.mjs';
 process.chdir(fileURLToPath(new URL('../../', import.meta.url)));
 const root = 'miniprogram';
+packModels(root);
 await build({
   absWorkingDir: process.cwd(),
   entryPoints: [root + '/entry.js'],

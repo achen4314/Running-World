@@ -3,17 +3,26 @@
 // Do not fill unobserved hand, mouth, eye or depth landmarks by interpolation.
 const joint = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, null, null, 31, 32, 29, 30];
 const unsupported = '当前微信或设备不支持本地人体检测，请使用动捕文件';
+function supportsLocal(wx) {
+  return (
+    typeof wx.createInferenceSession === 'function' &&
+    typeof require === 'function' &&
+    require('./local-pose').supported(wx)
+  );
+}
 function available(wx) {
   return (
     (typeof wx.chooseMedia === 'function' || typeof wx.chooseVideo === 'function') &&
-    ['getVideoInfo', 'createVideoDecoder', 'createVKSession'].every((k) => typeof wx[k] === 'function')
+    ['getVideoInfo', 'createVideoDecoder'].every((k) => typeof wx[k] === 'function') &&
+    (typeof wx.createVKSession === 'function' || supportsLocal(wx))
   );
 }
 function landmarks(anchors, id) {
   if (!Array.isArray(anchors) || !anchors.length) return null;
   if (anchors.length !== 1) throw Error('画面中有多人，请使用单人视频');
   const { points, confidence, score } = anchors[0];
-  if (points?.length !== 23 || confidence?.length !== 23) throw Error('当前设备的人体关键点格式不兼容');
+  if (points?.length !== 23 || confidence?.length !== 23)
+    throw failure('format', '当前设备的人体关键点格式不兼容');
   if (!Number.isFinite(score) || score < 0.6) return null;
   const lm = Array(33).fill(null);
   joint.forEach((index, i) => {
@@ -23,7 +32,10 @@ function landmarks(anchors, id) {
     if (p && [p.x, p.y, v].every((x) => Number.isFinite(x) && x >= 0 && x <= 1) && v > 0.3)
       lm[index] = [p.x, p.y, 0, v];
   });
-  if (![11, 12, 23, 24].every((i) => lm[i])) return null;
+  return usable(lm, id);
+}
+function usable(lm, id) {
+  if (!lm || ![11, 12, 23, 24].every((i) => lm[i])) return null;
   const arms = [
     'press',
     'curl',
@@ -94,7 +106,17 @@ function failure(code, message, reason) {
   return error;
 }
 const cancelled = () => failure('cancelled', '已取消识别');
-function videoTask(wx, file, id, progress = () => {}) {
+function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
+  const canSwitch = supportsLocal(wx);
+  let model = null;
+  let phase = '',
+    reason = '',
+    seen = 0,
+    valid = 0;
+  const diagnostic = () =>
+    [model ? '33点' : '微信', phase, reason ? '已切换引擎' : '', seen + ' 帧已读', valid + ' 帧有效']
+      .filter(Boolean)
+      .join(' · ');
   let closed = false,
     pending,
     decoder,
@@ -104,6 +126,7 @@ function videoTask(wx, file, id, progress = () => {}) {
     singleImageMode = false;
   function stage(value, text) {
     if (closed) throw cancelled();
+    phase = text;
     percent = Math.max(percent, value);
     progress(percent, text);
     if (closed) throw cancelled();
@@ -121,7 +144,18 @@ function videoTask(wx, file, id, progress = () => {}) {
       };
       const cancel = () => finish(reject, cancelled());
       const success = (value) => finish(resolve, value);
-      const fail = (reason) => finish(reject, failure(code, title + '失败', reason));
+      const fail = (reason) => {
+        if (reason?.code === 'multiple')
+          return finish(reject, failure('multiple', '画面中有多人，请使用单人视频'));
+        if (code === 'load_model') {
+          const safeStep = /^[DP][1-7](?:\.[12])?$/.test(reason?.modelStep);
+          return finish(
+            reject,
+            failure(code, safeStep ? reason.message : '未能启动本机识别，请先运行设备自检'),
+          );
+        }
+        return finish(reject, failure(code, title + '失败', reason));
+      };
       pending = cancel;
       const timer = setTimeout(() => finish(reject, failure(code + '_timeout', title + '超时')), ms);
       try {
@@ -171,6 +205,7 @@ function videoTask(wx, file, id, progress = () => {}) {
     if (pending) pending();
     releaseSession();
     releaseDecoder();
+    model?.dispose();
   }
 
   async function startSession() {
@@ -207,22 +242,28 @@ function videoTask(wx, file, id, progress = () => {}) {
     const detect = () => {
       if (closed) throw cancelled();
       const state = detector;
-      return wait('detect', first ? '识别首帧人体' : '识别人体', first ? 12000 : 5000, (done) => {
-        state.resolve = done;
-        return state.api.detectBody({
-          ...input,
-          frameBuffer: singleImageMode ? input.frameBuffer : input.frameBuffer.slice(0),
-          scoreThreshold: 0.6,
-          sourceType: singleImageMode ? 1 : 0,
-        });
-      }).finally(() => {
+      return wait(
+        'detect',
+        first ? '识别首帧人体' : '识别人体',
+        first && !canSwitch ? 12000 : 5000,
+        (done) => {
+          state.resolve = done;
+          return state.api.detectBody({
+            ...input,
+            frameBuffer: singleImageMode ? input.frameBuffer : input.frameBuffer.slice(0),
+            scoreThreshold: 0.6,
+            sourceType: singleImageMode ? 1 : 0,
+          });
+        },
+      ).finally(() => {
         state.resolve = null;
       });
     };
     try {
       return await detect();
     } catch (err) {
-      if (closed || singleImageMode || !['detect', 'detect_timeout'].includes(err.code)) throw err;
+      if (closed || canSwitch || singleImageMode || !['detect', 'detect_timeout'].includes(err.code))
+        throw err;
       await restartSession();
       stage(6, '正在用兼容模式识别同一帧');
       return detect();
@@ -335,12 +376,48 @@ function videoTask(wx, file, id, progress = () => {}) {
     const src = file?.tempFilePath;
     if (!src) throw failure('path', '未能读取视频');
     const original = await readableInfo(src);
-    try {
-      await startSession();
-    } catch (err) {
-      if (closed || !['init_timeout', 'init'].includes(err.code)) throw err;
-      await restartSession();
+    if (preferLocal || typeof wx.createVKSession !== 'function') {
+      if (!canSwitch) throw failure('unsupported', unsupported);
+      return usingLocal(src, original);
     }
+    try {
+      try {
+        await startSession();
+      } catch (err) {
+        if (closed || canSwitch || !['init_timeout', 'init'].includes(err.code)) throw err;
+        await restartSession();
+      }
+      return await analyze(src, original);
+    } catch (err) {
+      // Do not retry a rejected permission, multiple people or an invalid
+      // video clock. A backend change always restarts at the first frame.
+      if (
+        closed ||
+        !canSwitch ||
+        !['detect', 'detect_timeout', 'init', 'init_timeout', 'unsupported', 'format', 'no_pose'].includes(
+          err.code,
+        )
+      )
+        throw err;
+      reason = err.code;
+      releaseSession();
+      releaseDecoder();
+      return usingLocal(src, original);
+    }
+  }
+
+  async function usingLocal(src, original) {
+    seen = valid = 0;
+    percent = 0;
+    stage(2, reason ? '微信识别未完成，正在切换 33 点' : '准备本机 33 点识别');
+    await wait('load_model', '加载备用模型', 60000, (done, fail) => {
+      model = require('./local-pose').localPose(wx);
+      return model.start((label) => stage(3, label)).then(done, fail);
+    });
+    return analyze(src, original);
+  }
+
+  async function analyze(src, original) {
     const opened = await firstFrame(src, original);
     const { info } = opened;
     const { fps, duration } = info;
@@ -352,7 +429,7 @@ function videoTask(wx, file, id, progress = () => {}) {
       startPts,
       lastPts,
       aspect;
-    stage(5, '正在识别视频首帧');
+    stage(5, model ? '33 点 · 正在识别视频首帧' : '正在识别视频首帧');
     for (let f = opened.frame; f; f = await nextFrame(index, expected)) {
       if (closed) throw cancelled();
       const pts = f.pkPts;
@@ -365,18 +442,32 @@ function videoTask(wx, file, id, progress = () => {}) {
       const input = image(f, info);
       if (aspect && aspect !== input.width / input.height) throw Error('视频方向改变，请使用固定机位');
       aspect = input.width / input.height;
-      const anchors = await identify(input, attempts === 0);
+      seen = index;
+      const lm = model
+        ? usable(
+            await wait('local_detect', '本机 33 点识别', attempts ? 8000 : 15000, (done, fail) =>
+              model.detect(input).then(done, fail),
+            ),
+            id,
+          )
+        : landmarks(await identify(input, attempts === 0), id);
       attempts++;
-      const lm = landmarks(anchors, id);
-      if (lm) frames.push({ t: pts - startPts, lm });
+      if (lm) {
+        frames.push({ t: pts - startPts, lm });
+        valid = frames.length;
+      }
       const next = Math.min(99, 6 + Math.floor((index * 93) / expected));
-      if (attempts === 1 || next >= percent + 2) stage(next, '正在分析动作');
+      if (attempts === 1 || next >= percent + 2)
+        stage(next, (model ? '33 点' : '微信识别') + ' · 有效 ' + valid + '/' + attempts + ' 帧');
     }
     if (closed) throw cancelled();
-    if (frames.length < 20 || frames.length / attempts < 0.7)
-      throw Error('可见帧不足，请让全身和关节清晰入镜');
     if (Math.abs(index - expected) > Math.max(2, expected * 0.06))
       throw Error('解码帧数与视频时长不符，请更换原速视频');
+    if (frames.length < 20 || frames.length / attempts < 0.7)
+      throw failure(
+        !frames.length ? 'no_pose' : 'quality',
+        '可见帧不足（' + frames.length + '/' + attempts + '），请保持单人全身和脚部清晰入镜',
+      );
     // Normalize original codec timestamps to ms, never use inference time.
     const ms = ((index - 1) * 1000) / fps / (lastPts - startPts);
     for (let i = 0; i < frames.length; i++) {
@@ -387,7 +478,7 @@ function videoTask(wx, file, id, progress = () => {}) {
     stage(100, '正在生成报告');
     return {
       frames,
-      meta: { aspect, compatible: !!opened.compatible },
+      meta: { aspect, compatible: !!opened.compatible, local33: !!model },
       coverage: Math.round((frames.length * 100) / attempts),
     };
   }
@@ -396,7 +487,35 @@ function videoTask(wx, file, id, progress = () => {}) {
       if (!result) result = read().finally(dispose);
       return result;
     },
+    diagnostic,
     cancel: dispose,
   };
 }
-module.exports = { available, videoTask, landmarks, image, unsupported };
+// Smoke test for the two real model sessions. It uses zero-valued tensors,
+// never opens the album or camera, and cannot create a training report.
+function checkLocal(wx, progress) {
+  let timer, runner, stop;
+  const done = () => {
+    clearTimeout(timer);
+    runner?.dispose();
+  };
+  return {
+    async run() {
+      try {
+        runner = require('./local-pose').localPose(wx);
+        const cutoff = new Promise((_, reject) => {
+          stop = () => reject(cancelled());
+          timer = setTimeout(() => reject(failure('check_timeout', '自检超时，请检查网络后重试')), 60000);
+        });
+        await Promise.race([runner.start(progress).then(() => runner.verify(progress)), cutoff]);
+      } finally {
+        done();
+      }
+    },
+    cancel() {
+      stop?.();
+      done();
+    },
+  };
+}
+module.exports = { checkLocal, supportsLocal, available, videoTask, landmarks, image, unsupported };

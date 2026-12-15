@@ -12,3 +12,6 @@ miniprogram/engine.js
 miniprogram/shards.js
 miniprogram/project.private.config.json
 miniprogram/art/
+tools/wechat/models/.cache/
+miniprogram/person[12]/
+miniprogram/pose[12]/

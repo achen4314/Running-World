@@ -1,5 +1,5 @@
 <view class="motion">
-  <view class="label">动作实验室<text class="small">跑姿 + 25 项测试</text></view>
+  <view class="label">动作实验室<text class="small">4.1.2 · 跑姿 + 25 项测试</text></view>
   <picker range="{{options}}" value="{{testIndex}}" bindchange="project" disabled="{{loading}}">
     <view class="pick"><text>{{option.name}}</text><text>切换项目　⌄</text></view>
   </picker>
@@ -26,13 +26,19 @@
       <label class="param">身高 cm<input class="entry" type="number" maxlength="3" value="{{height}}" data-field="height" bindinput="field" disabled="{{loading}}"/></label>
       <picker class="param" wx:if="{{!testIndex}}" range="{{views}}" value="{{viewIndex}}" bindchange="view" disabled="{{loading}}">机位<view class="entry">{{views[viewIndex]}}⌄</view></picker>
     </view>
-    <view wx:if="{{detecting||choosing}}" class="status">
+    <block wx:if="{{hasLocal && !loading}}">
+      <view class="play"><text class="name">优先用本机 33 点识别</text><switch color="#507b25" checked="{{preferLocal}}" bindchange="localMode"/></view>
+      <view class="help">{{preferLocal?'直接使用备用模型':'微信识别失败时自动切换'}}，首次加载约 6 MB。</view>
+    </block>
+    <view wx:if="{{hasLocal&&!loading}}" class="play"><text class="small">{{checkStatus||'不用选片，先检查本机推理能力'}}</text><button class="compact alt" bindtap="checkDevice">设备自检</button></view>
+    <view wx:if="{{detecting||choosing||checking}}" class="status">
       <view class="play"><text class="name">{{stage}}</text><text wx:if="{{detecting}}" class="number">{{percent}}%</text></view>
       <progress wx:if="{{detecting}}" percent="{{percent}}" activeColor="#384470" backgroundColor="#d6cdb4" stroke-width="5"/>
-      <button class="btn cancel" bindtap="cancelVideo">{{importing?'取消导入':choosing?'取消选片':'取消识别'}}</button>
+      <button class="btn cancel" bindtap="cancelVideo">{{checking?'取消自检':importing?'取消导入':choosing?'取消选片':'取消识别'}}</button>
     </view>
     <block wx:else>
     <view class="issue" wx:if="{{error}}">{{error}}</view>
+    <view class="small" wx:if="{{error&&diagnostic}}">{{diagnostic}}</view>
     <button class="btn green again" wx:if="{{canRetry}}" disabled="{{loading}}" bindtap="retryVideo">重试此视频</button>
     <button class="btn again" wx:if="{{altPicker}}" disabled="{{loading}}" data-from="compat" bindtap="chooseVideo">兼容选片</button>
     <view class="play">

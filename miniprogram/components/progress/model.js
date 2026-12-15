@@ -12,6 +12,7 @@ const chartKeys = [
 const views = { frontal: '正面', sagittal: '侧面', oblique: '斜向' };
 const methods = {
   pose: '姿态分析',
+  local33: '本机 33 点',
   visionkit: '微信视频识别',
   manual: '手动标记',
   web: '网页分析',
@@ -36,7 +37,7 @@ const amount = (n) => (Number.isFinite(n) && n > 0 ? n : 0);
 const display = (n) => String(Number(n.toFixed(2)));
 const measured = (r) =>
   r &&
-  !['demo', 'sample', 'example'].includes(r.source) &&
+  !['demo', 'sample', 'example', 'synthetic'].includes(r.source) &&
   !String(r.id).startsWith('demo:') &&
   r.valid !== false &&
   r.quality?.sufficient !== false &&
@@ -247,4 +248,4 @@ function trend(model, groupKey, metricKey, offset, index) {
               : 'test',
   };
 }
-module.exports = { progress, summary, trend, chartKeys, ranges };
+module.exports = { progress, summary, trend, chartKeys, ranges, methodLabels: methods };

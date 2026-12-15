@@ -599,3 +599,31 @@ test('a chart replacement or deletion awaiting confirmation cannot cross a chang
     }
   }
 });
+
+test('P01 and T33 separate local 33-point video, VisionKit, imported and manual scores', () => {
+  const day = '2025-03-01',
+    current = { day, source: 'import', kind: 'run', type: 'run', method: 'local33', score: 88 };
+  const state = {
+    reports: [
+      current,
+      { ...current, score: 91, method: 'visionkit' },
+      { ...current, method: 'pose', score: 77 },
+      { ...current, day: '2025-01-01', score: 42 },
+      { ...current, source: 'demo', score: 100 },
+      { ...current, source: 'synthetic', score: 99 },
+      { ...current, id: 'demo:running', score: 100 },
+      { ...current, quality: { sufficient: false }, score: 90 },
+    ],
+    labScores: { [day]: [54] },
+  };
+  for (const id of ['P01', 'T33']) {
+    const rows = M.panels(id, state, [], day);
+    assert.equal(rows.length, 4);
+    const local = rows.find((p) => p.title.includes('本机 33 点'));
+    assert.equal(local.data[0][1], 88);
+    if (id === 'T33') assert.equal(local.data[0][2], 42);
+    assert.equal(rows.find((p) => p.title.includes('微信视频')).data[0][1], 91);
+    assert.equal(rows.find((p) => p.title.includes('动捕导入')).data[0][1], 77);
+    assert.equal(rows.find((p) => p.title.includes('手动评分')).data[0][1], 54);
+  }
+});

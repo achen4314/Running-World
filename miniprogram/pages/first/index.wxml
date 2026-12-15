@@ -118,7 +118,7 @@
   <block wx:elif="{{tab==='me'}}">
    <view class="actions"><button class="game" data-to="compare" bindtap="goTo">两次对比</button><button class="game" data-to="backup" bindtap="goTo">备份恢复</button></view>
    <view class="title">分析历史 · {{reports.length}}</view>
-   <button class="task" wx:for="{{reports}}" wx:key="id" data-i="{{index}}" bindtap="viewReport"><text class="move">{{item.label}}</text>{{reportDates[index]}}　›</button>
+   <button class="task" wx:for="{{reports}}" wx:key="id" data-i="{{index}}" bindtap="viewReport"><view class="wide">{{item.label}}<view class="muted">{{methodLabels[item.method]||'未标明方式'}} · {{reportDates[index]}}</view></view>›</button>
    <button class="game" wx:if="{{!reports.length}}" data-to="test" bindtap="goTo">开始动作测试</button>
    <view class="title">训练记录</view><view wx:if="{{!logs.length}}" class="note">完成第一组后，在这里回看。</view>
    <view class="task" wx:for="{{logs}}" wx:key="id"><view class="wide">{{item.name}}<view class="muted">{{item.text}}</view></view><button class="link" bindtap="remove" data-id="{{item.id}}">删除</button></view>
@@ -128,7 +128,7 @@
     <view class="poster body coach">
      <view class="between"><view class="big">{{report?report.label:'还没有实测报告'}}</view><image class="heroicon" src="/art/report.png"/></view>
      <block wx:if="{{report}}">
-      <view class="muted">{{report.day}} · {{report.method==='visionkit'?'微信视频识别':report.method==='manual'?'手动标记':report.method==='plate'?'杠铃片追踪':'动捕分析'}}</view>
+      <view class="muted">{{report.day}} · {{methodLabels[report.method]||'未标明方式'}}</view>
       <view class="task" wx:for="{{report.metrics}}" wx:key="index">{{item.label}}<text>{{item.value}} {{item.unit}}</text></view>
       <view class="task" wx:for="{{report.reps}}" wx:key="index">第 {{item.index}} 次　{{item.cm}} cm<text>{{item.speed}} m/s</text></view>
       <view class="between"><button class="link" bindtap="repeatTest">按同一项目复测　›</button><button class="link" bindtap="deleteReport">删除报告</button></view>
@@ -140,10 +140,10 @@
   <block wx:elif="{{tab==='compare'}}">
    <view class="title">两次对比</view>
    <view class="note">选择两份同动作、机位和采集方式的实测报告。变化量为 A 减 B。</view>
-   <view wx:if="{{summary}}" class="poster body"><view class="name">{{summary.label}}</view><view class="note">A　{{summary.a}}　/　B　{{summary.b}}</view>
+   <view wx:if="{{summary}}" class="poster body"><view class="name">{{summary.label}} · {{methodLabels[summary.method]||'未标明方式'}}</view><view class="note">A　{{summary.a}}　/　B　{{summary.b}}</view>
     <view wx:for="{{summary.metrics}}" wx:key="index" class="task"><text>{{item.label}}</text>{{item.value}} / {{item.previous}}　{{item.delta}} {{item.unit}}</view>
    </view>
-   <view class="task" wx:for="{{reports}}" wx:key="id"><text class="move">{{item.label}} · {{reportDates[index]}}</text><button data-side="leftIndex" data-i="{{index}}" bindtap="comparePick" class="chip {{leftIndex===index?'on':''}}">A</button><button data-side="rightIndex" data-i="{{index}}" bindtap="comparePick" class="chip {{rightIndex===index?'on':''}}">B</button></view>
+   <view class="task" wx:for="{{reports}}" wx:key="id"><view class="wide">{{item.label}}<view class="muted">{{methodLabels[item.method]||'未标明方式'}} · {{reportDates[index]}}</view></view><button data-side="leftIndex" data-i="{{index}}" bindtap="comparePick" class="chip {{leftIndex===index?'on':''}}">A</button><button data-side="rightIndex" data-i="{{index}}" bindtap="comparePick" class="chip {{rightIndex===index?'on':''}}">B</button></view>
    <button class="game" data-to="test" bindtap="goTo">新增测试</button>
   </block>
 </view>

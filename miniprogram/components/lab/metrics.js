@@ -7,7 +7,15 @@ const axes = ['跑姿', '平衡', '深蹲', '俯卧撑', '引体', '提踵', '�
 const axisKeys = ['run', 'balance', 'squat', 'pushup', 'pullup', 'calf', 'posture', 'situp'];
 function eligibleReports(state) {
   return (state.reports || []).filter(
-    (r) => r && !['demo', 'sample', 'synthetic'].includes(r.source) && /^\d{4}-\d{2}-\d{2}$/.test(r.day),
+    (r) =>
+      r &&
+      !['demo', 'sample', 'synthetic', 'example'].includes(r.source) &&
+      !String(r.id).startsWith('demo:') &&
+      r.valid !== false &&
+      r.result?.valid !== false &&
+      r.quality?.sufficient !== false &&
+      r.result?.quality?.sufficient !== false &&
+      /^\d{4}-\d{2}-\d{2}$/.test(r.day),
   );
 }
 function captures(state, key, day) {
@@ -203,6 +211,7 @@ function panels(id, state, rows, today = E.localDay(Date.now())) {
   const trend = E.loadTrend(s.effort || {});
   if (id === 'P01' || id === 'T33') {
     for (const [source, title] of [
+      [importScores(s, 'local33'), '本机 33 点'],
       [importScores(s, 'visionkit'), '微信视频'],
       [importScores(s, 'pose'), '动捕导入'],
       [s.labScores, '手动评分'],

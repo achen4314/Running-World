@@ -22,8 +22,13 @@ function projection(rect, w, h) {
   };
 }
 
-// The website detector uses only green-channel contrast. Keep a reusable,
-// isotropically resized analysis buffer and sparse border samples for shake.
+// The shared ring detector reads byte 1 of each RGBA pixel. Choose its source
+// channel on the first lock only, then reuse the same plane throughout the set.
+// Isotropic resizing preserves the ratio between diameter and vertical travel.
+const rays = Array.from({ length: 32 }, (_, i) => [
+  Math.cos((i * Math.PI) / 16),
+  Math.sin((i * Math.PI) / 16),
+]);
 function capture(width, height) {
   if (
     !Number.isInteger(width) ||
@@ -38,29 +43,91 @@ function capture(width, height) {
   const pixels = { width: w, height: h, data: new Uint8Array(4 * w * h) };
   const map = new Uint32Array(w * h);
   for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) map[y * w + x] = 4 * (Math.floor(y * k) * width + Math.floor(x * k)) + 1;
+    for (let x = 0; x < w; x++) map[y * w + x] = 4 * (Math.floor(y * k) * width + Math.floor(x * k));
   const border = [];
   for (let y = 0; y < h; y += 4)
     for (let x = 0; x < w; x += 4)
-      if (x < w * 0.09 || x > w * 0.91 || y < h * 0.09 || y > h * 0.91) border.push(4 * (y * w + x) + 1);
+      if (x < w * 0.09 || x > w * 0.91 || y < h * 0.09 || y > h * 0.91) border.push(map[y * w + x]);
+  const edgeSamples = new Uint8Array(border.length);
   let seen = false;
+  let channel = 1;
+  function project(rgba, ch) {
+    for (let i = 0; i < map.length; i++) pixels.data[4 * i + 1] = rgba[map[i] + ch];
+  }
+  // The strongest ring in all three channels may be a bright metal hub.
+  // Probe only larger radii at the already confirmed centre. Re-use the
+  // shared detector for final edge refinement and all subsequent tracking.
+  function outerRing(hit) {
+    const { x, y, r } = hit;
+    const max = Math.floor(Math.min(x - 3, y - 3, w - x - 4, h - y - 4, Math.min(w, h) * 0.39));
+    const at = (a, b, d) => pixels.data[4 * (Math.round(y + b * d) * w + Math.round(x + a * d)) + 1];
+    for (let radius = max; radius >= r + 4; radius--) {
+      let agree = 0;
+      for (const [a, b] of rays) {
+        const diff = at(a, b, radius + 2) - at(a, b, radius - 2);
+        if (Math.abs(diff) > 24) agree += Math.sign(diff);
+      }
+      if (Math.abs(agree) < 24) continue;
+      const outer = detectPlate(pixels, { x, y, r: radius });
+      if (
+        outer &&
+        outer.edgeRadius > r + 3 &&
+        Math.hypot(outer.x - x, outer.y - y) <= Math.max(3, r * 0.12)
+      ) {
+        return { ...outer, r: outer.edgeRadius };
+      }
+    }
+    return hit;
+  }
+  function find(frame, seed) {
+    const rgba = new Uint8Array(frame.data);
+    if (seed.r) {
+      project(rgba, channel);
+      return detectPlate(pixels, seed);
+    }
+    let chosen = null;
+    // A shiny hub may itself be circular. Prefer the larger *concentric*
+    // boundary. A nearby unrelated circle cannot replace the first match.
+    for (const ch of [1, 0, 2]) {
+      project(rgba, ch);
+      let hit = detectPlate(pixels, seed);
+      if (!hit || !Number.isFinite(hit.r) || hit.r < 12) continue;
+      hit = outerRing(hit);
+      if (
+        chosen &&
+        (hit.r <= chosen.r + 1 ||
+          Math.hypot(hit.x - chosen.x, hit.y - chosen.y) > Math.max(3, chosen.r * 0.12))
+      )
+        continue;
+      chosen = hit;
+      channel = ch;
+    }
+    return chosen;
+  }
   return {
     w,
     h,
-    pixels,
+    find,
     read(frame) {
       if (frame.width !== width || frame.height !== height) throw Error('取景方向改变，请重新打开相机');
       if (!frame.data || frame.data.byteLength !== width * height * 4) throw Error('相机帧不完整，请重试');
       const rgba = new Uint8Array(frame.data);
+      // Check shake independently of the active tracking channel. Changing
+      // the channel at lock time must not look like movement on the next frame.
       let moved = 0,
-        sum = 0;
-      for (const i of border) if (Math.abs(pixels.data[i] - rgba[map[(i - 1) / 4]]) > 36) moved++;
-      for (let i = 0; i < map.length; i++) {
-        const value = rgba[map[i]];
-        pixels.data[4 * i + 1] = value;
-        sum += value;
+        sum = 0,
+        count = 0;
+      const luma = (i) => (77 * rgba[i] + 150 * rgba[i + 1] + 29 * rgba[i + 2]) >> 8;
+      for (let n = 0; n < border.length; n++) {
+        const v = luma(border[n]);
+        if (Math.abs(edgeSamples[n] - v) > 36) moved++;
+        edgeSamples[n] = v;
       }
-      const light = sum / map.length,
+      for (let i = 0; i < map.length; i += 7) {
+        sum += luma(map[i]);
+        count++;
+      }
+      const light = sum / count,
         shake = seen && moved / border.length > 0.22;
       seen = true;
       return shake
@@ -95,10 +162,15 @@ function tracker(first, cm) {
   function step(frame, now) {
     const recording = started !== null;
     let problem = image.read(frame);
-    if (last !== null && (now <= last || now - last > 100)) problem = gap;
+    // A first lock scans several channels. Start the stability clock again
+    // after a slow calibration frame; never forgive a gap during acquisition.
+    if (last !== null && (now <= last || now - last > 100)) {
+      if (!recording && deadline === null && locked === 1 && now > last) locked = 0;
+      else problem = gap;
+    }
     last = now;
     if (!problem && seed) {
-      const hit = detectPlate(image.pixels, seed);
+      const hit = image.find(frame, seed);
       if (!hit || hit.r < 12 || Math.abs(hit.edgeRadius / hit.r - 1) > 0.08) problem = lost;
       else {
         if (!locked) lockAt = now;
@@ -115,7 +187,12 @@ function tracker(first, cm) {
     if (!recording) {
       ready = locked > 1 && now - lockAt >= 600 && fps >= 20;
       if (!ready) deadline = null;
-      if (deadline !== null && now >= deadline) started = now;
+      if (deadline !== null && now >= deadline) {
+        started = now;
+        // Show the first recorded frame even if the last countdown repaint
+        // was less than 125 ms ago. Keep timing tied to this frame's arrival.
+        lastUpdate = -Infinity;
+      }
     }
     if (started !== null) {
       const elapsed = now - started;

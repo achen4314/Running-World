@@ -1240,3 +1240,45 @@ test('an offline sign-out immediately drops account state and private exercise d
   assert.equal(app.page.data.question, '');
   await done;
 });
+
+test('local 33-point report history, coach and comparisons preserve the measurement method', () => {
+  const row = (id, method, value, at) => ({
+    id,
+    method,
+    source: 'import',
+    type: 'run',
+    kind: 'run',
+    view: 'sagittal',
+    day: '2026-12-15',
+    label: '跑姿分析',
+    at,
+    coverage: 86,
+    metrics: [{ label: '步频', value, unit: '步/分' }],
+  });
+  const reports = [
+    row('a', 'local33', 173, 4000),
+    row('b', 'visionkit', 145, 3000),
+    row('c', 'pose', 137, 2000),
+    row('d', 'local33', 170, 1000),
+  ];
+  const { page, platform } = createApp({ ...blank(), reports });
+  assert.equal(page.data.methodLabels.local33, '本机 33 点');
+  assert.notEqual(page.data.methodLabels.local33, page.data.methodLabels.visionkit);
+  assert.equal(page.data.summary.method, 'local33');
+  assert.equal(page.data.summary.metrics[0].delta, '+3');
+  page.viewReport(event({ i: 0 }));
+  page.visit('compare');
+  assert.equal(page.data.rightIndex, 3);
+  page.comparePick(event({ side: 'rightIndex', i: 1 }));
+  assert.equal(page.data.summary, null);
+  assert.match(platform.notices.at(-1), /采集方法/);
+  page.comparePick(event({ side: 'rightIndex', i: 3 }));
+  assert.equal(page.data.summary.metrics[0].delta, '+3');
+  page.ask(event({ q: '我的步频变化' }));
+  assert.match(page.data.reply, /173\.0.*增加 3\.0/);
+  page.ask(event({ q: '最近视频可见率' }));
+  assert.match(page.data.reply, /86%/);
+  const template = fs.readFileSync(main.replace(/\.js$/, '.wxml'), 'utf8');
+  assert.equal(template.match(/methodLabels\[item.method\]/g)?.length, 2);
+  assert.match(template, /methodLabels\[report.method\]/);
+});

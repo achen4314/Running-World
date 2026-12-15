@@ -224,3 +224,19 @@ test('live barbell and manual speed results have independent charts and return t
   s.chooseGroup(event({}, 1));
   assert.equal(s.data.comparison.next, 'tips');
 });
+
+test('local 33-point trends show a distinct method and never use VisionKit or pose scores as baseline', () => {
+  const scores = [
+    run(-3, 61, { method: 'local33' }),
+    run(-2, 90, { method: 'visionkit' }),
+    run(-1, 75),
+    run(0, 70, { method: 'local33' }),
+    run(0, 98, { method: 'local33', source: 'synthetic' }),
+  ];
+  const m = model.progress({ reports: scores }, 7);
+  assert.equal(m.groups.length, 3);
+  const local = m.groups.find((g) => g.method === 'local33');
+  assert.match(local.name, /本机 33 点/);
+  const t = model.trend(m, local.key);
+  assert.deepEqual([t.baseline, t.latest, t.change, t.count, t.next], ['61', '70', '+9', 2, 'run']);
+});

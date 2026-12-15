@@ -1,1 +1,40 @@
-{"pages":["pages/first/index"],"window":{"navigationStyle":"custom","backgroundColor":"#f8f4e6","navigationBarTextStyle":"black","navigationBarTitleText":"Running World"},"style":"v2","lazyCodeLoading":"requiredComponents","sitemapLocation":"sitemap.json"}
+{
+  "pages": [
+    "pages/first/index"
+  ],
+  "window": {
+    "navigationStyle": "custom",
+    "backgroundColor": "#f8f4e6",
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "Running World"
+  },
+  "style": "v2",
+  "lazyCodeLoading": "requiredComponents",
+  "sitemapLocation": "sitemap.json",
+  "subPackages": [
+    {
+      "root": "person1",
+      "name": "person1",
+      "entry": "index.js",
+      "pages": []
+    },
+    {
+      "root": "person2",
+      "name": "person2",
+      "entry": "index.js",
+      "pages": []
+    },
+    {
+      "root": "pose1",
+      "name": "pose1",
+      "entry": "index.js",
+      "pages": []
+    },
+    {
+      "root": "pose2",
+      "name": "pose2",
+      "entry": "index.js",
+      "pages": []
+    }
+  ]
+}

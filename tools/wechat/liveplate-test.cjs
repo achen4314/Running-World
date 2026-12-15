@@ -333,3 +333,75 @@ test('stale stop, error or init events cannot affect a newer camera', () => {
   comp.close();
   assert.equal(stops(), 2);
 });
+
+// Known motion: a 42 px disc (45 cm diameter) rises by its diameter in 660 ms.
+// Contrast in the green channel is deliberately zero in the red/blue cases.
+function colorFrame(y, color, background, hub = 0) {
+  const width = 180,
+    height = 200;
+  const data = new Uint8Array(width * height * 4);
+  for (let row = 0; row < height; row++) {
+    for (let col = 0; col < width; col++) {
+      const radius = Math.hypot(col - 90, row - y);
+      const mix = Math.min(1, Math.max(0, 21.5 - radius));
+      const idx = 4 * (row * width + col);
+      for (let ch = 0; ch < 3; ch++) {
+        data[idx + ch] = radius < hub ? 190 : Math.round(background[ch] + mix * (color[ch] - background[ch]));
+      }
+      data[idx + 3] = 255;
+    }
+  }
+  return { width, height, data: data.buffer };
+}
+for (const [name, color, background, hub] of [
+  ['red', [230, 66, 64], [64, 66, 72], 0],
+  ['blue', [60, 75, 233], [70, 75, 70], 0],
+  ['red with a contrasting hub', [230, 66, 64], [64, 66, 72], 13],
+  ['gray', [192, 192, 192], [60, 60, 60], 0],
+  ['gray with a bright metal hub', [120, 120, 120], [64, 66, 72], 13],
+  ['dark red with a bright metal hub', [120, 70, 70], [64, 66, 72], 13],
+])
+  test('tracks outer diameter and measured velocity: ' + name, () => {
+    const frame = (y) => colorFrame(y, color, background, hub);
+    const fixed = frame(138);
+    const t = tracker(fixed, 45);
+    let now = 0,
+      last;
+    t.step(fixed, now);
+    t.select({ x: 90, y: 138 });
+    for (let i = 0; i < 26; i++) last = t.step(fixed, (now += 33)) || last;
+    assert.ok(last.ready, last.status);
+    assert.ok(Math.abs(last.point.r - 21) < 0.6, 'must use outer edge, not centre sleeve');
+    assert.equal(t.start(now), true);
+    for (let i = 0; i < 96; i++) t.step(fixed, (now += 33));
+    for (let i = 1; i <= 20; i++) t.step(frame(138 - (42 * i) / 20), (now += 33));
+    const end = frame(96);
+    for (let i = 0; i < 9; i++) t.step(end, (now += 33));
+    const result = t.finish();
+    assert.equal(result.reps.length, 1);
+    assert.ok(Math.abs(result.reps[0].cm - 45) < 1);
+    assert.ok(Math.abs(result.reps[0].seconds - 0.66) < 0.02);
+    assert.ok(Math.abs(result.reps[0].speed - 0.45 / 0.66) < 0.02);
+  });
+
+test('does not invent an edge in a low contrast frame', () => {
+  const flat = colorFrame(138, [90, 90, 92], [85, 85, 85]);
+  const t = tracker(flat, 45);
+  t.step(flat, 0);
+  t.select({ x: 90, y: 138 });
+  for (let i = 1; i <= 30; i++) t.step(flat, i * 33);
+  assert.equal(t.start(1000), false);
+});
+
+test('the recording indicator appears on the first frame at the countdown deadline', () => {
+  const tr = tracker(still, 45);
+  tr.step(still, 0);
+  tr.select({ x: 80, y: 130 });
+  for (let i = 1; i <= 24; i++) tr.step(still, i * 33);
+  const start = 24 * 33;
+  assert.ok(tr.start(start));
+  for (let i = 1; i <= 90; i++) tr.step(still, start + i * 33);
+  const first = tr.step(still, start + 91 * 33);
+  assert.equal(first?.phase, 'record');
+  assert.match(first.status, /0\.0 s/);
+});

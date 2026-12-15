@@ -58,6 +58,10 @@ Component({
     choosing: false,
     importing: false,
     canRetry: false,
+    preferLocal: false,
+    checking: false,
+    checkStatus: '',
+    diagnostic: '',
     altPicker: false,
     stage: '',
     percent: 0,
@@ -68,6 +72,7 @@ Component({
       this.active = true;
       this.hidden = false;
       this.setData({
+        hasLocal: !!vision.supportsLocal?.(wx),
         hasAltPicker: typeof wx.chooseVideo === 'function' && typeof wx.chooseMedia === 'function',
       });
       this.select(targetIndex(this.data.target), this.data.target === 'import');
@@ -126,7 +131,7 @@ Component({
     },
     clear() {
       this.videoFile = null;
-      this.setData({ canRetry: false, altPicker: false });
+      this.setData({ canRetry: false, altPicker: false, diagnostic: '' });
       this.stop();
       this.frames = null;
       this.stage = null;
@@ -235,6 +240,7 @@ Component({
         this.setData({
           loading: false,
           detecting: false,
+          checking: false,
           choosing: false,
           importing: false,
           percent: 0,
@@ -315,6 +321,31 @@ Component({
         fail(err);
       }
     },
+    async checkDevice() {
+      if (!this.active || this.data.loading || !this.data.hasLocal) return;
+      this.pause();
+      const token = (this.videoToken = {});
+      const current = () => this.active && token === this.videoToken;
+      this.setData({ checking: true, checkStatus: '', stage: '准备自检', loading: true, showClip: false });
+      try {
+        this.videoJob = vision.checkLocal(wx, (text) => {
+          if (current()) this.setData({ stage: text });
+        });
+        await this.videoJob.run();
+        if (current()) this.setData({ checkStatus: '已通过 · 两个模型均能加载和运行。' });
+      } catch (e) {
+        if (current())
+          this.setData({
+            checkStatus:
+              e.modelStep || e.code === 'check_timeout' ? e.message : '设备自检未完成，请检查微信版本',
+          });
+      } finally {
+        if (current()) this.cancelVideo();
+      }
+    },
+    localMode(e) {
+      if (!this.data.loading) this.setData({ preferLocal: !!e.detail.value });
+    },
     retryVideo() {
       if (!this.active || this.data.loading || !this.videoFile) return;
       if (!(+this.data.height >= 60 && +this.data.height <= 250))
@@ -333,11 +364,18 @@ Component({
         detecting: true,
         percent: 0,
         stage: '正在读取视频信息',
+        diagnostic: '',
       });
       try {
-        const job = vision.videoTask(wx, file, option.id, (percent, stage) => {
-          if (current()) this.setData({ percent, stage });
-        });
+        const job = vision.videoTask(
+          wx,
+          file,
+          option.id,
+          (percent, stage) => {
+            if (current()) this.setData({ percent, stage });
+          },
+          !!this.data.preferLocal,
+        );
         this.videoJob = job;
         const { frames, meta, coverage } = await job.run();
         if (!current()) return;
@@ -348,19 +386,26 @@ Component({
           +height,
           views[viewIndex],
         );
-        result.report.method = 'visionkit';
+        result.report.method = meta.local33 ? 'local33' : 'visionkit';
         result.report.coverage = coverage;
         if (meta.compatible) result.report.converted = true;
         this.videoFile = null;
         this.setData({ clip: file.tempFilePath });
         this.show(
           result,
-          (meta.compatible ? '本机兼容转换' : '微信视频识别') + ' · 有效帧 ' + coverage + '%',
+          (meta.local33 ? '本机 33 点' : '微信视频识别') +
+            (meta.compatible ? ' · 已转码' : '') +
+            ' · 有效帧 ' +
+            coverage +
+            '%',
         );
       } catch (err) {
         if (current()) {
           if (['unsupported', 'permission', 'duration', 'path'].includes(err.code)) this.videoFile = null;
-          this.setData({ error: err.message || '视频分析中断，请重试' });
+          this.setData({
+            error: err.message || '视频分析中断，请重试',
+            diagnostic: this.videoJob?.diagnostic?.() || '',
+          });
         }
       } finally {
         if (current()) this.cancelVideo();

@@ -167,6 +167,7 @@ Page({
   ...require('./backup').methods,
   data: {
     ...graphData,
+    methodLabels: require('../../components/progress/model').methodLabels,
     menu,
     shortcuts,
     tab: 'atlas',
@@ -776,17 +777,25 @@ Page({
     if (this.data.asking) return;
     const q = (e.currentTarget.dataset.q || this.data.question).trim();
     if (!q) return;
-    const records = (this.state.reports || [])
+    const eligible = (this.state.reports || [])
       .filter(
-        (r) => (r.source === 'import' && ['pose', 'visionkit'].includes(r.method)) || r.method === 'plate',
+        (r) =>
+          (r.source === 'import' && ['pose', 'visionkit', 'local33'].includes(r.method)) ||
+          r.method === 'plate',
       )
       .map((r) => ({
         ...r,
         kind: r.method === 'plate' ? 'test' : r.kind,
         cadence: r.metrics.find((m) => m.label === '步频')?.value,
         speeds: r.method === 'plate' ? r.reps : [],
-        result: { metrics: r.metrics },
+        result: {
+          metrics: r.metrics,
+          quality: { coverage: Number.isFinite(r.coverage) ? r.coverage / 100 : undefined },
+        },
       }));
+    // The shared coach compares runs by view. Only pass compatible baselines.
+    const latest = eligible.find((r) => r.kind !== 'test');
+    const records = eligible.filter((r) => r.kind === 'test' || r === latest || comparable(latest, r));
     const info = {
       records,
       data: this.state,
@@ -877,7 +886,9 @@ Page({
         delta: (delta > 0 ? '+' : '') + delta,
       });
     }
-    return metrics.length ? { a: reportDate(a), b: reportDate(b), label: a.label, metrics } : null;
+    return metrics.length
+      ? { a: reportDate(a), b: reportDate(b), label: a.label, method: a.method, metrics }
+      : null;
   },
   comparePick(e) {
     const { i, side } = e.currentTarget.dataset;

@@ -1,0 +1,321 @@
+// Both OpenCV Zoo models run locally. Pixel positions are mapped back to the
+// original upright frame before metrics are computed (see tools/wechat/models).
+const models = {
+  person: { size: 11963540, input: 'input_1:0', shape: [1, 3, 224, 224] },
+  pose: { size: 5024183, input: 'input_1', shape: [1, 256, 256, 3] },
+};
+const split = {
+  person: [() => require.async('../../person1/index.js'), () => require.async('../../person2/index.js')],
+  pose: [() => require.async('../../pose1/index.js'), () => require.async('../../pose2/index.js')],
+};
+const sigmoid = (x) => 1 / (1 + Math.exp(-x));
+const anchors = [];
+for (const [cells, count] of [
+  [28, 2],
+  [14, 2],
+  [7, 6],
+]) {
+  for (let row = 0; row < cells; row++)
+    for (let col = 0; col < cells; col++) {
+      const x = ((col + 0.5) * 224) / cells,
+        y = ((row + 0.5) * 224) / cells;
+      for (let i = 0; i < count; i++) anchors.push([x, y]);
+    }
+}
+function dataFor(outputs, count) {
+  const tensor = Object.values(outputs || {}).find((o) => o?.data?.byteLength === count * 4);
+  if (!tensor || (tensor.type && tensor.type !== 'float32')) throw Error('备用识别结果格式不兼容');
+  // WeChat may squeeze singleton axes. The proposal and coordinate axes
+  // cannot be transposed: [12,2254] has the right byte count but wrong meaning.
+  if (tensor.shape) {
+    const axes = Array.from(tensor.shape).filter((n) => n !== 1);
+    const expected = count === anchors.length * 12 ? [anchors.length, 12] : count === 1 ? [] : [count];
+    if (axes.length !== expected.length || axes.some((n, i) => n !== expected[i]))
+      throw Error('备用识别输出维度不兼容');
+  }
+  return new Float32Array(tensor.data);
+}
+// Sample pixel centres with bilinear interpolation. Keep aspect ratio and
+// pad beyond the frame. Detector uses RGB [-1,1] NCHW; pose uses [0,1] NHWC.
+function sample(input, roi) {
+  const { width: w, height: h, frameBuffer } = input;
+  const src = new Uint8Array(frameBuffer);
+  const n = roi ? 256 : 224,
+    pixels = n * n;
+  const { cx, cy, side, cos, sin } = roi || { cx: w / 2, cy: h / 2, side: Math.max(w, h), cos: 1, sin: 0 };
+  const stride = side / n;
+  const out = new Float32Array(3 * pixels);
+  for (let j = 0; j < n; j++) {
+    const v = (j + 0.5 - n / 2) * stride;
+    for (let i = 0; i < n; i++) {
+      const u = (i + 0.5 - n / 2) * stride;
+      const x = cx + u * cos - v * sin - 0.5,
+        y = cy + u * sin + v * cos - 0.5;
+      if (x < 0 || y < 0 || x > w - 1 || y > h - 1) continue;
+      const x0 = Math.min(w - 2, Math.floor(x)),
+        y0 = Math.min(h - 2, Math.floor(y));
+      const a = x - x0,
+        b = y - y0,
+        idx = (y0 * w + x0) * 4;
+      const dest = j * n + i;
+      for (let ch = 0; ch < 3; ch++) {
+        const p = idx + ch,
+          q = p + w * 4;
+        const value = ((1 - a) * src[p] + a * src[p + 4]) * (1 - b) + ((1 - a) * src[q] + a * src[q + 4]) * b;
+        if (roi) out[3 * dest + ch] = value / 255;
+        else out[dest + ch * pixels] = value / 127.5 - 1;
+      }
+    }
+  }
+  return out.buffer;
+}
+function overlap(a, b) {
+  const w = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const h = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  return (w * h) / (a.w * a.h + b.w * b.h - w * h);
+}
+function region(outputs, width, height) {
+  const score = dataFor(outputs, anchors.length),
+    features = dataFor(outputs, anchors.length * 12);
+  const candidates = [];
+  for (let i = 0; i < anchors.length; i++) {
+    if (!(score[i] >= 0) || !Number.isFinite(score[i])) continue;
+    const k = 12 * i,
+      [x, y] = anchors[i],
+      w = features[k + 2],
+      h = features[k + 3];
+    if (!(w > 0 && h > 0) || ![w, h, features[k], features[k + 1]].every(Number.isFinite)) continue;
+    const dx = features[k + 6] - features[k + 4],
+      dy = features[k + 7] - features[k + 5];
+    const radius = Math.hypot(dx, dy);
+    if (!(radius > 0 && radius <= 224)) continue;
+    const scale = Math.max(width, height) / 224;
+    const cx = width / 2 + (x + features[k + 4] - 112) * scale,
+      cy = height / 2 + (y + features[k + 5] - 112) * scale;
+    if (![cx, cy].every(Number.isFinite) || cx < 0 || cy < 0 || cx > width || cy > height) continue;
+    candidates.push({
+      x: x + features[k] - w / 2,
+      y: y + features[k + 1] - h / 2,
+      w,
+      h,
+      score: score[i],
+      roi: { cx, cy, side: radius * 2 * scale, cos: -dy / radius, sin: dx / radius },
+    });
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => b.score - a.score);
+  const first = candidates[0];
+  if (candidates.some((c) => overlap(c, first) < 0.3)) {
+    const err = Error('画面中有多人，请使用单人视频');
+    err.code = 'multiple';
+    throw err;
+  }
+  return first.roi;
+}
+function recover(outputs, roi, width, height) {
+  const confidence = dataFor(outputs, 1)[0];
+  if (!Number.isFinite(confidence) || confidence < 0.6 || confidence > 1) return null;
+  const coords = dataFor(outputs, 195);
+  const lm = [];
+  for (let i = 0; i < 33; i++) {
+    const k = i * 5,
+      u = ((coords[k] - 128) * roi.side) / 256,
+      v = ((coords[k + 1] - 128) * roi.side) / 256;
+    const x = (roi.cx + u * roi.cos - v * roi.sin) / width;
+    const y = (roi.cy + u * roi.sin + v * roi.cos) / height;
+    const visibility = Math.min(sigmoid(coords[k + 3]), sigmoid(coords[k + 4]));
+    lm.push(
+      Number.isFinite(x + y + visibility) && x >= 0 && x <= 1 && y >= 0 && y <= 1 && visibility > 0.3
+        ? [x, y, 0, visibility]
+        : null,
+    );
+  }
+  return lm;
+}
+function supported(wx) {
+  return (
+    typeof wx.createInferenceSession === 'function' &&
+    typeof wx.getFileSystemManager === 'function' &&
+    !!wx.env?.USER_DATA_PATH &&
+    typeof require.async === 'function'
+  );
+}
+// Two losslessly compressed subpackages per model. A private temporary copy
+// is required by the native API. Never write frames or results to this file.
+function localPose(wx, loaders = split) {
+  const files = wx.getFileSystemManager();
+  const sessions = {},
+    paths = [];
+  let closed = false,
+    starting,
+    abortLoad;
+  function problem(name, step, e) {
+    const id = (name === 'person' ? 'D' : 'P') + step;
+    const stage = step.split('.')[0];
+    const desc = {
+      1: '读取分包',
+      2: '解压',
+      3: '写入文件',
+      4: '核对文件',
+      5: '创建推理会话',
+      6: '启动推理引擎',
+      7: '运行模型',
+    }[stage];
+    const msg = String(e?.errMsg || e?.message || '');
+    const errno = e?.errno ?? e?.errCode ?? (typeof e === 'number' ? e : null);
+    const hint =
+      Number(errno) === 1300202 || /disk full|quota|storage full|no space|空间不足/i.test(msg)
+        ? '可用空间不足'
+        : Number(errno) === 2004010 || /environment not ready/i.test(msg)
+          ? '微信引擎尚未就绪'
+          : /开发者工具|devtools/i.test(msg)
+            ? '请在手机微信中测试'
+            : /unsupported|not support|不支持/i.test(msg)
+              ? '微信引擎不支持此操作'
+              : /network|网络|download/i.test(msg)
+                ? '请检查网络'
+                : '';
+    const issue = Error(
+      id +
+        ' · ' +
+        (name === 'person' ? '人体定位' : '姿态识别') +
+        desc +
+        '失败' +
+        (hint ? '，' + hint : '') +
+        (Number.isInteger(errno) ? '（微信 ' + errno + '）' : ''),
+    );
+    issue.modelStep = id;
+    return issue;
+  }
+  const check = () => {
+    if (closed) throw Error('已取消识别');
+  };
+  async function prepare(name, notify) {
+    const model = models[name],
+      label = name === 'person' ? '人体定位' : '33 点姿态';
+    const path =
+      wx.env.USER_DATA_PATH +
+      '/rw-pose-' +
+      Date.now().toString(36) +
+      '-' +
+      Math.random().toString(36).slice(2) +
+      '-' +
+      name +
+      '.onnx';
+    let size = 0,
+      part = 0,
+      step = '1';
+    try {
+      for (const load of loaders[name]) {
+        check();
+        part++;
+        step = '1.' + part;
+        notify(label + ' · 加载分包 ' + part + '/2');
+        const chunk = await load();
+        check();
+        step = '2.' + part;
+        const raw = await chunk.read();
+        check();
+        const data = raw?.data?.byteLength ? raw.data : raw;
+        const expected = part === 1 ? Math.ceil(model.size / 2) : Math.floor(model.size / 2);
+        if (data?.byteLength !== expected) throw Error('模型分片长度不符');
+        step = '3.' + part;
+        if (size === 0) {
+          paths.push(path);
+          files.writeFileSync(path, data);
+        } else files.appendFileSync(path, data);
+        size += data.byteLength;
+      }
+      check();
+      step = '4';
+      if (size !== model.size || (files.statSync && files.statSync(path).size !== model.size))
+        throw Error('模型长度不符');
+      notify(label + ' · 启动引擎');
+      step = '5';
+      const session = wx.createInferenceSession({
+        model: path,
+        precisionLevel: 4,
+        allowNPU: false,
+        allowQuantize: false,
+      });
+      if (session) sessions[name] = session;
+      if (!session?.onLoad || !session?.onError) throw Error('不支持推理接口');
+      step = '6';
+      await new Promise((resolve, reject) => {
+        abortLoad = reject;
+        session.onError(reject);
+        session.onLoad(resolve);
+      });
+      check();
+    } catch (e) {
+      check();
+      throw problem(name, step, e);
+    } finally {
+      abortLoad = null;
+    }
+  }
+  async function infer(name, data) {
+    check();
+    const { input, shape } = models[name];
+    const out = await sessions[name].run({ [input]: { shape, type: 'float32', data } });
+    check();
+    return out;
+  }
+  function dispose() {
+    if (closed) return;
+    closed = true;
+    abortLoad?.(Error('已取消识别'));
+    for (const session of Object.values(sessions))
+      try {
+        session.destroy();
+      } catch {}
+    for (const path of paths)
+      try {
+        files.unlinkSync(path);
+      } catch {}
+  }
+  async function start(notify) {
+    check();
+    if (typeof files.readCompressedFileSync !== 'function' && typeof files.readCompressedFile !== 'function')
+      throw problem('person', '2', Error('不支持解压'));
+    await prepare('person', notify);
+    await prepare('pose', notify);
+  }
+  return {
+    start(notify = () => {}) {
+      if (closed) return Promise.reject(Error('已取消识别'));
+      if (!starting)
+        starting = start(notify).catch((e) => {
+          dispose();
+          throw e;
+        });
+      return starting;
+    },
+    async verify(notify) {
+      for (const name of ['person', 'pose']) {
+        check();
+        notify(name === 'person' ? '检查人体定位运算' : '检查姿态运算');
+        try {
+          const data = new Float32Array(models[name].shape.reduce((a, b) => a * b)).buffer;
+          const out = await infer(name, data);
+          for (const n of name === 'person' ? [2254, 27048] : [1, 195]) {
+            if (!dataFor(out, n).every(Number.isFinite)) throw Error('无效结果');
+          }
+        } catch (e) {
+          check();
+          throw problem(name, '7', e);
+        }
+      }
+    },
+    async detect(image) {
+      const { width, height } = image;
+      const boxes = await infer('person', sample(image));
+      const roi = region(boxes, width, height);
+      if (!roi) return null;
+      const output = await infer('pose', sample(image, roi));
+      return recover(output, roi, width, height);
+    },
+    dispose,
+  };
+}
+module.exports = { localPose, supported, sample, region, recover };
