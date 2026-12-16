@@ -1,5 +1,5 @@
 <view class="motion">
-  <view class="label">动作实验室<text class="small">4.1.5 · 跑姿 + 25 项测试</text></view>
+  <view class="label">动作实验室<text class="small">4.1.6 · 跑姿 + 25 项测试</text></view>
   <picker range="{{options}}" value="{{testIndex}}" bindchange="project" disabled="{{loading}}">
     <view class="pick"><text>{{option.name}}</text><text>切换项目　⌄</text></view>
   </picker>
@@ -37,8 +37,16 @@
       <button class="btn cancel" bindtap="cancelVideo">{{checking?'取消自检':importing?'取消导入':choosing?'取消选片':'取消识别'}}</button>
     </view>
     <block wx:else>
+    <view class="play" wx:if="{{previousFault && !report}}">
+      <view class="small">上次识别 · 仅本机保留 24 小时<view>{{previousFault}}</view></view>
+      <button class="compact alt" bindtap="clearFault">清除</button>
+    </view>
     <view class="issue" wx:if="{{error}}">{{error}}</view>
     <view class="small" wx:if="{{error&&diagnostic}}">{{diagnostic}}</view>
+    <block wx:if="{{rangeText && canRetry}}">
+      <view class="help">全片跟踪中断，可单独分析下方连续片段。</view>
+      <button class="btn green again" bindtap="useSegment">分析 {{rangeText}}</button>
+    </block>
     <block wx:if="{{canReview}}">
       <view class="small">确认原片只有一人后，可从头复核。</view>
       <view class="play">

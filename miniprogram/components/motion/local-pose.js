@@ -37,12 +37,18 @@ function dataFor(outputs, count) {
 }
 // Sample pixel centres with bilinear interpolation. Keep aspect ratio and
 // pad beyond the frame. Detector uses RGB [-1,1] NCHW; pose uses [0,1] NHWC.
-function sample(input, roi) {
+function sample(input, roi, padding = 1) {
   const { width: w, height: h, frameBuffer } = input;
   const src = new Uint8Array(frameBuffer);
   const n = roi ? 256 : 224,
     pixels = n * n;
-  const { cx, cy, side, cos, sin } = roi || { cx: w / 2, cy: h / 2, side: Math.max(w, h), cos: 1, sin: 0 };
+  const { cx, cy, side, cos, sin } = roi || {
+    cx: w / 2,
+    cy: h / 2,
+    side: Math.max(w, h) * padding,
+    cos: 1,
+    sin: 0,
+  };
   const stride = side / n;
   const out = new Float32Array(3 * pixels);
   for (let j = 0; j < n; j++) {
@@ -97,7 +103,7 @@ function sceneError(code = 'multiple') {
   return error;
 }
 // Without a pose verifier, stay conservative about competing detections.
-function region(outputs, width, height, id, previous, review) {
+function region(outputs, width, height, id, previous, review, padding = 1) {
   const score = dataFor(outputs, anchors.length),
     features = dataFor(outputs, anchors.length * 12);
   const candidates = [];
@@ -112,7 +118,7 @@ function region(outputs, width, height, id, previous, review) {
       dy = features[k + 7] - features[k + 5];
     const radius = Math.hypot(dx, dy);
     if (!(radius > 0 && radius <= 224)) continue;
-    const scale = Math.max(width, height) / 224;
+    const scale = (Math.max(width, height) * padding) / 224;
     const cx = width / 2 + (x + features[k + 4] - 112) * scale,
       cy = height / 2 + (y + features[k + 5] - 112) * scale;
     if (![cx, cy].every(Number.isFinite) || cx < 0 || cy < 0 || cx > width || cy > height) continue;
@@ -443,6 +449,11 @@ function localPose(wx, loaders = split) {
         }
       }
     },
+    resetTrack() {
+      previous = track = null;
+      age = uncertainMs = 0;
+      conflict = '';
+    },
     async detect(image, id, sampleMs = 1000 / 30) {
       const { width, height } = image;
       // Yield between frames even when the graph runner finishes synchronously.
@@ -452,11 +463,29 @@ function localPose(wx, loaders = split) {
       }
       const boxes = await infer('person', sample(image));
       const review = [];
-      const roi = region(boxes, width, height, id, previous, review);
+      let roi = region(boxes, width, height, id, previous, review);
       const pose = async (crop) =>
         crop ? recover(await infer('pose', sample(image, crop)), crop, width, height) : null;
       let lm = await pose(roi);
       if (id !== 'run') return lm;
+      // Many competing proposals with no usable primary crop. Re-sample
+      // the entire frame including its edges on a different detector grid.
+      // A complete, matching pose is required before restoring the track.
+      if (review.length > 3 && track && age + sampleMs <= 350) {
+        const padding = 1.125,
+          extra = [];
+        const fresh = await infer('person', sample(image, null, padding));
+        const candidate = region(fresh, width, height, id, previous, extra, padding);
+        if (candidate && !extra.length && continues(previous, candidate)) {
+          const points = await pose(candidate);
+          const current = torso(points, width, height);
+          if (complete(points) && current.upright && torsoGap(track, current) < 0.35) {
+            lm = points;
+            roi = candidate;
+            review.length = 0;
+          }
+        }
+      }
       let body = torso(lm, width, height);
       // Only the search window can be reused, for at most 350 ms. Always
       // infer the current pixels and verify that the new torso matches.
@@ -496,7 +525,11 @@ function localPose(wx, loaders = split) {
       // and cap the entire uncertain interval below the 160 ms gait gap.
       uncertainMs = issue ? uncertainMs + sampleMs : 0;
       const repeated = issue === conflict && (issue === 'partial' || issue === 'switch');
-      if (repeated || uncertainMs >= 120) throw sceneError('ambiguous');
+      if (repeated || uncertainMs >= 120) {
+        const error = sceneError('ambiguous');
+        error.conflict = issue;
+        throw error;
+      }
       conflict = issue;
       if (age > 350) previous = track = null;
       if (issue || !complete(lm) || !body.upright) return null;

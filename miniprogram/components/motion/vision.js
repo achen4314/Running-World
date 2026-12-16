@@ -136,7 +136,23 @@ function failure(code, message, reason) {
   return error;
 }
 const cancelled = () => failure('cancelled', '已取消识别');
-function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
+// Ranges are split at every unresolved track and timing gap. Never join
+// observations across a boundary or reuse full-video coverage for a slice.
+function stableRange(frames, cuts, samples) {
+  let best = null,
+    start = 0;
+  for (let i = 1; i <= frames.length; i++) {
+    if (i < frames.length && !cuts.has(i) && frames[i].t - frames[i - 1].t <= 160) continue;
+    const duration = frames[i - 1].t - frames[start].t;
+    const count = i - start;
+    const total = samples[i - 1] - samples[start] + 1;
+    if (duration >= 3000 && count >= 20 && count / total >= 0.7 && (!best || duration > best.duration))
+      best = { start, end: i, duration, total };
+    start = i;
+  }
+  return best;
+}
+function videoTask(wx, file, id, progress = () => {}, preferLocal = false, offerRange = false) {
   const canSwitch = supportsLocal(wx);
   let model = null;
   let phase = '',
@@ -184,8 +200,11 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
       const fail = (reason) => {
         if (reason?.code === 'multiple')
           return finish(reject, failure('multiple', '画面中有多人，请使用单人视频'));
-        if (code === 'local_detect' && reason?.code === 'ambiguous')
-          return finish(reject, failure('ambiguous', '无法持续确认同一位跑者'));
+        if (code === 'local_detect' && reason?.code === 'ambiguous') {
+          const error = failure('ambiguous', '无法持续确认同一位跑者');
+          error.conflict = reason.conflict;
+          return finish(reject, error);
+        }
         if (code === 'load_model') {
           const safeStep = /^[DP][1-8](?:\.[12])?$/.test(reason?.modelStep);
           return finish(
@@ -460,6 +479,17 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
     const opened = await firstFrame(src, original);
     const { info } = opened;
     const { fps, duration } = info;
+    const canSplit = offerRange && model && id === 'run';
+    const cuts = new Set(),
+      samples = [];
+    let interruption;
+    function scene(code, seconds, conflict) {
+      const hint = code === 'multiple' ? '疑似多人' : code === 'gap' ? '中途失去跟踪' : '无法确认同一人';
+      const err = failure(code, '约 ' + seconds.toFixed(2) + ' 秒处' + hint + '，请检查该片段后重试');
+      const tag = ['partial', 'switch', 'unverified', 'crowded'].includes(conflict) ? conflict : code;
+      err.details = { engine: engine(), tag, seconds, seen, valid };
+      return err;
+    }
     const frames = [],
       skip = Math.max(1, Math.ceil(fps / 60)),
       expected = fps * duration;
@@ -496,27 +526,35 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
         // Codec PTS units are unknown until the end of the clip. This is an
         // approximate seek hint from the source FPS, never a measured interval.
         if (err.code === 'multiple' || err.code === 'ambiguous') {
-          const hint = err.code === 'multiple' ? '疑似多人' : '无法确认同一人';
-          throw failure(
-            err.code,
-            '约 ' + ((index - 1) / fps).toFixed(2) + ' 秒处' + hint + '，请检查该片段后重试',
-          );
-        }
-        throw err;
+          const problem = scene(err.code, (index - 1) / fps, err.conflict);
+          if (!canSplit || err.code === 'multiple') throw problem;
+          if (!interruption) interruption = problem;
+          cuts.add(frames.length);
+          model.resetTrack();
+        } else throw err;
       }
       attempts++;
       if (lm) {
         frames.push({ t: pts - startPts, lm });
+        if (canSplit) samples.push(attempts);
         valid = frames.length;
       }
       const next = Math.min(99, 6 + Math.floor((index * 93) / expected));
       if (attempts === 1 || next >= percent + 2)
-        stage(next, (model ? '33 点' : '微信识别') + ' · 有效 ' + valid + '/' + attempts + ' 帧');
+        stage(
+          next,
+          (interruption ? '寻找连续片段' : model ? '33 点' : '微信识别') +
+            ' · 有效 ' +
+            valid +
+            '/' +
+            attempts +
+            ' 帧',
+        );
     }
     if (closed) throw cancelled();
     if (Math.abs(index - expected) > Math.max(2, expected * 0.06))
       throw Error('解码帧数与视频时长不符，请更换原速视频');
-    if (frames.length < 20 || frames.length / attempts < 0.7)
+    if (!interruption && (frames.length < 20 || frames.length / attempts < 0.7))
       throw failure(
         !frames.length ? 'no_pose' : 'quality',
         '可见帧不足（' + frames.length + '/' + attempts + '），请保持单人全身和脚部清晰入镜',
@@ -525,14 +563,29 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false) {
     const ms = ((index - 1) * 1000) / fps / (lastPts - startPts);
     for (let i = 0; i < frames.length; i++) {
       frames[i].t *= ms;
-      if (i && frames[i].t - frames[i - 1].t > (id === 'run' ? 160 : 300))
-        throw Error('中途失去跟踪，请保持全程单人入镜');
+      if (i && frames[i].t - frames[i - 1].t > (id === 'run' ? 160 : 300)) {
+        if (!canSplit) throw Error('中途失去跟踪，请保持全程单人入镜');
+        if (!interruption) interruption = scene('gap', frames[i - 1].t / 1000);
+      }
+    }
+    const meta = { aspect, compatible: !!opened.compatible, local33: !!model, engine: model?.engine?.() };
+    const coverage = (n, total) => (n === total ? 100 : Math.min(99, Math.round((n * 100) / total)));
+    if (interruption) {
+      const best = stableRange(frames, cuts, samples);
+      if (best) {
+        const part = frames.slice(best.start, best.end);
+        const from = part[0].t,
+          to = part[part.length - 1].t;
+        for (const frame of part) frame.t -= from;
+        interruption.segment = { frames: part, meta, coverage: coverage(part.length, best.total), from, to };
+      }
+      throw interruption;
     }
     stage(100, '正在生成报告');
     return {
       frames,
-      meta: { aspect, compatible: !!opened.compatible, local33: !!model, engine: model?.engine?.() },
-      coverage: frames.length === attempts ? 100 : Math.min(99, Math.round((frames.length * 100) / attempts)),
+      meta,
+      coverage: coverage(frames.length, attempts),
     };
   }
   return {

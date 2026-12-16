@@ -16,7 +16,46 @@ const targetIndex = (key) => {
         ? 1
         : 0;
 };
+// Only allow enumerated technical data. No raw errors, media or coordinates.
+function faultText(d) {
+  if (
+    !d ||
+    !['local33', 'visionkit'].includes(d.engine) ||
+    !Number.isFinite(d.seconds) ||
+    d.seconds < 0 ||
+    d.seconds > 31 ||
+    !Number.isInteger(d.seen) ||
+    !Number.isInteger(d.valid) ||
+    d.valid < 0 ||
+    d.valid > d.seen ||
+    d.seen > 7501
+  )
+    return '';
+  const tags = {
+    partial: '局部重叠',
+    switch: '位置突变',
+    crowded: '候选过多',
+    unverified: '定位不稳',
+    gap: '跟踪中断',
+    multiple: '疑似多人',
+    ambiguous: '待确认',
+  };
+  if (!Object.prototype.hasOwnProperty.call(tags, d.tag)) return '';
+  return (
+    (d.engine === 'local33' ? '本机 33 点' : '微信识别') +
+    ' · ' +
+    tags[d.tag] +
+    ' · 约 ' +
+    d.seconds.toFixed(2) +
+    ' 秒 · 已读 ' +
+    d.seen +
+    ' 帧 · 有效 ' +
+    d.valid +
+    ' 帧'
+  );
+}
 const empty = {
+  rangeText: '',
   report: null,
   chart: null,
   summary: '',
@@ -62,6 +101,7 @@ Component({
     preferLocal: false,
     checking: false,
     checkStatus: '',
+    previousFault: '',
     diagnostic: '',
     altPicker: false,
     stage: '',
@@ -73,6 +113,14 @@ Component({
       this.active = true;
       this.hidden = false;
       this.engineChoices = Object.create(null);
+      try {
+        const pages = getCurrentPages();
+        this.faultKey = pages[pages.length - 1].storageKey('running-world-video-fault');
+        const d = wx.getStorageSync(this.faultKey);
+        const age = Date.now() - d?.at;
+        if (age >= 0 && age < 86400000) this.setData({ previousFault: faultText(d) });
+        else if (d) wx.removeStorageSync(this.faultKey);
+      } catch {}
       this.setData({
         hasLocal: !!vision.supportsLocal?.(wx),
         hasAltPicker: typeof wx.chooseVideo === 'function' && typeof wx.chooseMedia === 'function',
@@ -85,6 +133,7 @@ Component({
     },
     detached() {
       this.active = false;
+      this.segment = null;
       this.videoFile = null;
       this.cancelVideo();
       this.stop();
@@ -133,7 +182,24 @@ Component({
     view(e) {
       this.setData({ viewIndex: +e.detail.value });
     },
+    clearFault() {
+      try {
+        if (this.faultKey) wx.removeStorageSync(this.faultKey);
+      } catch {}
+      this.setData({ previousFault: '' });
+    },
+    rememberFault(details) {
+      const text = faultText(details);
+      if (!text) return;
+      this.setData({ previousFault: text });
+      const { engine, tag, seconds, seen, valid } = details;
+      try {
+        if (this.faultKey)
+          wx.setStorageSync(this.faultKey, { engine, tag, seconds, seen, valid, at: Date.now() });
+      } catch {}
+    },
     clear() {
+      this.segment = null;
       this.videoFile = null;
       this.setData({ canRetry: false, canReview: false, altPicker: false, diagnostic: '' });
       this.stop();
@@ -275,7 +341,10 @@ Component({
       if (this.videoToken !== token || !this.active || token.file) return;
       const msg = String(err?.errMsg || '');
       // A failed replacement must not present the previous clip as the new one.
-      if (!/cancel/i.test(msg)) this.videoFile = null;
+      if (!/cancel/i.test(msg)) {
+        this.videoFile = this.segment = null;
+        this.setData({ rangeText: '' });
+      }
       this.cancelVideo();
       if (/cancel/i.test(msg)) return;
       const denied = /auth|denied|permission|privacy/i.test(msg);
@@ -393,42 +462,30 @@ Component({
             if (current()) this.setData({ percent, stage });
           },
           review || preferLocal,
+          true,
         );
         this.videoJob = job;
-        const { frames, meta, coverage } = await job.run();
+        const analysis = await job.run();
         if (!current()) return;
-        const result = E.motionImport(
-          JSON.stringify({ frames, meta }),
-          'video.json',
-          option.id,
-          +height,
-          views[viewIndex],
-        );
-        result.report.method = meta.local33 ? 'local33' : 'visionkit';
-        result.report.coverage = coverage;
-        if (meta.engine) result.report.engine = meta.engine;
-        if (meta.compatible) result.report.converted = true;
-        this.videoFile = null;
-        this.setData({ clip: file.tempFilePath, canReview: false });
-        this.show(
-          result,
-          (meta.local33 ? '本机 33 点' : '微信视频识别') +
-            (meta.compatible ? ' · 已转码' : '') +
-            ' · 有效帧 ' +
-            coverage +
-            '%',
-        );
+        this.finishAnalysis(analysis, file, option, height, viewIndex);
       } catch (err) {
         if (current()) {
           if (['unsupported', 'permission', 'duration', 'path'].includes(err.code)) this.videoFile = null;
           // Only an explicit tap may start a fresh local pass after a native
           // person-count rejection. A local model rejection stays terminal.
+          this.rememberFault(err.details);
+          const part = err.segment;
+          const rangeText = part
+            ? (part.from / 1000).toFixed(2) + '–' + (part.to / 1000).toFixed(2) + ' 秒'
+            : '';
+          this.segment = part || null;
           const canReview =
             this.data.hasLocal &&
             this.videoJob?.engine?.() === 'visionkit' &&
             ['multiple', 'ambiguous'].includes(err.code);
           this.setData({
             canReview,
+            rangeText,
             error: err.message || '视频分析中断，请重试',
             diagnostic: this.videoJob?.diagnostic?.() || '',
           });
@@ -436,6 +493,42 @@ Component({
       } finally {
         if (current()) this.cancelVideo();
       }
+    },
+    useSegment() {
+      if (!this.active || this.hidden || this.data.loading || !this.segment || !this.videoFile) return;
+      const { option, height, viewIndex, rangeText } = this.data;
+      try {
+        this.finishAnalysis(this.segment, this.videoFile, option, height, viewIndex, rangeText);
+        this.setData({ canRetry: false });
+      } catch (e) {
+        this.setData({ error: e.message || '片段分析失败' });
+      }
+    },
+    finishAnalysis({ frames, meta, coverage }, file, option, height, viewIndex, range = '') {
+      const result = E.motionImport(
+        JSON.stringify({ frames, meta }),
+        'video.json',
+        option.id,
+        +height,
+        views[viewIndex],
+      );
+      result.report.method = meta.local33 ? 'local33' : 'visionkit';
+      result.report.coverage = coverage;
+      if (meta.engine) result.report.engine = meta.engine;
+      if (meta.compatible) result.report.converted = true;
+      if (range) result.report.label += ' · 片段 ' + range;
+      this.segment = null;
+      this.videoFile = null;
+      this.clearFault();
+      this.setData({ clip: file.tempFilePath, canReview: false, rangeText: '', diagnostic: '' });
+      this.show(
+        result,
+        (meta.local33 ? '本机 33 点' : '微信视频识别') +
+          (meta.compatible ? ' · 已转码' : '') +
+          ' · 有效帧 ' +
+          coverage +
+          '%',
+      );
     },
     pickFile() {
       if (!this.active || this.data.loading) return;

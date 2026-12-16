@@ -8,11 +8,14 @@ const source = (file) => readFileSync(join(__dirname, '../../miniprogram/compone
 const fixture = { tempFilePath: 'synthetic.mp4' };
 const rejected = (code = 'multiple') => Object.assign(Error('疑似多人'), { code });
 const completed = { frames: [], coverage: 96, meta: { local33: true, engine: 'mock' } };
-function mount(hasLocal = true) {
+function mount(hasLocal = true, store = new Map(), owner = 'guest') {
   const jobs = [],
     picks = [],
     events = [];
   const wx = {
+    getStorageSync: (key) => store.get(key),
+    setStorageSync: (key, data) => store.set(key, data),
+    removeStorageSync: (key) => store.delete(key),
     chooseMedia(options) {
       picks.push(options);
     },
@@ -56,12 +59,13 @@ function mount(hasLocal = true) {
     },
   };
   let config;
-  compileFunction(source('index.js'), ['Component', 'wx', 'require'])(
+  compileFunction(source('index.js'), ['Component', 'wx', 'require', 'getCurrentPages'])(
     (c) => {
       config = c;
     },
     wx,
     (name) => (name === '../../engine' ? E : name === './vision' ? api : {}),
+    () => [{ storageKey: (k) => k + '-' + owner }],
   );
   const c = {
     ...config.methods,
@@ -101,10 +105,10 @@ async function nativeRejection(ctx, code = 'multiple') {
   ctx.jobs.at(-1).fail(rejected(code));
   await first;
 }
-test('4.1.5 review is explicitly bound and distinct from retry', () => {
+test('4.1.6 review is explicitly bound and distinct from retry', () => {
   const { c } = mount();
   const wxml = source('index.wxml');
-  assert.match(wxml, /4\.1\.5/);
+  assert.match(wxml, /4\.1\.6/);
   assert.match(wxml, /bindtap="reviewVideo">用 33 点复核此视频/);
   assert.match(wxml, /bindtap="retryVideo">重试微信识别/);
   assert.equal(typeof c.reviewVideo, 'function');
@@ -217,4 +221,52 @@ test('review cancellation, replacement and stale callbacks cannot leak the previ
   assert.equal(c.data.canReview, false);
   assert.equal(c.data.diagnostic, '');
   assert.equal(c.videoFile, null);
+});
+
+test('local diagnostics are whitelisted, isolated, removable and expire at reopen', async () => {
+  const storage = new Map();
+  const ctx = mount(true, storage, 'A');
+  const p = ctx.pick();
+  const info = {
+    engine: 'local33',
+    tag: 'partial',
+    seconds: 6.47,
+    seen: 195,
+    valid: 180,
+    raw: 'secret.mp4',
+    lm: [1, 2],
+  };
+  ctx.jobs[0].fail(Object.assign(rejected('ambiguous'), { details: info }));
+  await p;
+  assert.equal(storage.size, 1);
+  const [record] = storage.values();
+  assert.deepEqual(Object.keys(record).sort(), ['at', 'engine', 'seconds', 'seen', 'tag', 'valid']);
+  assert.equal(mount(true, storage, 'B').c.data.previousFault, '');
+  const next = mount(true, storage, 'A').c;
+  assert.match(next.data.previousFault, /6\.47 秒/);
+  next.clearFault();
+  assert.equal(storage.size, 0);
+  next.rememberFault(info);
+  for (const row of storage.values()) row.at -= 86400001;
+  assert.equal(mount(true, storage, 'A').c.data.previousFault, '');
+  assert.equal(storage.size, 0);
+});
+test('a partial report requires a tap, labels the actual interval and cannot be saved twice', async () => {
+  const ctx = mount();
+  const pending = ctx.pick();
+  ctx.jobs[0].fail(Object.assign(rejected('ambiguous'), { segment: { ...completed, from: 3570, to: 9800 } }));
+  await pending;
+  const c = ctx.c;
+  assert.equal(c.data.report, null);
+  c.save();
+  assert.equal(ctx.events.length, 0);
+  assert.equal(c.data.rangeText, '3.57–9.80 秒');
+  c.useSegment();
+  c.useSegment();
+  c.save();
+  c.save();
+  assert.equal(ctx.events.length, 1);
+  assert.match(ctx.events[0].label, /片段 3.57–9.80 秒/);
+  assert.equal(c.segment, null);
+  assert.equal(c.data.canRetry, false);
 });

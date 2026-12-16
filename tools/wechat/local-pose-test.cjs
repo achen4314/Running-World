@@ -716,3 +716,29 @@ test('multi-person diagnostics keep the actual engine, time and counts after cle
   assert.equal(ok.engine(), 'visionkit');
   native.cleaned();
 });
+
+test('an overcrowded proposal set needs a fresh single pose in the padded full frame', async () => {
+  const many = boxes();
+  const scores = new Float32Array(many['Identity_1:0'].data);
+  const v = new Float32Array(many['Identity:0'].data);
+  for (let i = 1; i <= 4; i++) {
+    const x = [30, 70, 156, 196][i - 1] - (4 + 8 * Math.floor(i / 2));
+    scores[i] = 1;
+    v.set([x, 108, 16, 16, x, 108, x, 52, x, 80, 0, 0], 12 * i);
+  }
+  const results = [boxes(), many, boxes()];
+  const f = fixture({ inference: (name) => (name === 'person' ? results.shift() : upright()) });
+  await f.start();
+  const frame = image(224, 224);
+  assert.ok(await f.runner.detect(frame, 'run'));
+  const rescued = await f.runner.detect(frame, 'run');
+  assert.ok(rescued);
+  close(rescued[23][0], 0.5);
+  close(rescued[11][1], 0.5 - (28 * 1.125) / 224);
+  assert.equal(results.length, 0);
+  assert.deepEqual(
+    f.calls.map((c) => c.name),
+    ['person', 'pose', 'person', 'person', 'pose'],
+  );
+  f.verifyCleanup();
+});
