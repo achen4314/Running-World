@@ -20,6 +20,11 @@ export function createLesson(l, day = localDay(Date.now())) {
     id: crypto.randomUUID(),
   };
 }
+// Earlier app versions did not record a plan ID. Do not count sets that
+// explicitly belong to another cycle when a plan is replaced on the same day.
+export function countsForPlan(row, plan) {
+  return !plan || !row.planId || row.planId === (plan.id || plan.start);
+}
 export function todayView(data, preview, day = localDay(Date.now())) {
   const p = data.plan,
     n = p ? Math.round((Date.parse(day) - Date.parse(p.start)) / 86400000) : -1;
@@ -32,7 +37,7 @@ export function todayView(data, preview, day = localDay(Date.now())) {
   const custom = Number.isInteger(preview) && lessons[preview];
   const lesson = custom || (!active && !t ? lessons[0] : t ? { ...p, ...t, title: '今日调整' } : p);
   const timed = lesson.minutes ? timedSession(day, lesson.ids, lesson.minutes) : null;
-  const logs = data.logs.filter((l) => l.day === day);
+  const logs = custom ? [] : data.logs.filter((l) => l.day === day && countsForPlan(l, active ? p : null));
   const tasks = (
     timed?.blocks ||
     ['march', ...lesson.ids, 'walk'].map((id) => ({
@@ -60,7 +65,7 @@ export function todayView(data, preview, day = localDay(Date.now())) {
   const kind = custom ? '预览' : data.paused ? '已暂停' : session?.kind || '推荐';
   const ready = !data.paused && (!session || session.kind === '训练' || !!custom);
   return {
-    title: lesson.title,
+    title: lesson.title || '我的计划',
     gear: lesson.gear || '自选动作',
     days: lesson.days || 0,
     minutes: lesson.minutes || 0,
