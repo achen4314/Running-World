@@ -3,8 +3,8 @@
 function supported() {
   return typeof WXWebAssembly !== 'undefined' && typeof WXWebAssembly.instantiate === 'function';
 }
-async function loadKernels(platform) {
-  for (const file of ['simd', 'scalar']) {
+async function loadKernels(platform, scalarOnly = false) {
+  for (const file of scalarOnly ? ['scalar'] : ['simd', 'scalar']) {
     for (const path of ['kernels/' + file + '.wasm', '/kernels/' + file + '.wasm']) {
       try {
         const item = await platform.instantiate(path, {});
@@ -165,7 +165,11 @@ function graphRunner(graph, model, kernels) {
       const result = {};
       for (const index of outputs) {
         const { name, shape, bytes } = tensors[index];
-        result[name] = { type: 'float32', shape, data: memory.slice(addr[index], addr[index] + bytes) };
+        // Copy out of the WASM heap before the next pass. Some hosts
+        // expose a view without a usable ArrayBuffer.slice implementation.
+        const copy = new Uint8Array(bytes);
+        copy.set(new Uint8Array(memory, addr[index], bytes));
+        result[name] = { type: 'float32', shape, data: copy.buffer };
       }
       return result;
     },
@@ -174,8 +178,8 @@ function graphRunner(graph, model, kernels) {
     },
   };
 }
-async function open(name, model) {
+async function open(name, model, scalarOnly = false) {
   const graph = name === 'person' ? require('./graphs/person') : require('./graphs/pose');
-  return graphRunner(graph, model, await loadKernels(WXWebAssembly));
+  return graphRunner(graph, model, await loadKernels(WXWebAssembly, scalarOnly));
 }
 module.exports = { supported, open, graphRunner, loadKernels };

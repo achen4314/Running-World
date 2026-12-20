@@ -130,6 +130,7 @@
      <block wx:if="{{report}}">
       <view class="muted">{{report.day}} · {{methodLabels[report.method]||'未标明方式'}}</view>
       <view class="task" wx:for="{{report.metrics}}" wx:key="index">{{item.label}}<text>{{item.value}} {{item.unit}}</text></view>
+      <view class="muted" wx:if="{{report.shortAscent}}">部分上升不足 10 帧，速度仅供参考。</view>
       <view class="task" wx:for="{{report.reps}}" wx:key="index">第 {{item.index}} 次　{{item.cm}} cm<text>{{item.speed}} m/s</text></view>
       <view class="between"><button class="link" bindtap="repeatTest">按同一项目复测　›</button><button class="link" bindtap="deleteReport">删除报告</button></view>
      </block>

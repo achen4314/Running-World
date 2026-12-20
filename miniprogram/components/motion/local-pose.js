@@ -295,7 +295,7 @@ function localPose(wx, loaders = split) {
   const check = () => {
     if (closed) throw Error('已取消识别');
   };
-  async function prepare(name, notify) {
+  async function prepare(name, notify, scalarOnly = false) {
     const model = models[name],
       label = name === 'person' ? '人体定位' : '33 点姿态';
     const path =
@@ -343,7 +343,7 @@ function localPose(wx, loaders = split) {
         step = '8';
         notify(label + ' · 加载本机计算模块');
         try {
-          const runner = await require('./portable').open(name, buffer.buffer);
+          const runner = await require('./portable').open(name, buffer.buffer, scalarOnly);
           if (closed) {
             runner.destroy();
             check();
@@ -352,7 +352,7 @@ function localPose(wx, loaders = split) {
           return;
         } catch (e) {
           check();
-          if (typeof wx.createInferenceSession !== 'function') throw e;
+          if (scalarOnly || typeof wx.createInferenceSession !== 'function') throw e;
           step = '3';
           paths.push(path);
           files.writeFileSync(path, buffer.buffer);
@@ -384,12 +384,55 @@ function localPose(wx, loaders = split) {
       abortLoad = null;
     }
   }
-  async function infer(name, data) {
-    check();
+  function validate(name, out, probe) {
+    for (const n of name === 'person' ? [2254, 27048] : [1, 195]) {
+      const values = dataFor(out, n);
+      if (!values.every(Number.isFinite)) throw Error('无效结果');
+      if (probe) {
+        // Deterministic FP32 activations from ONNX Runtime CPU. Never
+        // accept an all-zero or misordered head as a functional engine.
+        const ref = { 2254: -216.066803, 27048: -12.928257, 195: 122.014008, 1: 0 };
+        if (Math.abs(values[0] - ref[n]) > 0.05) throw Error('自检结果异常');
+      }
+    }
+  }
+  function blank(name) {
+    return new Float32Array(models[name].shape.reduce((a, b) => a * b)).buffer;
+  }
+  async function infer(name, data, probe = false, notify = () => {}) {
     const { input, shape } = models[name];
-    const out = await sessions[name].run({ [input]: { shape, type: 'float32', data } });
-    check();
-    return out;
+    async function run(bytes, test) {
+      check();
+      let out;
+      try {
+        out = await sessions[name].run({ [input]: { shape, type: 'float32', data: bytes } });
+      } catch (e) {
+        check();
+        if (!sessions[name].file && !test) throw e;
+        throw problem(name, '7.1', e);
+      }
+      check();
+      try {
+        validate(name, out, test && !!sessions[name].file);
+      } catch (e) {
+        throw problem(name, '7.2', e);
+      }
+      return out;
+    }
+    try {
+      return await run(data, probe);
+    } catch (e) {
+      check();
+      if (sessions[name]?.file !== 'simd') throw e;
+      // One independent scalar rebuild per head. No simulated joints, no
+      // skipped frame and no reuse of the failed graph's intermediate state.
+      sessions[name].destroy();
+      delete sessions[name];
+      notify('正在切换通用计算');
+      await prepare(name, notify, true);
+      const verified = await run(blank(name), true);
+      return probe ? verified : run(data, false);
+    }
   }
   function dispose() {
     if (closed) return;
@@ -409,8 +452,10 @@ function localPose(wx, loaders = split) {
     check();
     if (typeof files.readCompressedFileSync !== 'function' && typeof files.readCompressedFile !== 'function')
       throw problem('person', '2', Error('不支持解压'));
-    await prepare('person', notify);
-    await prepare('pose', notify);
+    for (const name of ['person', 'pose']) {
+      await prepare(name, notify);
+      if (sessions[name].file) await infer(name, blank(name), true, notify);
+    }
   }
   return {
     start(notify = () => {}) {
@@ -430,23 +475,7 @@ function localPose(wx, loaders = split) {
       for (const name of ['person', 'pose']) {
         check();
         notify(name === 'person' ? '检查人体定位运算' : '检查姿态运算');
-        try {
-          const data = new Float32Array(models[name].shape.reduce((a, b) => a * b)).buffer;
-          const out = await infer(name, data);
-          for (const n of name === 'person' ? [2254, 27048] : [1, 195]) {
-            const values = dataFor(out, n);
-            if (!values.every(Number.isFinite)) throw Error('无效结果');
-            // Compare a deterministic FP32 activation from each head against
-            // ONNX Runtime CPU. An all-zero output is not a passing self-test.
-            if (sessions[name].file) {
-              const reference = { 2254: -216.066803, 27048: -12.928257, 195: 122.014008, 1: 0 };
-              if (Math.abs(values[0] - reference[n]) > 0.05) throw Error('自检结果异常');
-            }
-          }
-        } catch (e) {
-          check();
-          throw problem(name, '7', e);
-        }
+        await infer(name, blank(name), true, notify);
       }
     },
     resetTrack() {
@@ -471,19 +500,22 @@ function localPose(wx, loaders = split) {
       // Many competing proposals with no usable primary crop. Re-sample
       // the entire frame including its edges on a different detector grid.
       // A complete, matching pose is required before restoring the track.
-      if (review.length > 3 && track && age + sampleMs <= 350) {
-        const padding = 1.125,
-          extra = [];
+      const recheck = async (padding) => {
+        const extra = [];
         const fresh = await infer('person', sample(image, null, padding));
         const candidate = region(fresh, width, height, id, previous, extra, padding);
-        if (candidate && !extra.length && continues(previous, candidate)) {
-          const points = await pose(candidate);
-          const current = torso(points, width, height);
-          if (complete(points) && current.upright && torsoGap(track, current) < 0.35) {
-            lm = points;
-            roi = candidate;
-            review.length = 0;
-          }
+        if (!candidate || extra.length || !continues(previous, candidate)) return null;
+        const points = await pose(candidate);
+        const current = torso(points, width, height);
+        if (!complete(points) || !current.upright || torsoGap(track, current) >= 0.35) return null;
+        return { points, candidate, current };
+      };
+      if (review.length > 3 && track && age + sampleMs <= 350) {
+        const match = await recheck(1.125);
+        if (match) {
+          lm = match.points;
+          roi = match.candidate;
+          review.length = 0;
         }
       }
       let body = torso(lm, width, height);
@@ -520,6 +552,19 @@ function localPose(wx, loaders = split) {
         }
       }
       if (track && body?.upright && torsoGap(track, body) > 0.75) issue = 'switch';
+      // Before cutting a continuous track, shift the sampling grid once
+      // more for weak proposals. A second observed torso or a track switch
+      // is never cleared by this path. All joints come from this frame.
+      if (track && age <= 350 && (issue === 'crowded' || issue === 'unverified') && uncertainMs > 0) {
+        const match = await recheck(1.0625);
+        if (match && (!reference || torsoGap(reference, match.current) < 0.35)) {
+          lm = match.points;
+          body = match.current;
+          roi = match.candidate;
+          retry = false;
+          issue = '';
+        }
+      }
       // Only observed joints can corroborate an identity conflict on the
       // next sample. Discard all unresolved frames, including crowded lists,
       // and cap the entire uncertain interval below the 160 ms gait gap.

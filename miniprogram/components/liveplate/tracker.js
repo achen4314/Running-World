@@ -141,6 +141,102 @@ function capture(width, height) {
   };
 }
 
+// A callback timestamp includes scheduling latency. Only centre a sample
+// on its neighbours when all nine arrivals support the same cadence. Never
+// insert points, bridge a drop or use corrected times to bypass raw checks.
+function centeredTimes(points) {
+  if (points.length < 9) return points;
+  const period = (points[points.length - 1].t - points[0].t) / (points.length - 1);
+  return points.map((p, i) => {
+    if (i < 4 || i + 4 >= points.length) return p;
+    let mean = 0;
+    for (let j = i - 4; j <= i + 4; j++) mean += points[j].t / 9;
+    for (let j = i - 4; j <= i + 4; j++) {
+      if (Math.abs(points[j].t - mean - (j - i) * period) > period * 0.4) return p;
+      if (j > i - 4 && Math.abs(points[j].t - points[j - 1].t - period) > period * 0.65) return p;
+    }
+    return { ...p, t: mean };
+  });
+}
+// Fast plateaus often begin between two frames. Only refine when the
+// observed travel is linear to subpixel accuracy and both ends are still.
+// With stationary endpoints and a smooth reversal, travel near the
+// endpoints is approximately quadratic in time. Fit sqrt(distance)
+// separately at each end. Leave unsteady or unsupported cases unchanged.
+function refineRep(rep, points) {
+  const period = 1000 / rep.fps;
+  const margin = Math.max(period, Math.min(80, rep.seconds * 60));
+  const start = points.filter((p) => p.t < rep.startMs - margin).slice(-3);
+  const end = points.filter((p) => p.t > rep.endMs + margin).slice(0, 3);
+  if (start.length < 3 || end.length < 3) return rep;
+  const mean = (a) => a.reduce((n, v) => n + v, 0) / a.length;
+  const bottom = mean(start.map((p) => p.y)),
+    top = mean(end.map((p) => p.y));
+  const span = bottom - top;
+  if (
+    span < 10 ||
+    start.some((p) => Math.abs(p.y - bottom) > 0.35) ||
+    end.some((p) => Math.abs(p.y - top) > 0.35)
+  )
+    return rep;
+  const observed = points.filter(
+    (p) =>
+      p.t >= rep.startMs - period &&
+      p.t <= rep.endMs + period &&
+      bottom - p.y > 0.04 * span &&
+      p.y - top > 0.04 * span,
+  );
+  if (observed.length < 6 || observed[0].y - observed[observed.length - 1].y < span * 0.6) return rep;
+  const t = mean(observed.map((p) => p.t)),
+    y = mean(observed.map((p) => p.y));
+  const slope = mean(observed.map((p) => (p.t - t) * (p.y - y))) / mean(observed.map((p) => (p.t - t) ** 2));
+  if (!(slope < 0)) return rep;
+  const curved = observed.some((p) => Math.abs(p.y - y - slope * (p.t - t)) > 0.35);
+  function boundary(level, dir) {
+    if (!curved) return t + (level - y) / slope;
+    const side = points.filter((p) => {
+      const d = (level - p.y) * dir;
+      return (
+        p.t >= rep.startMs - margin &&
+        p.t <= rep.endMs + margin &&
+        d > Math.max(0.4, span * 0.012) &&
+        d < 0.15 * span
+      );
+    });
+    if (side.length < 4) return NaN;
+    const root = (p) => Math.sqrt((level - p.y) * dir);
+    const tm = mean(side.map((p) => p.t)),
+      ym = mean(side.map(root));
+    const m = mean(side.map((p) => (p.t - tm) * (root(p) - ym))) / mean(side.map((p) => (p.t - tm) ** 2));
+    if (!(m * dir > 0) || side.some((p) => Math.abs(ym + m * (p.t - tm) - root(p)) > 0.1)) return NaN;
+    return tm - ym / m;
+  }
+  const startMs = boundary(bottom, 1),
+    endMs = boundary(top, -1);
+  if (
+    !Number.isFinite(startMs + endMs) ||
+    Math.abs(startMs - rep.startMs) > margin ||
+    Math.abs(endMs - rep.endMs) > margin
+  )
+    return rep;
+  const seconds = (endMs - startMs) / 1000,
+    speed = rep.distance / seconds;
+  return seconds >= 0.12 && seconds <= 8 && speed <= 4 ? { ...rep, startMs, endMs, seconds, speed } : rep;
+}
+function measuredLifts(points, cm) {
+  const raw = plateLifts(points, cm);
+  if (!raw.length) return raw;
+  const centered = centeredTimes(points);
+  const fit = plateLifts(centered, cm);
+  if (fit.length !== raw.length) return raw;
+  const limit = Math.max(80, (2 * 1000) / plateSampleRate(points));
+  return fit.every(
+    (r, i) => Math.abs(r.startMs - raw[i].startMs) <= limit && Math.abs(r.endMs - raw[i].endMs) <= limit,
+  )
+    ? fit.map((r) => refineRep(r, centered))
+    : raw;
+}
+
 function tracker(first, cm) {
   const image = capture(first.width, first.height);
   const points = [];
@@ -160,6 +256,7 @@ function tracker(first, cm) {
     deadline = null;
   }
   function step(frame, now) {
+    if (!Number.isFinite(now)) throw Error(gap);
     const recording = started !== null;
     let problem = image.read(frame);
     // A first lock scans several channels. Start the stability clock again
@@ -204,7 +301,7 @@ function tracker(first, cm) {
     if (now - lastUpdate < 125 && !problem) return null;
     lastUpdate = now;
     if (started !== null) {
-      const reps = plateLifts(points, cm);
+      const reps = measuredLifts(points, cm);
       return {
         phase: 'record',
         point: seed,
@@ -246,7 +343,15 @@ function tracker(first, cm) {
       lastUpdate = -Infinity;
     },
     start(now) {
-      if (!ready || started !== null || deadline !== null || now - last > 100) return false;
+      if (
+        !Number.isFinite(now) ||
+        now < last ||
+        !ready ||
+        started !== null ||
+        deadline !== null ||
+        now - last > 100
+      )
+        return false;
       deadline = now + 3000;
       lastUpdate = -Infinity;
       return true;
@@ -256,13 +361,15 @@ function tracker(first, cm) {
       const fps = plateSampleRate(points);
       if (fps < 20) throw Error(slow);
       if (points.some((p, i) => i > 0 && p.t - points[i - 1].t > Math.min(100, 2600 / fps))) throw Error(gap);
-      const reps = plateLifts(points, cm);
+      const reps = measuredLifts(points, cm);
       if (!reps.length) throw Error('未识别到完整上升，请保持圆片可见，在顶端停稳再结束');
       const speeds = reps.map((r) => r.speed);
       return {
         kind: 'speed',
         label: '杠铃向心均速',
         method: 'plate',
+        timingVersion: 'arrival-2',
+        shortAscent: reps.some((r) => r.frames < 10),
         input: cm,
         diameterCm: cm,
         frames: points.length,
@@ -284,4 +391,4 @@ function tracker(first, cm) {
     },
   };
 }
-module.exports = { tracker, projection };
+module.exports = { tracker, projection, centeredTimes };

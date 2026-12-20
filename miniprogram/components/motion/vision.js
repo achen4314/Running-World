@@ -205,7 +205,7 @@ function videoTask(wx, file, id, progress = () => {}, preferLocal = false, offer
           error.conflict = reason.conflict;
           return finish(reject, error);
         }
-        if (code === 'load_model') {
+        if (code === 'load_model' || (code === 'local_detect' && reason?.modelStep)) {
           const safeStep = /^[DP][1-8](?:\.[12])?$/.test(reason?.modelStep);
           return finish(
             reject,

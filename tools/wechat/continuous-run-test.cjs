@@ -5,7 +5,15 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const src = readFileSync(join(__dirname, '../../miniprogram/components/motion/vision.js'), 'utf8');
 
-function clip({ n = 200, ambiguous = [], missing = [], multiple = [], badTime, enabled = true } = {}) {
+function clip({
+  n = 200,
+  fps = 20,
+  ambiguous = [],
+  missing = [],
+  multiple = [],
+  badTime,
+  enabled = true,
+} = {}) {
   const state = { reset: 0, closed: 0 };
   const model = {
     async start() {},
@@ -28,7 +36,7 @@ function clip({ n = 200, ambiguous = [], missing = [], multiple = [], badTime, e
   const wx = {
     chooseMedia() {},
     getVideoInfo({ success }) {
-      success({ fps: 20, duration: n / 20 });
+      success({ fps, duration: n / fps });
     },
     createVideoDecoder() {
       let end;
@@ -50,7 +58,7 @@ function clip({ n = 200, ambiguous = [], missing = [], multiple = [], badTime, e
             width: 48,
             height: 48,
             data: new ArrayBuffer(48 * 48 * 4),
-            pkPts: i === badTime ? 0 : i * 50000,
+            pkPts: i === badTime ? 0 : (i * 1e6) / fps,
           };
         },
       };
@@ -100,4 +108,15 @@ test('a 200ms gap splits a run even if no ambiguous skeleton was found', async (
     clip({ missing: [110, 111, 112] }).task.run(),
     (e) => e.code === 'gap' && e.segment.from === 0 && e.segment.to === 5450,
   );
+});
+test('25 seconds at 30 fps retain both endpoints and original times around three isolated misses', async () => {
+  const c = clip({ n: 750, fps: 30, missing: [20, 215, 607] });
+  const out = await c.task.run();
+  assert.equal(c.i, 750);
+  assert.equal(out.frames.length, 747);
+  assert.equal(out.frames[0].t, 0);
+  assert.ok(Math.abs(out.frames[20].t - 700) < 1e-5);
+  assert.ok(Math.abs(out.frames.at(-1).t - 749000 / 30) < 1e-5);
+  assert.equal(c.reset, 0);
+  assert.equal(c.closed, 1);
 });

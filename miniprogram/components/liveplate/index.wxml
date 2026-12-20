@@ -12,6 +12,7 @@
   <view class="card">
    <view class="sub">{{result.diameterCm}} cm · {{result.frames}} 帧 · {{result.fps}} fps</view>
    <view class="row" wx:for="{{result.metrics}}" wx:key="label">{{item.label}}<text>{{item.value}} {{item.unit}}</text></view>
+   <view class="guide" wx:if="{{result.shortAscent}}">部分上升不足 10 帧，速度误差可能较大。建议改善光线后复测。</view>
    <view class="row rep" wx:for="{{result.reps}}" wx:key="index">
     <text>第 {{item.index}} 次</text><text>{{item.cm}} cm</text><text>{{item.seconds}} s</text><text>{{item.speed}} m/s</text>
    </view>

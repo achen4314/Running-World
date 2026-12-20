@@ -405,3 +405,67 @@ test('the recording indicator appears on the first frame at the countdown deadli
   assert.equal(first?.phase, 'record');
   assert.match(first.status, /0\.0 s/);
 });
+
+test('centre only bounded callback jitter and preserve raw gaps and end times', () => {
+  const { centeredTimes } = unit.exports;
+  const points = Array.from({ length: 50 }, (_, i) => ({ t: i * 40 + Math.sin(3.7 * i) * 12, y: i }));
+  const snapshot = JSON.stringify(points);
+  const out = centeredTimes(points);
+  assert.equal(snapshot, JSON.stringify(points));
+  assert.equal(out[0].t, points[0].t);
+  assert.equal(out.at(-1).t, points.at(-1).t);
+  for (let i = 4; i < 46; i++) assert.ok(Math.abs(out[i].t - i * 40) < 2);
+  const gap = points.filter((_, i) => i !== 24 && i !== 25);
+  const fitted = centeredTimes(gap);
+  assert.equal(fitted[24].t - fitted[23].t, gap[24].t - gap[23].t);
+  const tr = tracker(still, 45);
+  assert.throws(() => tr.step(still, NaN), /帧间隔/);
+});
+test('synthetic 45 cm linear ascents across 24, 30 and 60 fps with bounded callback jitter', () => {
+  for (const hz of [24, 30, 60])
+    for (const speed of [0.25, 0.45, 0.75, 1, 1.5])
+      for (const jitter of [0, 0.3]) {
+        const t = tracker(still, 45),
+          dt = 1000 / hz,
+          total = 0.45 / speed;
+        let started = false;
+        for (let i = 0; i < Math.round(hz * (5.3 + total)); i++) {
+          const u = Math.min(1, Math.max(0, (i / hz - 4.3) / total));
+          const ms = i * dt + dt * jitter * Math.sin(i * 3.7);
+          const row = t.step(u ? disk(130 - 40 * u) : still, ms);
+          if (!i) t.select({ x: 80, y: 130 });
+          if (!started && row?.ready) started = t.start(ms);
+        }
+        const result = t.finish();
+        assert.equal(result.reps.length, 1);
+        const rep = result.reps[0];
+        assert.ok(Math.abs(rep.speed - speed) <= 0.021, JSON.stringify({ hz, speed, jitter, rep }));
+        assert.ok(Math.abs(rep.cm - 45) < 0.6);
+        assert.ok(Math.abs(rep.seconds - total) < dt / 1000);
+      }
+});
+
+test('accelerating and decelerating lifts retain the measured displacement and flag short ascents', () => {
+  for (const hz of [24, 30, 60])
+    for (const speed of [0.25, 0.45, 0.75, 1, 1.5])
+      for (const jitter of [0, 0.3]) {
+        const t = tracker(still, 45),
+          dt = 1000 / hz,
+          total = 0.45 / speed;
+        let started = false;
+        for (let i = 0; i < Math.round(hz * (5.3 + total)); i++) {
+          const u = Math.min(1, Math.max(0, (i / hz - 4.3) / total));
+          const ms = i * dt + dt * jitter * Math.sin(i * 3.7);
+          const row = t.step(u ? disk(130 - 20 * (1 - Math.cos(Math.PI * u))) : still, ms);
+          if (!i) t.select({ x: 80, y: 130 });
+          if (!started && row?.ready) started = t.start(ms);
+        }
+        const r = t.finish();
+        assert.equal(r.reps.length, 1);
+        const rep = r.reps[0];
+        assert.ok(Math.abs(rep.cm - 45) < 0.6);
+        // With rounded timestamps, allow up to one source frame at each end.
+        assert.ok(Math.abs(rep.seconds - total) <= (2 * dt) / 1000 + 0.001);
+        if (hz === 24 && speed === 1.5) assert.equal(r.shortAscent, true);
+      }
+});

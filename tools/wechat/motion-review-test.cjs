@@ -105,10 +105,10 @@ async function nativeRejection(ctx, code = 'multiple') {
   ctx.jobs.at(-1).fail(rejected(code));
   await first;
 }
-test('4.1.6 review is explicitly bound and distinct from retry', () => {
+test('4.1.7 review is explicitly bound and distinct from retry', () => {
   const { c } = mount();
   const wxml = source('index.wxml');
-  assert.match(wxml, /4\.1\.6/);
+  assert.match(wxml, /4\.1\.7/);
   assert.match(wxml, /bindtap="reviewVideo">用 33 点复核此视频/);
   assert.match(wxml, /bindtap="retryVideo">重试微信识别/);
   assert.equal(typeof c.reviewVideo, 'function');

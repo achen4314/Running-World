@@ -124,3 +124,90 @@ for (const variant of ['simd', 'scalar']) {
       await assert.rejects(runner.run(x));
     });
 }
+
+// Run real kernels and corrupt just the selected output in the adapter.
+function injected(fault) {
+  const f = fixture('simd');
+  const loader = (path) => {
+    const lib = f.lib(path);
+    if (path !== './portable') return lib;
+    const open = lib.open;
+    lib.open = async (...args) => {
+      const runner = await open(...args);
+      const run = runner.run.bind(runner);
+      let i = 0;
+      runner.run = async (input) => {
+        const result = await run(input);
+        fault(args[0], runner.file, ++i, result, input);
+        return result;
+      };
+      return runner;
+    };
+    return lib;
+  };
+  loader.async = f.lib.async;
+  const mod = {};
+  compileFunction(readFileSync(join(root, 'components/motion/local-pose.js'), 'utf8'), [
+    'module',
+    'require',
+    'WXWebAssembly',
+  ])(mod, loader, f.wasm);
+  return mod.exports.localPose(f.wx);
+}
+for (const mode of ['exception', 'zero', 'NaN', 'shape'])
+  test('D7 startup recovers with a verified scalar graph after ' + mode, async () => {
+    const log = [];
+    const local = injected((name, file, i, out) => {
+      if (name !== 'person') return;
+      log.push(file);
+      if (file !== 'simd') return;
+      if (mode === 'exception') throw Error('private device detail');
+      if (mode === 'shape') Object.values(out)[0].shape = [99];
+      else for (const x of Object.values(out)) new Float32Array(x.data).fill(mode === 'zero' ? 0 : NaN);
+    });
+    try {
+      await local.start();
+      await local.verify(() => {});
+      assert.equal(local.engine(), '通用计算');
+      assert.deepEqual(log, ['simd', 'scalar', 'scalar']);
+    } finally {
+      local.dispose();
+    }
+  });
+test('a mid-clip trap replays the same pixels once and leaves subsequent frames on scalar', async () => {
+  const log = [];
+  const local = injected((name, file, i, out, input) => {
+    if (name !== 'person') return;
+    const x = new Float32Array(Object.values(input)[0].data);
+    log.push([file, x[112 * 224 + 112]]);
+    if (file === 'simd' && i === 2) throw Error('trap');
+  });
+  try {
+    await local.start();
+    const image = { width: 128, height: 128, frameBuffer: new Uint8Array(128 * 128 * 4).fill(165).buffer };
+    await local.detect(image, 'run');
+    await local.detect(image, 'run');
+    assert.deepEqual(
+      log.map((x) => x[0]),
+      ['simd', 'simd', 'scalar', 'scalar', 'scalar'],
+    );
+    assert.notEqual(log[1][1], 0);
+    assert.equal(log[1][1], log[3][1]);
+    assert.equal(log[2][1], 0);
+  } finally {
+    local.dispose();
+  }
+});
+for (const fault of ['person', 'pose'])
+  test('both engines failing ' + fault + ' cannot pass or expose native error data', async () => {
+    const local = injected((name, file, i, out) => {
+      if (name !== fault) return;
+      if (fault === 'person') throw Error('private detail');
+      for (const obj of Object.values(out)) new Float32Array(obj.data).fill(NaN);
+    });
+    await assert.rejects(
+      local.start(),
+      (e) => e.modelStep === (fault === 'person' ? 'D7.1' : 'P7.2') && !e.message.includes('private'),
+    );
+    await assert.rejects(local.start(), /取消/);
+  });

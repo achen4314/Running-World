@@ -742,3 +742,17 @@ test('an overcrowded proposal set needs a fresh single pose in the padded full f
   );
   f.verifyCleanup();
 });
+
+test('a weak second proposal needs a matching full-frame rescan, never copied joints', async () => {
+  const boxesByFrame = [boxes(), boxes({ second: [185, 112] }), boxes({ second: [185, 112] }), boxes()];
+  const poses = [upright(), upright(), landmarks(0.1), upright(), landmarks(0.1), upright(2)];
+  const f = fixture({ inference: (name) => (name === 'person' ? boxesByFrame.shift() : poses.shift()) });
+  await f.start();
+  const detect = () => f.runner.detect(image(224, 224), 'run', 50);
+  assert.ok(await detect());
+  assert.equal(await detect(), null);
+  const result = await detect();
+  close(result[23][0], (112 + 2 * 1.0625) / 224);
+  assert.equal(poses.length, 0);
+  f.verifyCleanup();
+});
