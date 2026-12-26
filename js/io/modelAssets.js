@@ -44,43 +44,83 @@ export async function matches(bytes, key) {
   return Array.from(digest, (v) => v.toString(16).padStart(2, '0')).join('') === expected;
 }
 
-async function fromNetwork(url, key, progress, attempt) {
-  const size = resources[key][1];
+const partSize = 512*1024;
+// HTTP ranges refer to identity-encoded bytes. The browser may decompress
+// the first whole response. All offsets below count decoded bytes.
+async function transfer(url, target, start, end, progress, {range=false,repair=false,probe=false}={}) {
   const controller = new AbortController();
   let timer;
-  function reset() {
+  function reset(ms=22000) {
     clearTimeout(timer);
-    timer = setTimeout(() => controller.abort(), 20000);
+    timer = setTimeout(() => controller.abort(),ms);
   }
   try {
-    reset();
-    const res = await fetch(url, { credentials: 'omit', cache: attempt ? 'reload' : 'default', signal: controller.signal });
-    if (res.status !== 200) throw Error('HTTP ' + res.status);
-    // Content-Length often describes the compressed stream, not the asset.
-    const reader = res.body?.getReader?.();
-    let bytes;
+    reset(range ? 18000 : 15000);
+    const headers = range ? { Range:'bytes='+start+'-'+(end-1) } : {};
+    const res = await fetch(url, { credentials:'omit', cache:repair?'reload':'default',
+      headers, signal:controller.signal, priority:'high' });
+    if (res.status===206 && range) {
+      if (res.headers.get('Content-Range')!=='bytes '+start+'-'+(end-1)+'/'+target.length)
+        throw Error('资源位置不匹配');
+    } else if (res.status===200 && (!range || probe)) {
+      // A host without range support may answer the probe with the full file.
+      start=0;
+      end=target.length;
+    } else throw Error('HTTP '+res.status);
+    let pos=start;
+    const append=chunk=>{
+      reset();
+      if (pos+chunk.length>end) throw Error('资源长度异常');
+      target.set(chunk,pos);
+      pos+=chunk.length;
+      progress(pos);
+    };
+    const reader=res.body?.getReader?.();
     if (reader) {
-      bytes = new Uint8Array(size);
-      let pos = 0;
-      while (true) {
-        const part = await reader.read();
+      for (;;) {
+        const part=await reader.read();
         if (part.done) break;
-        reset();
-        if (pos + part.value.length > size) {
-          controller.abort();
-          throw Error('资源长度异常');
-        }
-        bytes.set(part.value, pos);
-        pos += part.value.length;
-        progress(pos, false);
+        append(part.value);
       }
-      if (pos !== size) throw Error('资源不完整');
-    } else bytes = new Uint8Array(await res.arrayBuffer());
-    if (!(await matches(bytes, key))) throw Error('资源校验失败');
-    return bytes;
+    } else append(new Uint8Array(await res.arrayBuffer()));
+    if (pos!==end) throw Error('资源不完整');
+    return end;
+  } catch(e) {
+    controller.abort();
+    throw e;
   } finally {
     clearTimeout(timer);
   }
+}
+
+// A failed whole-file request on a weak connection must not mean another
+// whole download. Probe range support before starting parallel requests.
+async function resume(url, bytes, offset, progress) {
+  const len=bytes.length, first=Math.min(len,offset+partSize);
+  let next=await transfer(url,bytes,offset,first,progress,{range:true,repair:true,probe:true});
+  if (next===len) return;
+  let received=first;
+  let stopped=false;
+  const worker=async()=>{
+    while(!stopped && next<len) {
+      const start=next, end=Math.min(len,next+partSize);
+      next=end;
+      for(let i=0;i<2;i++) {
+        try {
+          await transfer(url,bytes,start,end,()=>{},{range:true,repair:true});
+          received+=end-start;
+          if(!stopped) progress(received);
+          break;
+        } catch(e) {
+          if (i || globalThis.navigator?.onLine===false) {stopped=true;throw e;}
+        }
+      }
+    }
+  };
+  // Settle all writers before a whole-file retry reuses the same buffer.
+  const all=await Promise.allSettled([worker(),worker(),worker()]);
+  const failure=all.find(r=>r.status==='rejected');
+  if(failure) throw failure.reason;
 }
 
 async function read(key, progress) {
@@ -101,14 +141,31 @@ async function read(key, progress) {
       await bounded(cache.delete(id), 2000);
     }
   } catch { /* Storage unavailable, keep the verified bytes in memory. */ }
-  let error;
+  let error, offset=0;
+  const bytes=new Uint8Array(size);
+  const received=pos=>{offset=pos;progress(pos,false);};
   for (let i = 0; i < 2; i++) {
     try {
       if (i) {
         url.searchParams.set('repair', sha.slice(0, 12));
         await new Promise((resolve) => setTimeout(resolve, 350));
       }
-      const bytes = await fromNetwork(url, key, progress, i);
+      if(i && size>partSize && offset<size) {
+        try {
+          await resume(url,bytes,offset,n=>progress(n,false));
+          if (!(await matches(bytes,key))) throw Error('分段资源校验失败');
+        }
+        catch(e) {
+          if(globalThis.navigator?.onLine===false)throw e;
+          // Certain proxies reject all ranged requests.
+          await transfer(url,bytes,0,size,received,{repair:true});
+        }
+      } else await transfer(url,bytes,0,size,received,{repair:!!i});
+      if (!(await matches(bytes,key))) {
+        // Never trust an unverified prefix on an integrity error.
+        offset=size;
+        throw Error('资源校验失败');
+      }
       progress(size, false);
       let saved = false;
       if (cache) {

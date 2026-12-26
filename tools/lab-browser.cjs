@@ -242,7 +242,7 @@ const { chromium } = require('playwright'),
     });
     assert.equal(
       await p.evaluate(async () => {
-        const cache = await caches.open('running-world-web-420');
+        const cache = await caches.open('running-world-web-421');
         const assets = ['index.html', 'js/ui/lab.js', 'js/core/lab.js', 'css/lab.css', 'css/first.css', 'js/core/atlas-map.js', 'js/io/poseEngine.js','js/io/mediaFrames.js','js/io/graphRunner.js','js/ui/videoReview.js','css/video.css'];
         return (await Promise.all(assets.map((path) => cache.match(new URL(path, location.href))))).every(
           (r) => r?.ok,

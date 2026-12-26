@@ -191,3 +191,48 @@ for (const type of ['calf','squat','airSquat','pullup','pushup','jump']) {
     assert.ok(!Number.isFinite(r.score));
   });
 }
+test('interrupted model resumes at the first missing byte, including one lost range',async t=>{
+  const fileBytes=await file(resources.lite[0]);
+  const prefix=219837, offsets=[];
+  let failed=false;
+  t.mock.method(globalThis,'fetch',async(_url,options)=>{
+    if(!options.headers.Range) return new Response(fileBytes.subarray(0,prefix));
+    const [start,end]=options.headers.Range.slice(6).split('-').map(Number);
+    offsets.push(start);
+    if (start>prefix && !failed){failed=true;throw new Error('connection lost');}
+    return new Response(fileBytes.subarray(start,end+1),{status:206,headers:{
+      'Content-Range':'bytes '+start+'-'+end+'/'+fileBytes.length,
+    }});
+  });
+  const result=await asset('lite');
+  assert.equal(offsets[0],prefix);
+  assert.ok(offsets.length>=10&&failed);
+  assert.equal(new Set(offsets).size,offsets.length-1);
+  assert.ok(await matches(result.bytes,'lite'));
+});
+test('a server ignoring Range returns a whole response with no partial concatenation',async t=>{
+  const data=await file(resources.pose[0]);
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>{
+    calls++;
+    return new Response(calls===1?data.subarray(0,30000):data);
+  });
+  assert.ok(await matches((await asset('pose')).bytes,'pose'));
+  assert.equal(calls,2);
+});
+test('a corrupt prefix never escapes verification after range recovery',async t=>{
+  const data=await file(resources.pose[0]);
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async(_url,opts)=>{
+    calls++;
+    const offset=data.length-1234;
+    if(calls===1)return new Response(new Uint8Array(offset));
+    if(calls===2){
+      assert.equal(opts.headers.Range,'bytes='+offset+'-'+(data.length-1));
+      return new Response(data.subarray(offset),{status:206,headers:{'Content-Range':'bytes '+offset+'-'+(data.length-1)+'/'+data.length}});
+    }
+    return new Response(data);
+  });
+  assert.ok(await matches((await asset('pose')).bytes,'pose'));
+  assert.equal(calls,3);
+});

@@ -2354,6 +2354,15 @@ $('#sheet-mask').addEventListener('click', ()=>{stopStream();closeSheet();});
 
 // ---------------------------------------------------------------- 模型状态
 function trackModel() {
+  // The offline shell is optional. Let first-use models and the media parser
+  // get the connection before the service worker fetches the rest of the app.
+  let started=false;
+  const setupOffline=()=>{
+    if (started) return;
+    started=true;
+    registerSW();
+  };
+  $('#offline').textContent='识别资源准备后将缓存离线页面。';
   const prepare=$('#cache-models');
   const summary=$('#cache-result');
   prepare.onclick=async()=>{
@@ -2374,6 +2383,7 @@ function trackModel() {
       clearTimeout(timer);
       chip.hidden=st.phase==='idle' || !!st.error;
       chip.classList.toggle('ready',st.ready);
+      if(st.ready || st.error) setupOffline();
       if(st.ready) {
         txt.textContent='本机识别已就绪';
         timer=setTimeout(()=>{chip.hidden=true;},3600);
@@ -2383,13 +2393,14 @@ function trackModel() {
     });
     window.addEventListener('online',()=>{ if(mod.poseKitState.error) mod.preloadPoseKit(); });
     mod.preloadPoseKit();
-  }).catch(()=>{chip.hidden=true;});
+  }).catch(()=>{chip.hidden=true;setupOffline();});
 }
 
 function registerSW() {
   $('#offline').textContent='请使用 HTTPS 或本机地址启用离线缓存。';
   if (!('serviceWorker' in navigator)) return;
   if (location.protocol !== 'https:' && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') return;
+  $('#offline').textContent='正在缓存离线页面…';
   navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(()=>navigator.serviceWorker.ready).then(()=>{
     $('#offline').textContent='离线页面已就绪';
   }).catch(()=>{$('#offline').textContent='离线缓存不可用。';});
@@ -2455,7 +2466,6 @@ async function init() {
   if (p || !cmpParam) go(p||'home', { silent: true });
   if (location.hash === '#compare' && (!S.cmp.a || !S.cmp.b)) defaultCompare();
 
-  registerSW();
   trackModel();
 
   // 便于排查与自动化验证

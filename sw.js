@@ -1,6 +1,6 @@
 // Install a complete release before switching. Only the listed application
 // code is cached here. The model loader separately validates and stores weights.
-const APP='running-world-web-420';
+const APP='running-world-web-421';
 const assets=[
  'css/video.css','js/ui/videoReview.js','vendor/NOTICE.md',
  ...['poseEngine','modelAssets','poseGraphs','poseTrack','graphRunner','cpuPose','mediaFrames'].map(n=>'js/io/'+n+'.js'),
@@ -23,10 +23,11 @@ self.addEventListener('install',event=>event.waitUntil((async()=>{
   while(queue.length){
    const key=new URL(queue.shift(),scope);
    const url=new URL(key);
-   url.searchParams.set('release',APP);
+   const upgrade=!!self.registration.active;
+   if(upgrade)url.searchParams.set('release',APP);
    for(let i=0;i<3;i++){
     try{
-     const response=await fetch(url,{cache:'reload'});
+     const response=await fetch(url,{cache:upgrade||i?'reload':'default',priority:'low'});
      if(!response.ok||response.redirected)throw Error('Missing '+key.pathname);
      await cache.put(key,response);
      break;
@@ -37,7 +38,7 @@ self.addEventListener('install',event=>event.waitUntil((async()=>{
    }
   }
  }
- await Promise.all(Array.from({length:6},add));
+ await Promise.all(Array.from({length:3},add));
  await self.skipWaiting();
 })()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{

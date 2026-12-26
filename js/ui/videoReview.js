@@ -115,6 +115,10 @@ export function chooseRegion(file, initial, accept) {
   const frame=d.querySelector('.scan-frame'), v=d.querySelector('video'), box=d.querySelector('i');
   const [time,w,h]=d.querySelectorAll('input'), submit=d.querySelector('.scan-primary');
   const src=URL.createObjectURL(file);
+  const ctl=new AbortController();
+  const hint=d.querySelector('p');
+  const instructions=hint.textContent;
+  let fallback=false,watch;
   let cx=initial?initial.x+initial.w/2:0.5, cy=initial?initial.y+initial.h/2:0.5, crop;
   w.value=initial?.w??0.5;
   h.value=initial?.h??1;
@@ -135,6 +139,8 @@ export function chooseRegion(file, initial, accept) {
   const close=()=>d.close();
   d.querySelector('header button').onclick=close;
   d.onclose=()=>{
+    clearTimeout(watch);
+    ctl.abort();
     window.removeEventListener('pagehide',close);
     window.removeEventListener('hashchange',close);
     v.onerror=v.onloadeddata=null;
@@ -146,13 +152,51 @@ export function chooseRegion(file, initial, accept) {
   window.addEventListener('pagehide',close);
   window.addEventListener('hashchange',close);
   v.onloadeddata=()=>{
+    clearTimeout(watch);
+    if(fallback)return;
     frame.style.width='min(100%, '+(40*v.videoWidth/v.videoHeight)+'vh)';
     if (Number.isFinite(v.duration)) time.max=String(Math.max(0,v.duration-0.04));
     else time.disabled=true;
     update();
     submit.disabled=false;
   };
-  v.onerror=()=>{d.querySelector('p').textContent='此浏览器不能预览原片。可用相册裁剪后重新导入。';};
+  const software=async()=>{
+    if(fallback || ctl.signal.aborted)return;
+    fallback=true;
+    v.onerror=v.onloadeddata=null;
+    hint.textContent='正在读取兼容预览…';
+    v.remove();
+    const canvas=document.createElement('canvas');
+    frame.prepend(canvas);
+    try {
+      const {previewTrack}=await import('../io/mediaFrames.js');
+      const source=await previewTrack(file,ctl.signal);
+      frame.style.width='min(100%, '+(40*source.aspect)+'vh)';
+      time.min=String(source.first);
+      time.max=String(Math.max(source.first,source.end-.04));
+      time.value=time.min;
+      let moving=false;
+      time.oninput=async()=>{
+        if(moving)return;
+        moving=true;
+        submit.disabled=true;
+        try {
+          let t;
+          do {
+            t=Number(time.value);
+            await source.show(t,canvas);
+          } while(!ctl.signal.aborted && t!==Number(time.value));
+          update();
+          hint.textContent=instructions;
+          submit.disabled=false;
+        } catch {hint.textContent='拖动时间条选择其他画面。';}
+        finally {moving=false;}
+      };
+      await time.oninput();
+    } catch {hint.textContent='此文件无法预览，请先确认本机保存了完整原片。';}
+  };
+  v.onerror=software;
+  watch=setTimeout(software,5000);
   submit.onclick=()=>{close();accept(crop);};
   v.muted=true;
   v.src=src;

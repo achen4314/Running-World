@@ -1,10 +1,10 @@
-# Running World · 网页版 4.2.0
+# Running World · 网页版 4.2.1
 
 本地优先的跑步与动作分析工作台。访问仓库的默认分支 hawkin 获取开发版本。GitHub Pages 由单独的 gh-pages 分支发布，版本可能不同。
 
 ## 网页视频分析
 
-[直接导入视频](https://achen4314.github.io/Running-World/?v=420#run) · [运动图谱](https://achen4314.github.io/Running-World/?v=420) · [动作测试](https://achen4314.github.io/Running-World/?v=420#test)
+[直接导入视频](https://achen4314.github.io/Running-World/?v=421#run) · [运动图谱](https://achen4314.github.io/Running-World/?v=421) · [动作测试](https://achen4314.github.io/Running-World/?v=421#test)
 
 在跑步或测试页选择视频即可。第一次联网时，选片和识别资源准备可以同时进行。正常使用只需要当前引擎。「我的」里的「备好全部离线识别资源」可同时下载备用引擎。离线使用前需确认页面与识别资源均已缓存。清除网站数据、空间不足或浏览器回收缓存后需要重新联网。历史数据和备份请单独保管。
 
