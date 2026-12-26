@@ -30,7 +30,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <link rel="stylesheet" href="css/lab.css?v=410">
 <link rel="stylesheet" href="css/journey.css?v=410">
 <link rel="stylesheet" href="css/first.css?v=411">
-<link rel="stylesheet" href="css/video.css?v=424">
+<link rel="stylesheet" href="css/video.css?v=425">
 </head>
 <body>
 <div id="flow" aria-hidden="true"><div></div><svg viewBox="0 0 1200 800" preserveAspectRatio="none"><path d="M-50 410 C350 70 715 1050 1250 260"/><path d="M-50 423 C350 89 715 1042 1250 277"/><path d="M-50 436 C350 108 715 1034 1250 294"/><path d="M-50 449 C350 127 715 1026 1250 311"/><path d="M-50 462 C350 146 715 1018 1250 328"/><path d="M-50 475 C350 165 715 1010 1250 345"/><path d="M-50 488 C350 184 715 1002 1250 362"/><path d="M-50 501 C350 203 715 994 1250 379"/><path d="M-50 514 C350 222 715 986 1250 396"/><path d="M-50 527 C350 241 715 978 1250 413"/><path d="M-50 540 C350 260 715 970 1250 430"/><path d="M-50 553 C350 279 715 962 1250 447"/><path d="M-50 566 C350 298 715 954 1250 464"/><path d="M-50 579 C350 317 715 946 1250 481"/></svg></div>
@@ -64,7 +64,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
   <label>训练目标<select name="goal"><option>改善跑姿</option><option>养成运动习惯</option><option>完成 5 公里</option><option>完成 10 公里</option><option>半程马拉松</option><option>全程马拉松</option><option>力量训练</option><option>动作评估</option></select></label>
   <button class="btn primary block">保存档案</button>
  </form></details>
- <div class="card panel settings"><h3>应用设置</h3><button class="btn" id="theme">切换外观</button> <button class="btn" id="install">添加到桌面</button><p>网页版 4.2.4 · 兼容解码使用 <a href="https://ffmpeg.org/" target="_blank" rel="noopener">FFmpeg</a>（LGPL 2.1+） · <a href="vendor/NOTICE.md" target="_blank" rel="noopener">开源说明</a></p><p id="offline"></p><p id="offline-vision"></p><button type="button" id="cache-models" class="btn">备好全部离线识别资源</button>
+ <div class="card panel settings"><h3>应用设置</h3><button class="btn" id="theme">切换外观</button> <button class="btn" id="install">添加到桌面</button><p>网页版 4.2.5 · 兼容解码使用 <a href="https://ffmpeg.org/" target="_blank" rel="noopener">FFmpeg</a>（LGPL 2.1+） · <a href="vendor/NOTICE.md" target="_blank" rel="noopener">开源说明</a></p><p id="offline"></p><p id="offline-vision"></p><button type="button" id="cache-models" class="btn">备好全部离线识别资源</button>
  <button type="button" id="import-models" class="btn ghost">从离线包导入</button>
  <p id="cache-result" aria-live="polite">共约 46 MB，已缓存的部分会直接复用。</p><p>原片不入库，封面仅存本机。</p></div>
 </section>
@@ -387,6 +387,6 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <input type="file" id="file-video" class="file-input" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mts,.m2ts,.ts,.3gp,.flv,.wmv,.asf,.mpg,.mpeg,.vob,.ogv,.rm,.rmvb" />
 <input type="file" id="file-pose" class="file-input" accept=".json,.csv" />
 
-<script type="module" src="js/app.js?v=424"></script>
+<script type="module" src="js/app.js?v=425"></script>
 </body>
 </html>

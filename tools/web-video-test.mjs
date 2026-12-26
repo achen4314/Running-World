@@ -15,6 +15,54 @@ import { reportHTML,reportMarkdown } from '../js/ui/reportview.js';
 import { parsePoseFile } from '../js/io/poseIO.js';
 import { pack } from '../js/io/archive.js';
 import { sampleAxis,lineChart,readGeom } from '../js/ui/charts.js';
+import { runningTurn,standingTurn,turnedAspect,turnedBox,turnOf } from '../js/core/orientation.js';
+
+test('clockwise frame and crop coordinates round-trip without changing aspect or timestamps',()=>{
+  const box={x:.125,y:.25,w:.5,h:.25};
+  assert.deepEqual(turnedBox(box,1),{x:.5,y:.125,w:.25,h:.5});
+  for(const q of [0,1,2,3]){
+    assert.deepEqual(turnedBox(turnedBox(box,q),-q),box);
+    assert.equal(turnedAspect(16/9,q),q%2?9/16:16/9);
+  }
+  for(const invalid of ['1',-1,4,NaN,null,1.5])assert.equal(turnOf(invalid),0);
+  const info={turn:3,autoTurn:true,segments:[[]],sampled:2,visible:2,videoDurationMs:1234};
+  const capture=videoCapture(info,[{t:500},{t:540}]);
+  assert.equal(capture.fps,25);
+  assert.match(scanText(capture),/自动向左转 90°/);
+  assert.doesNotMatch(scanText({...capture,turn:'<script>'}),/script/);
+});
+
+test('automatic rotation needs sustained leg motion and a single consistent body axis',()=>{
+  function clip(q,still=false){
+    const point=(x,y)=>{
+      for(let i=0;i<q;i++)[x,y]=[1-y,x];
+      return {x,y,v:1};
+    };
+    return Array.from({length:60},(_,i)=>{
+      const lm=[];
+      const split=still ? .02 : Math.sin(i*Math.PI/10)*.17;
+      for(let side=0;side<2;side++){
+        lm[11+side]=point(.5,.2);
+        lm[23+side]=point(.5,.45);
+        lm[27+side]=point(.5+(side?1:-1)*split,.88);
+      }
+      return {t:i*33,lm};
+    });
+  }
+  for(const q of [0,1,2,3]){
+    assert.equal(runningTurn(clip(q),1),(4-q)%4);
+    assert.equal(runningTurn(clip(q,true),1),0);
+    assert.equal(standingTurn(clip(q,true),1,'airSquat'),(4-q)%4);
+    for(const type of ['pushup','situp','bench','dbBench','glute','thrust']){
+      assert.equal(standingTurn(clip(q,true),1,type),0);
+    }
+    assert.equal(runningTurn(clip(q).slice(0,19),1),0);
+  }
+  assert.equal(runningTurn([...clip(1),...clip(3)],1),0);
+  const weak=clip(1);
+  for(const f of weak)f.lm[27].v=.1;
+  assert.equal(runningTurn(weak,1),0);
+});
 
 test('variable timestamps align the chart, cursor and nearest frame even with an offset',()=>{
   const frames=[{t:900},{t:920},{t:1000}], axis=sampleAxis(frames,3);

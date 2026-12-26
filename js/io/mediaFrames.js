@@ -1,5 +1,6 @@
 // Presentation timestamps come from the video stream, not inference speed,
 // requestAnimationFrame or wall time. Keep just a small pool of decoded frames.
+import { drawOriented,turnOf,turnedBox,turnedAspect } from '../core/orientation.js';
 import { abortCheck, bounded } from './modelAssets.js';
 
 export function interval(start, end, options) {
@@ -19,20 +20,21 @@ export function trackClock(first,end,options={}) {
 
 export function surface(w, h, options) {
   if (![w,h].every((n) => n > 0 && Number.isFinite(n))) throw Error('视频尺寸异常');
-  const area = options.crop || { x: 0, y: 0, w: 1, h: 1 };
+  const turn=turnOf(options.turn);
+  const area=options.crop || {x:0,y:0,w:1,h:1};
   if (!(area.w > 0 && area.h > 0 && area.x >= 0 && area.y >= 0 &&
     area.x + area.w <= 1.001 && area.y + area.h <= 1.001)) throw Error('请重新框选画面');
-  const width = area.w*w, height = area.h*h;
+  const raw=turnedBox(area,-turn);
+  const width=area.w*(turn%2?h:w), height=area.h*(turn%2?w:h);
   const scale = Math.min(1, 720/Math.max(width,height));
   const cv = document.createElement('canvas');
   cv.width = Math.max(2, Math.round(width*scale));
   cv.height = Math.max(2, Math.round(height*scale));
   const ctx = cv.getContext('2d',{willReadFrequently:true,alpha:false});
   return {
-    canvas: cv, aspect:w/h,
+    canvas:cv,aspect:turnedAspect(w/h,turn),
     draw(src) {
-      const sw = src.videoWidth || src.width, sh = src.videoHeight || src.height;
-      ctx.drawImage(src,area.x*sw,area.y*sh,area.w*sw,area.h*sh,0,0,cv.width,cv.height);
+      drawOriented(ctx,src,0,0,cv.width,cv.height,turn,raw);
       return cv;
     },
   };
@@ -128,7 +130,7 @@ export async function decodeTrack(file, options, visit, useSoftware = false) {
     } else if (!(await wait(track.canDecode()))) throw Error('浏览器未提供此编码的逐帧解码');
     const range = trackClock(first, last, options);
     const scaled = surface(w,h,options);
-    const info = { ...range, aspect:w/h, decoder: software?'HEVC-WASM':'WebCodecs', codec };
+    const info = { ...range, aspect:scaled.aspect, decoder: software?'HEVC-WASM':'WebCodecs', codec };
     const cap = (options.crop ? 1440 : 720) / Math.max(w,h);
     const sink = new CanvasSink(track, { poolSize:2, width:Math.max(2, Math.round(w*Math.min(1,cap))) });
     const take = makeSchedule(range.start, options.stepFps);
