@@ -87,7 +87,7 @@ export function renderScan(root, capture, actions = {}) {
     if (save) button(row,'保存本段',save).className='scan-primary';
   }
 }
-export function showIssue(root, message, { retry, focus, replace, info, previous }) {
+export function showIssue(root, message, { retry, focus, replace, info, previous, restore }) {
   root.replaceChildren();
   root.hidden=false;
   part(root,'b',message).setAttribute('role','alert');
@@ -97,6 +97,11 @@ export function showIssue(root, message, { retry, focus, replace, info, previous
   if (focus) button(row,'框选人物',focus);
   button(row,'重试原片',retry);
   button(row,'换个视频',replace);
+  if (restore) {
+    const detail=part(root,'small','');
+    detail.setAttribute('aria-live','polite');
+    const pack=button(row,'从离线包导入',()=>restore(pack,detail));
+  }
   root.scrollIntoView({block:'nearest'});
 }
 

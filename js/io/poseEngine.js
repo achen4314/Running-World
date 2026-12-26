@@ -162,10 +162,11 @@ function start() {
     return kit;
   }).catch((e) => {
     const offline = navigator.onLine === false;
-    const msg = offline ? '尚未缓存完整识别资源，联网后可直接继续' :
-      (/HTTPS|新版 Safari|占用内存/.test(e.message) ? e.message : '未能完整取得识别资源，请检查网络后重试');
+    const retryable = !/HTTPS|新版 Safari|占用内存/.test(e.message);
+    const msg = !retryable ? e.message : offline ? '网络已断开，联网后可继续分析原片' :
+      '下载中断，检查网络后可继续分析原片';
     report({ loading:false, ready:false, phase:'等待重试', error:msg, pct:0 });
-    throw Object.assign(Error(msg), { code:'MODEL_UNAVAILABLE', cause:e });
+    throw Object.assign(Error(msg), { code:'MODEL_UNAVAILABLE', retryable, cause:e });
   }).finally(() => { loading = null; });
   return loading;
 }
@@ -211,6 +212,38 @@ export async function loadPoseKit(onProgress, signal) {
   try {
     return await bounded(start(), 0, signal);
   } finally { off?.(); }
+}
+
+// Wait only for the current import. Leaving the page removes the online
+// listener so an old selection can never write into a later session.
+function reconnect(signal) {
+  abortCheck(signal);
+  const offline = navigator.onLine === false;
+  return new Promise((resolve,reject)=>{
+    const finish=(fn,value)=>{
+      clearTimeout(timer);
+      window.removeEventListener('online',online);
+      signal?.removeEventListener('abort',cancel);
+      fn(value);
+    };
+    const online=()=>finish(resolve,true);
+    const cancel=()=>finish(reject,new DOMException('已取消','AbortError'));
+    const timer=setTimeout(()=>finish(resolve,navigator.onLine!==false),offline?35000:1200);
+    signal?.addEventListener('abort',cancel,{once:true});
+    window.addEventListener('online',online,{once:true});
+  });
+}
+
+export async function loadVideoKit(signal,waiting) {
+  try {
+    return await loadPoseKit(null,signal);
+  } catch (e) {
+    if (e.code!=='MODEL_UNAVAILABLE' || !e.retryable) throw e;
+    abortCheck(signal);
+    waiting?.(navigator.onLine===false?'等待联网':'正在重新连接');
+    if (!await reconnect(signal)) throw e;
+    return loadPoseKit(null,signal);
+  }
 }
 
 export function preloadPoseKit(onProgress) {

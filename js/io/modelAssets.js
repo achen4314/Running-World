@@ -51,12 +51,14 @@ const partSize = 512*1024;
 async function transfer(url, target, start, end, progress, {range=false,repair=false,probe=false}={}) {
   const controller = new AbortController();
   let timer;
-  function reset(ms=22000) {
+  function reset(ms=35000) {
     clearTimeout(timer);
     timer = setTimeout(() => controller.abort(),ms);
   }
   try {
-    reset(range ? 18000 : 15000);
+    // A fresh connection may wait on a mobile radio or proxy. Only count
+    // idle time here. A slow but active download has no total timeout.
+    reset(range ? 32000 : 28000);
     const headers = range ? { Range:'bytes='+start+'-'+(end-1) } : {};
     const res = await fetch(url, { credentials:'omit', cache:repair?'reload':'default',
       headers, signal:controller.signal, priority:'high' });
@@ -210,15 +212,26 @@ export async function group(keys, notify = () => {}, readAsset = asset) {
   const total = keys.reduce((s,k) => s + resources[k][1], 0);
   const received = {};
   let listening = true;
-  const result = await Promise.all(keys.map(async (key) => {
-    const item = await readAsset(key, (n) => {
-      if (!listening) return;
-      received[key] = n;
-      notify(Math.min(1, Object.values(received).reduce((a,b) => a+b, 0) / total));
-    });
-    received[key] = resources[key][1];
-    return [key, item];
-  })).finally(() => { listening=false; });
+  const update=(key,n)=>{
+    if(!listening)return;
+    received[key]=Math.max(received[key]||0,n);
+    notify(Math.min(1,Object.values(received).reduce((a,b)=>a+b,0)/total));
+  };
+  const take=async key=>{
+    const item=await readAsset(key,n=>update(key,n));
+    // A reused runtime has no new transfer events.
+    update(key,resources[key][1]);
+    return [key,item];
+  };
+  const result=[];
+  try {
+    // Large requests on a serialized connection can otherwise expire while
+    // waiting for the preceding response. Do not start their idle timers
+    // until their turn. A common runtime failure skips redundant weights.
+    const small=keys.filter(k=>resources[k][1]<=partSize);
+    result.push(...await Promise.all(small.map(take)));
+    for(const key of keys)if(resources[key][1]>partSize)result.push(await take(key));
+  } finally {listening=false;}
   return {
     bytes: Object.fromEntries(result.map(([key, r]) => [key, r.bytes])),
     cached: result.every(([,r]) => r.cached),
@@ -237,4 +250,79 @@ export async function prepareOffline(notify) {
     notify(Math.floor(100*(i+1)/list.length));
   }
   return ready;
+}
+
+// Read only the pinned vision files from a static release ZIP. Never unpack
+// paths, import scripts from the archive or trust its checksums. Each entry
+// is limited to its compiled-in size and verified against the page's SHA-256.
+export async function installModelPack(file, progress = () => {}) {
+  const check=ok=>{if(!ok)throw Error('请选择完整的 Running World 网页离线包（ZIP）');};
+  check(file.size>=22 && file.size<=128*1024*1024);
+  const view=async(at,size)=>{
+    check(at>=0 && at+size<=file.size);
+    return new DataView(await file.slice(at,at+size).arrayBuffer());
+  };
+  const tailSize=Math.min(file.size,65557);
+  const tail=await view(file.size-tailSize,tailSize);
+  let end=tailSize-22;
+  while(end>=0 && (tail.getUint32(end,true)!==0x06054b50 ||
+    end+22+tail.getUint16(end+20,true)!==tailSize))end--;
+  check(end>=0 && tail.getUint32(end+4,true)===0);
+  const size=tail.getUint32(end+12,true), offset=tail.getUint32(end+16,true);
+  check(size<=2*1024*1024 && offset+size===file.size-tailSize+end);
+  const dir=await view(offset,size);
+  const list=Object.keys(resources),entries=new Map();
+  const decoder=new TextDecoder();
+  for(let i=0;i<size;){
+    check(i+46<=size && dir.getUint32(i,true)===0x02014b50);
+    const len=dir.getUint16(i+28,true);
+    const next=i+46+len+dir.getUint16(i+30,true)+dir.getUint16(i+32,true);
+    check(next<=size && len<=2048);
+    const path=decoder.decode(new Uint8Array(dir.buffer,i+46,len));
+    const member=path.match(/^(?:Running-World-(?:Web-\d+\.\d+\.\d+|gh-pages)\/)?vendor\/(.*)$/);
+    const key=member && list.find(k=>resources[k][0]===member[1]);
+    if(key){
+      const method=dir.getUint16(i+10,true), packed=dir.getUint32(i+20,true);
+      const expected=resources[key][1], header=dir.getUint32(i+42,true);
+      check(!entries.has(key) && (dir.getUint16(i+8,true)&1)===0 && [0,8].includes(method));
+      check(dir.getUint32(i+24,true)===expected && packed<=expected+65536 && header+30+packed<=offset);
+      entries.set(key,{method,packed,header,expected});
+    }
+    i=next;
+  }
+  check(entries.size===list.length);
+  let cache;
+  const noCache=()=>Error('浏览器无法保存离线资源。请检查可用空间或换用普通窗口。');
+  try {cache=await bounded(caches.open(cacheName),3500);} catch {throw noCache();}
+  let count=0;
+  for(const key of list){
+    const {method,packed,header,expected}=entries.get(key);
+    const local=await view(header,30);
+    check(local.getUint32(0,true)===0x04034b50 && local.getUint16(8,true)===method);
+    const start=header+30+local.getUint16(26,true)+local.getUint16(28,true);
+    check(start+packed<=offset);
+    let stream=file.slice(start,start+packed).stream();
+    if(method)stream=stream.pipeThrough(new DecompressionStream('deflate-raw'));
+    const reader=stream.getReader(),bytes=new Uint8Array(expected);
+    let pos=0;
+    try {
+      for(;;){
+        const {value,done}=await reader.read();
+        if(done)break;
+        check(pos+value.length<=expected);
+        bytes.set(value,pos);
+        pos+=value.length;
+      }
+    } finally {await reader.cancel().catch(()=>{});}
+    check(pos===expected && await matches(bytes,key));
+    const [path,,sha]=resources[key];
+    const id=new URL(path,root).href+'?sha='+sha;
+    try {
+      await bounded(cache.put(id,new Response(bytes)),7000);
+      const hit=await bounded(cache.match(id),3000);
+      if(!hit?.ok || !await matches(await bounded(hit.arrayBuffer(),5000),key))throw noCache();
+    }catch {throw noCache();}
+    progress(Math.round(100*++count/list.length));
+  }
+  return count;
 }
