@@ -136,6 +136,9 @@ const cmpRendererB = createRenderer($('#cmp-canvas-b'));
 
 // ---------------------------------------------------------------- 路由
 const PAGE_TITLE = { ...routes,home:'运动图谱', profile:'我的', run: '跑步', test: '测试', report: '报告', me: '记录', compare: '对比' };
+// A saved analysis already has joint coordinates. Opening it must not
+// allocate a decoder or race a backup restore with a model cache write.
+let needsPoseWarmup=false, schedulePoseWarmup;
 function go(page, opts = {}) {
   if (!Object.hasOwn(PAGE_TITLE,page)) page = 'home';
   if(page==='report' && S.page==='run' && S.run.needsClock){
@@ -154,6 +157,8 @@ function go(page, opts = {}) {
     if(S.page==='test')testReplay.suspend();
   }
   S.page = page;
+  needsPoseWarmup=!opts.review && ['run','test','profile'].includes(page);
+  schedulePoseWarmup?.();
   $$('.page').forEach((p) => p.classList.toggle('active', p.dataset.page === page));
   $$('#tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
   if(Object.hasOwn(routes,page)){
@@ -2577,7 +2582,7 @@ function renderHistory() {
 function openRecord(rec,silent=false) {
   if(!rec) return;
   if(rec.kind==='test'){
-    go('test'); openTest(rec.type,rec); return;
+    go('test',{review:true}); openTest(rec.type,rec); return;
   }
   S.height=rec.height||172;
   S.mass=rec.mass??null;
@@ -2587,7 +2592,7 @@ function openRecord(rec,silent=false) {
   loadRunFrames(rec.frames,{label:rec.label,source:'import',fps:rec.fps||30,noSave:true,saved:rec});
   S.run.prev=baseline(loadHistory(),rec);
   renderSummary();
-  if(!silent) go('run');
+  if(!silent)go('run',{review:true});
 }
 async function deleteRecord(id) {
   if (!confirm(id?'删除这条记录？':'清空全部跑步与测试记录？')) return;
@@ -2674,7 +2679,8 @@ function trackModel() {
     started=true;
     registerSW();
   };
-  $('#offline').textContent='识别资源准备后将缓存离线页面。';
+  if(needsPoseWarmup)$('#offline').textContent='识别资源准备后将缓存离线页面。';
+  else setupOffline();
   const prepare=$('#cache-models');
   const summary=$('#cache-result');
   const restore=$('#import-models');
@@ -2749,8 +2755,25 @@ function trackModel() {
       if(status)status.textContent=st.ready?name+' · '+(st.offline?'本机可用':'本次可用'):
         st.error?'联网或导入离线包后可继续':st.loading?st.phase+' · '+st.pct+'%':'选片后自动准备识别';
     });
-    window.addEventListener('online',()=>{ if(!abortCtl && mod.poseKitState.error) mod.preloadPoseKit(); });
-    mod.preloadPoseKit();
+    // Selection and live capture call the loader directly. Delay only
+    // speculative work, so a quick switch or reload cannot start a 19 MB
+    // transfer and CacheStorage writes in a document that is closing.
+    let warmup;
+    const cancelWarmup=()=>clearTimeout(warmup);
+    schedulePoseWarmup=()=>{
+      cancelWarmup();
+      if(!needsPoseWarmup){setupOffline();return;}
+      if(document.hidden || mod.poseKitState.ready || mod.poseKitState.loading)return;
+      warmup=setTimeout(()=>{
+        if(needsPoseWarmup && !document.hidden && !mod.poseKitState.loading && !mod.poseKitState.ready)
+          mod.loadPoseKit().catch(()=>{});
+      },1250);
+    };
+    window.addEventListener('pagehide',cancelWarmup);
+    window.addEventListener('pageshow',e=>{if(e.persisted)schedulePoseWarmup();});
+    document.addEventListener('visibilitychange',schedulePoseWarmup);
+    window.addEventListener('online',()=>{if(!abortCtl && mod.poseKitState.error)schedulePoseWarmup();});
+    schedulePoseWarmup();
   }).catch(()=>{chip.hidden=true;setupOffline();});
 }
 
