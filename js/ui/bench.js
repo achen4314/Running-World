@@ -2,13 +2,14 @@ import { median } from '../core/geom.js';
 import { drawContained } from '../core/orientation.js';
 import { slowFactor } from '../core/clip.js';
 
-export function matchPatch(ctx, x, y, patch) {
+export function matchPatch(ctx, x, y, patch, reacquire=false) {
   const size = 11,
-    range = 17;
+    range = reacquire?24:17;
   const left = Math.round(x) - range - 5,
     top = Math.round(y) - range - 5;
   const n = range * 2 + size;
   const data = ctx.getImageData(left, top, n, n).data;
+  const candidates=reacquire?[]:null;
   let best = Infinity, distance = Infinity,
     point = null;
   for (let j = 0; j <= range * 2; j++)
@@ -17,8 +18,9 @@ export function matchPatch(ctx, x, y, patch) {
       for (let k = 0; k < size * size; k += 2) {
         const m = 4 * ((j + Math.floor(k / size)) * n + i + (k % size));
         for (let c = 0; c < 3; c++) diff += Math.abs(data[m + c] - patch[4 * k + c]);
-        if (diff > best) break;
+        if (diff > (reacquire?183*28:best)) break;
       }
+      if(reacquire && diff<=183*28)candidates.push([left+i+5,top+j+5]);
       const d=(i-range)**2+(j-range)**2;
       if (diff < best || (diff===best && d<distance)) {
         distance=d;
@@ -26,6 +28,10 @@ export function matchPatch(ctx, x, y, patch) {
         point = [left + i + 5, top + j + 5];
       }
     }
+  // A short rendering stall can leave the same marker in view. Only start
+  // a NEW sequence on an unambiguous high-contrast match, never bridge it.
+  if(reacquire && (!point || best/183>12 ||
+    candidates.some(([u,v])=>(u-point[0])**2+(v-point[1])**2>25)))return null;
   return best / 183 < 38 ? point : null;
 }
 // Estimate image-plane displacement across at least 60 ms of source
@@ -102,7 +108,7 @@ export function bench(t, video, canvas, box, notify, redraw) {
     lastRep = -1,
     velocity;
   const snapshots = [];
-  let picture,rectOnFrame,callback,presented;
+  let picture,rectOnFrame,callback,presented,interrupted=false;
   // Native decoders report PTS for the picture the user actually sees. The
   // compatibility decoder supplies the picture sampled at the pose timestamp.
   function watch(){
@@ -110,9 +116,12 @@ export function bench(t, video, canvas, box, notify, redraw) {
     callback=video.requestVideoFrameCallback((_,meta)=>{
       callback=null;
       presented=meta.mediaTime*1000/slowFactor(t.capture);
+      if(picture===video)track(presented);
       watch();
     });
   }
+  function seek(){if(patch)interrupted=true;}
+  video.addEventListener('seeking',seek);
   watch();
   function frameClock(){
     return picture===video && Number.isFinite(presented)?presented:t.frames[t.idx].t;
@@ -122,6 +131,27 @@ export function bench(t, video, canvas, box, notify, redraw) {
     ctx.clearRect(0,0,buffer.width,buffer.height);
     rectOnFrame=drawContained(ctx,picture,buffer.width,buffer.height,t.capture?.turn);
     return true;
+  }
+  function track(now){
+    if(!patch || now===stamp || !frame())return;
+    const dt=now-stamp, prev=route.at(-1);
+    const restart=dt>100 && dt<=360 && picture===video && !interrupted;
+    const point=dt>0 && (dt<=100||restart) && !interrupted?
+      matchPatch(ctx,prev[0],prev[1],patch,restart):null;
+    stamp=now;
+    if(!point){
+      patch=null;
+      velocity=null;
+      route=[];
+      status.textContent='跟踪已中断，请重新标定';
+      return;
+    }
+    if(restart)route=[];
+    route.push([...point,now]);
+    if(route.length>50)route.shift();
+    velocity=markerSpeed(route,scale);
+    status.textContent=Number.isFinite(velocity)?'标记点平面均速估算 '+fmt(velocity)+' m/s':
+      restart?'跳过缺帧，重新跟踪标记点':'正在跟踪标记点';
   }
   $('[data-length]').oninput=()=>{
     if(!pts.length && !patch)return;
@@ -148,7 +178,8 @@ export function bench(t, video, canvas, box, notify, redraw) {
     notify(status.textContent);
   };
   const selectPoint = (canvas.onclick = (e) => {
-    if (!active || !frame()) return;
+    if(!active)return;
+    if(!frame())return notify('画面正在定位，请稍后再点');
     const rect = canvas.getBoundingClientRect();
     const point = [
       ((e.clientX - rect.left) * buffer.width) / rect.width,
@@ -175,6 +206,7 @@ export function bench(t, video, canvas, box, notify, redraw) {
         patch=null
         return notify('标记对比度不足，请选择纹理清晰的跟踪点')
       }
+      interrupted=false;
       stamp = frameClock();
       route = [[...point,stamp]];
       active = false;
@@ -216,10 +248,12 @@ export function bench(t, video, canvas, box, notify, redraw) {
   };
   return {
     resume() {
+      video.addEventListener('seeking',seek);
       watch();
       canvas.onclick = selectPoint;
     },
     stop() {
+      video.removeEventListener('seeking',seek);
       if(callback!=null)video.cancelVideoFrameCallback?.(callback);
       callback=null;
       canvas.onclick = null;
@@ -243,23 +277,9 @@ export function bench(t, video, canvas, box, notify, redraw) {
           (p.arc < median(reps.map((x) => x.arc)) * 0.8 ? '幅度低于本组典型值，请回看。' : '');
         lastRep = k;
       }
-      const now=frameClock();
-      if (patch && now !== stamp && frame()) {
-        const dt = now - stamp,
-          prev = route.at(-1);
-        const point = dt > 0 && dt <= 100 ? matchPatch(ctx,prev[0],prev[1],patch) : null;
-        if (!point) {
-          patch = null;
-          velocity = null;
-          status.textContent = '跟踪已中断，请重新标定';
-        } else {
-          route.push([...point,now]);
-          if (route.length > 50) route.shift();
-          velocity=markerSpeed(route,scale);
-          status.textContent=Number.isFinite(velocity)?'标记点平面均速估算 '+fmt(velocity)+' m/s':'正在跟踪标记点';
-        }
-        stamp = now;
-      }
+      // For the native player, sample exactly once per decoded frame.
+      // The repaint loop is only a fallback for other decoders.
+      if(picture!==video || !video.requestVideoFrameCallback)track(frameClock());
       const g = canvas.getContext('2d');
       g.save();
       g.setTransform(canvas.width / buffer.width, 0, 0, canvas.height / buffer.height, 0, 0);

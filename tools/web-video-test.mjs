@@ -5,7 +5,9 @@ import { comparisonIssue, matchedRuns } from '../js/core/comparison.js';
 import { baseline } from '../js/core/journey.js';
 import { explain } from '../js/core/training.js';
 import { checkRunClock } from '../js/core/gait.js';
-import { markerSpeed } from '../js/ui/bench.js';
+import {bracket,checkSupports,checkText,displayedContact,reviewCSV,uncertainPairs} from '../js/core/supportReview.js';
+import {footRegion} from '../js/ui/videoReview.js';
+import { markerSpeed,matchPatch } from '../js/ui/bench.js';
 import { clipWindow,scanOptions,slowFactor,sourceTime,motionFrames,motionRate,cutObservations,validateClipTiming } from '../js/core/clip.js';
 import { diffBlock,alignedCycles,frameIndexAt } from '../js/ui/compare.js';
 import { cachedAsset,resources,engines,hasAssets,matches,bounded,asset,assetSession,group,installModelPack } from '../js/io/modelAssets.js';
@@ -798,4 +800,73 @@ test('rotated marker calibration uses the picture rectangle and skips repeats an
   assert.equal(markerSpeed([[10,10,0],[10,10,70]],.01),0);
   for(const dt of [0,-1,20,101,NaN])assert.ok(Number.isNaN(markerSpeed([[0,0,0],[0,5,dt]],.01)));
   assert.ok(Number.isNaN(markerSpeed(trace,null)));
+});
+test('adjacent side hand-off is held for review, including one frame of sampling uncertainty',()=>{
+  const frames=Array.from({length:81},(_,i)=>({t:i*40}));
+  const episode=(i,a,b)=>({...bracket(frames,a,b),side:i%2?'right':'left',measured:true});
+  const items=[episode(0,3,8),episode(1,13,18),episode(2,19,22),episode(3,29,35)];
+  const rhythm={rate:150,fit:.7};
+  // Six frames between midpoint touchdowns, five at their nearest bounds.
+  assert.deepEqual([...uncertainPairs(items,rhythm,frames)],[1,2]);
+  assert.equal(uncertainPairs(items,null,frames).size,0);
+  assert.equal(uncertainPairs(items,{...rhythm,fit:.38},frames).size,0);
+  assert.equal(uncertainPairs([items[1],episode(2,20,22)],rhythm,frames).size,0);
+  assert.equal(uncertainPairs([items[1],episode(1,19,22)],rhythm,frames).size,0);
+  const result={quality:{rhythm,contactTiming:supportTiming(items),capture:{kind:'video',slowFactor:2}},
+    contacts:items,metrics:{contactTimeMs:230}};
+  const automatic=structuredClone(result);
+  const q=checkSupports(result,frames);
+  assert.deepEqual(q.timing,{count:2,meanMs:260,lowMs:220,highMs:300});
+  assert.equal(q.pending,2);
+  const change=(i,first,last)=>({index:i,tdIdx:items[i].tdIdx,toIdx:items[i].toIdx,side:items[i].side,
+    source:'video',at:1700000000000,...(first?{first,last,action:'take'}:{action:'ignore'})});
+  const clean=checkSupports(result,frames,[change(1,14,21),change(2)]);
+  assert.deepEqual(clean.timing,{count:3,meanMs:280,lowMs:240,highMs:320});
+  assert.deepEqual([clean.pending,clean.manual,clean.ignored],[0,1,1]);
+  assert.deepEqual(result,automatic);
+  const reviewed={...result,quality:{...result.quality,supportCheck:clean}};
+  assert.equal(displayedContact(reviewed),280);
+  assert.equal(displayedContact(result),230);
+  assert.match(checkText(reviewed.quality),/1 次已排除/);
+  assert.match(supportSummary(reviewed.quality),/均值约 280 ms.*自动识别原值.*230 ms/);
+  assert.match(reviewCSV(reviewed,frames),/已确认,13,18,240,14,21,1120.00,1680.00,320,280,360,视频/);
+  assert.throws(()=>checkSupports(result,frames,[change(1,14,20),change(2,19,22)]),/重合/);
+  assert.throws(()=>checkSupports(result,frames,[change(1,18,17)]),/一帧/);
+  assert.throws(()=>checkSupports(result,frames,[change(1,14,28)]),/调整幅度/);
+  assert.throws(()=>checkSupports(result,frames,[change(1),change(1)]),/不匹配/);
+  for(const f of [{side:'left'},{index:NaN},{source:'incorrect'},{at:-1},{tdIdx:1},{action:'tampered'}])
+    assert.throws(()=>checkSupports(result,frames,[{...change(1),...f}]),/不匹配/);
+  const none=checkSupports(result,frames,items.map((_,i)=>change(i)));
+  assert.equal(none.timing,null);
+  assert.ok(Number.isNaN(displayedContact({quality:{supportCheck:none},metrics:{contactTimeMs:230}})));
+});
+test('review uses neighboring timestamps across variable rates, not a mean fps',()=>{
+  const rows=[1,23,60,94,145,184,201].map(t=>({t}));
+  assert.deepEqual(bracket(rows,2,4),{tdIdx:2,toIdx:4,tdT:41.5,toT:164.5,durMs:123,lowMs:85,highMs:161});
+  assert.throws(()=>bracket(rows,0,4));
+  assert.throws(()=>bracket(rows,1,6));
+  rows[3].t=400;
+  assert.throws(()=>bracket(rows,2,4),/缺帧/);
+  const frames=Array.from({length:8},()=>({lm:Array.from({length:33},(_,i)=>({x:i%2?.1:.78,y:.95,v:1}))}));
+  for(const aspect of [.5625,16/9,2.4,3]){
+    const {x,y,w,h}=footRegion(frames,{tdIdx:2,toIdx:5},aspect);
+    assert.ok(x>=0&&x+w<=1.00001&&y>=0&&y+h<=1.00001);
+    assert.ok(Math.abs(w*aspect/h-2.4)<1e-7);
+  }
+});
+test('short marker relock needs a unique patch and never authorizes a speed across missing time',()=>{
+  function dot(data,width,cx,cy){
+    for(let y=cy-2;y<=cy+2;y++)for(let x=cx-3;x<=cx+3;x++)data.fill(20,4*(x+y*width),4*(x+y*width+1));
+  }
+  const patch=new Uint8ClampedArray(11*11*4).fill(223);
+  dot(patch,11,5,5);
+  const data=new Uint8ClampedArray(59*59*4).fill(223), ctx={getImageData:()=>({data})};
+  assert.equal(matchPatch(ctx,29,29,patch,true),null);
+  dot(data,59,29,13);
+  assert.deepEqual(matchPatch(ctx,29,29,patch,true),[29,13]);
+  dot(data,59,29,45);
+  assert.equal(matchPatch(ctx,29,29,patch,true),null);
+  assert.ok(Number.isNaN(markerSpeed([[9,10,0],[9,9,320]],.01)));
+  assert.ok(Number.isNaN(markerSpeed([[9,9,320],[9,7,360]],.01)));
+  assert.equal(markerSpeed([[9,9,320],[9,7,360],[9,5,400]],.01),.5);
 });

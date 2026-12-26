@@ -1,4 +1,5 @@
-import {validateClipTiming} from '../core/clip.js';
+import {validateClipTiming,motionFrames} from '../core/clip.js';
+import {checkSupports} from '../core/supportReview.js';
 // Each session has its own key so edits in one tab cannot overwrite other sessions.
 let db;
 function transaction(edit) {
@@ -11,6 +12,34 @@ function transaction(edit) {
 }
 export const put = rows => transaction(store => rows.forEach(row => store.put(row)));
 export const remove = id => transaction(store => id ? store.delete(id) : store.clear());
+// Compare and write in one transaction. A review must never recreate a
+// deleted record or overwrite a more recent review from another tab.
+export function saveSupportReview(record,edits){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('sessions','readwrite');
+    const store=tx.objectStore('sessions');
+    const req=store.get(record.id);
+    let saved,reason;
+    tx.oncomplete=()=>resolve(saved);
+    tx.onabort=()=>reject(reason||Error('保存中断，请检查本机空间'));
+    req.onsuccess=()=>{
+      const row=req.result;
+      try{
+        if(!row||row.kind!=='run'||row.at!==record.at ||
+           (row.supportRevision||0)!==(record.supportRevision||0))
+          throw Error('记录已在其他页面变动，请刷新后再校对');
+        const check=checkSupports(row.result,motionFrames(row.frames,row.capture),edits);
+        const revision=(row.supportRevision||0)+1;
+        row.supportEdits=check?.edits||[];
+        row.supportRevision=revision;
+        row.result.quality.supportCheck=check;
+        saved={check,revision};
+        store.put(row);
+      }catch(e){reason=e;tx.abort();}
+    };
+  });
+}
+
 export async function openArchive(key) {
   db = await new Promise((resolve, reject) => {
     const req = indexedDB.open('achen-running', 1);
@@ -44,6 +73,8 @@ export function validateBackup(data, tests) {
       || !r.frames.every(f => Number.isFinite(f.t) && Array.isArray(f.lm) && f.lm.length===33 &&
         f.lm.every(p=>Array.isArray(p) && [2,4].includes(p.length) && p.every(v=>v===null||Number.isFinite(v))))) throw Error('备份记录损坏，未导入');
     validateClipTiming(r.frames,r.capture);
+    if(r.supportEdits!==undefined && (r.kind!=='run'||!Array.isArray(r.supportEdits)||
+      r.supportEdits.length>r.frames.length))throw Error('触地校对记录格式异常');
     ids.add(r.id);
   }
   return data.records;

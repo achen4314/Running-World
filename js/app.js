@@ -33,6 +33,7 @@ import { createRenderer } from './ui/skeleton.js';
 import { reportHTML, reportMarkdown } from './ui/reportview.js';
 import { hydrate, fromRun, chartFor, diffBlock, alignedCycles, frameIndexAt, stanceAt as cmpStanceAt, bodyFit, dateOf, stampOf } from './ui/compare.js';
 import { buildShareCard } from './ui/sharecard.js';
+import {checkSupports,displayedContact,checkText} from './core/supportReview.js';
 import { videoCapture, chooseRegion, renderScan, showIssue, renderSupports, clearScan, showStills, suspendStills } from './ui/videoReview.js';
 import { parsePoseFile, downloadFile, timestampName, NATIVE_FORMAT } from './io/poseIO.js';
 
@@ -546,6 +547,24 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
     r.jointSide=null;
     r.reviewSide=side;
     seekTo(norm[index].t-r.t0,true,true);
+  },{
+    // A new clip can only be reviewed once its own record exists.
+    canEdit:()=>r.frames===norm && r.saved?.result===result && !r.busy,
+    source:mediaUrl?'video':'joints',
+    async commit(edits){
+      const record=r.saved;
+      if(r.frames!==norm || !record || record.result!==result || r.busy)
+        throw Error('请先保存本段，再校对触地');
+      const {check,revision}=await archive.saveSupportReview(record,edits);
+      record.supportEdits=check?.edits||[];
+      record.supportRevision=revision;
+      result.quality.supportCheck=check;
+      if(r.result===result){
+        renderSummary();
+        if(S.page==='report')renderReport();
+      }
+      return check;
+    },
   });
   renderJoints();
   renderChart();
@@ -652,8 +671,8 @@ function drawRun() {
     trunk:LM.lShoulder, hip:LM[limb+'Hip'], knee:LM[limb+'Knee'], ankle:LM[limb+'Ankle'],
   }[joint];
 
-  r.supportCursor?.(i,r.playing);
   const picture=r.mediaUrl && videoReady(runVideo) ? runVideo : runReplay.frame(sourceTime(fr.t,r.capture));
+  r.supportCursor?.(i,r.playing,picture);
   if(picture===undefined)return;
   const sag = S.run.view !== 'frontal';
   const angles = a ? {
@@ -1255,7 +1274,7 @@ function renderSummary() {
   const m = r.metrics;
   const quick = [
     ['步频', Number.isFinite(m.cadence) ? `${f1(m.cadence)}` : '—', 'spm'],
-    [q.contactTiming?'平均触地估算':'触地时间', Number.isFinite(m.contactTimeMs) ? String(Math.round(m.contactTimeMs)) : '—', 'ms'],
+    [q.supportCheck?'纳入触地均值':q.contactTiming?'平均触地估算':'触地时间', Number.isFinite(displayedContact(r)) ? String(Math.round(displayedContact(r))) : '—', 'ms'],
     ['垂直起伏', Number.isFinite(m.vertOscCm) ? `${f1(m.vertOscCm, 1)}` : '—', 'cm'],
   ];
 
@@ -1268,6 +1287,7 @@ function renderSummary() {
 
   box.innerHTML = `
     ${warnStrip}${obliqueStrip}
+    ${q.supportCheck?'<div class="scan-note">'+esc(checkText(q))+'。校对只影响触地均值，参考分按自动识别计算。</div>':''}
     ${q.speedSource==='belt'?`<div class="scan-note">跑台输入 ${f1(m.speedMs*3.6,1)} km/h · 同侧步幅估算 ${f1(m.strideLenM,2)} m</div>`:''}
     <div class="verdict">
       <div>
@@ -1621,7 +1641,7 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
         setActiveSrc('video');
         const result=loadRunFrames(frames,{
           label:file.name,source:'video',fps:capture.fps,aspect:res.aspect,mediaUrl:res.url,
-          mediaKind:'video',noSave:!shouldSave,capture,beltKmh,confirmClock:confirmed || !!prior,
+          mediaKind:'video',noSave:!shouldSave,capture,beltKmh,confirmClock:confirmed || !!prior,saved:prior||null,
         });
         valid=result.quality.sufficient;
         if (valid && shouldSave && S.run.saved) saved.set(spanKey,S.run.saved);
@@ -2475,6 +2495,11 @@ function restoreRow(x) {
   const result=analyzeSession(metricFrames(aligned.frames,meta.aspect),{view:x.view,heightCm:height,bodyMassKg:mass,source:'import',label:meta.label,fps:motionRate(fps,meta.capture),smooth:false,videoClock,beltKmh:meta.beltKmh,reassigned:aligned.reassigned});
   if(meta.capture)result.quality.capture=meta.capture;
   result.quality.jumpRate=aligned.rate;
+  if(x.supportEdits?.length){
+    const check=checkSupports(result,aligned.frames,x.supportEdits);
+    result.quality.supportCheck=check;
+    meta.supportEdits=check.edits;
+  }
   return runRow(raw,result,meta);
 }
 

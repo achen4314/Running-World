@@ -32,7 +32,8 @@ async function main(){
       document.body.append(input);
     });
     await p.setInputFiles('#marker-fixture',path);
-    const result=await p.evaluate(async()=>{
+    const gap=process.env.TEST_MARKER_GAP==='1';
+    const result=await p.evaluate(async gap=>{
       const {bench}=await import('./js/ui/bench.js');
       const {drawContained}=await import('./js/core/orientation.js');
       const file=document.querySelector('#marker-fixture').files[0];
@@ -48,16 +49,33 @@ async function main(){
       const url=URL.createObjectURL(file);
       const started=new Promise((ok,fail)=>{
         v.onerror=()=>fail(Error('fixture decoder'));
-        const firstFrame=()=>{
-          const timer=setTimeout(()=>fail(Error('first frame did not appear')),6000);
-          v.requestVideoFrameCallback(()=>{clearTimeout(timer);ok();});
+        // Some decoders submit a first frame before exposing readable
+        // pixels. Match the application's videoReady check before tapping.
+        const timer=setTimeout(()=>fail(Error('first frame did not appear')),8000);
+        const readable=()=>{
+          if(v.seeking || v.readyState<2 || !v.videoWidth)return requestAnimationFrame(readable);
+          clearTimeout(timer);
+          ok();
         };
-        if(v.requestVideoFrameCallback)firstFrame();
-        else v.onloadeddata=()=>requestAnimationFrame(ok);
+        if(v.requestVideoFrameCallback)v.requestVideoFrameCallback(readable);
+        else v.onloadeddata=()=>requestAnimationFrame(readable);
       });
       const frameTimes=Array.from({length:40},(_,k)=>({t:k*40}));
       const t={frames:frameTimes,mediaUrl:url,idx:0,playing:false,capture:{kind:'video',turn:1,slowFactor:2},
         result:{reps:[{start:0,end:39,up:1,down:0,hold:0,arc:60}],chart:{series:[{values:[1]},{values:[1]}]}}};
+      let restarts=0;
+      if(gap){
+        // Miss four consecutive native callbacks while the media clock
+        // keeps moving. The first new speed must use only post-gap samples.
+        const subscribe=v.requestVideoFrameCallback.bind(v);
+        v.requestVideoFrameCallback=fn=>{
+          const forward=(time,meta)=>{
+            if(meta.mediaTime>=1.2 && meta.mediaTime<1.52)return subscribe(forward);
+            fn(time,meta);
+          };
+          return subscribe(forward);
+        };
+      }
       const speeds=[],notices=[];
       const paint=()=>{
         drawContained(c.getContext('2d'),v,420,300,1);
@@ -78,6 +96,7 @@ async function main(){
       }
       if(!marker.textContent.includes('已标定'))throw Error(marker.textContent+JSON.stringify(notices));
       new MutationObserver(()=>{
+        if(marker.textContent.includes('跳过缺帧'))restarts++;
         const num=marker.textContent.match(/([0-9.]+) m\/s/);
         if(num)speeds.push(Number(num[1]));
       }).observe(marker,{childList:true});
@@ -97,8 +116,9 @@ async function main(){
       $('[data-length]').dispatchEvent(new Event('input'));
       const cleared=marker.textContent;
       panel.stop();URL.revokeObjectURL(url);
-      return {speeds,notices,msg,cleared};
-    });
+      return {speeds,notices,msg,cleared,restarts};
+    },gap);
+    if(gap)assert.ok(result.restarts>0,'interrupted track must restart');
     assert.deepEqual(errors,[]);
     assert.match(result.notices[0],/参照长度/);
     assert.match(result.cleared,/重新标定/);

@@ -1,3 +1,4 @@
+import {displayedContact} from '../core/supportReview.js';
 import { localDay } from '../core/training.js';
 import { sum, positive, velocityStats } from '../core/performance.js';
 import {
@@ -355,7 +356,7 @@ export function testView(body, records, plot) {
             ['strideLenM', '估计步幅', 'm'],
             ['speedMs', '速度记录', 'm/s'],
           ])
-            add(title, unit, r, m[key]);
+            add(title, unit, r, key==='contactTimeMs'?displayedContact(r.result):m[key]);
           if (Number.isFinite(m.dutyFactor)) add('支撑期占比', '%', r, m.dutyFactor * 100);
           const side = r.result?.perSide;
           if (positive(side?.left?.contactTimeMs) && positive(side?.right?.contactTimeMs)) {

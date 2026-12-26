@@ -1,6 +1,7 @@
 // Do not persist the File, the blob URL, frames from other people or the
 // temporary crop preview. The report stores only the selected interval.
-import {turnOf,turnedAspect} from '../core/orientation.js';
+import {measuredContacts,bracket,checkSupports,reviewCSV,checkText} from '../core/supportReview.js';
+import {turnOf,turnedAspect,turnedBox,drawOriented} from '../core/orientation.js';
 import { sampleRate } from '../core/capture.js';
 import { slowFactor, sourceTime, motionRate } from '../core/clip.js';
 import { interiorAngle } from '../core/geom.js';
@@ -386,55 +387,232 @@ export function supportSummary(q) {
   const t=q?.contactTiming;
   if (!t || ![t.count,t.lowMs,t.highMs,t.meanMs].every(Number.isFinite) ||
       !(t.count>=1 && t.lowMs>=0 && t.lowMs<=t.meanMs && t.meanMs<=t.highMs))return '';
-  return t.count+' 次完整支撑 · 平均触地约 '+Math.round(t.meanMs)+' ms · 帧间范围 '+
+  const original=t.count+' 次完整支撑 · 平均触地约 '+Math.round(t.meanMs)+' ms · 帧间范围 '+
     Math.floor(t.lowMs)+'–'+Math.ceil(t.highMs)+' ms';
+  return q.supportCheck?checkText(q)+'。自动识别原值 '+original+'。参考分沿用自动识别。':original;
 }
 
-export function renderSupports(root,result,frames,jump) {
+// Keep a stable view of both feet for the whole stance. Crop from the
+// displayed original, not from a screenshot with a skeleton drawn on it.
+export function footRegion(frames,c,aspect){
+  let left=1,right=0,bottom=0;
+  for(let i=c.tdIdx-1;i<=c.toIdx+1;i++){
+    for(const p of frames[i].lm.slice(27,33)){
+      if(p.v<.3 || !(p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1))continue;
+      left=Math.min(left,p.x);right=Math.max(right,p.x);
+      bottom=Math.max(bottom,p.y);
+    }
+  }
+  const w=Math.min(1,Math.max(.55,right-left+.24),2.4/aspect),h=w*aspect/2.4;
+  const x=Math.max(0,Math.min(1-w,(left+right-w)/2));
+  const y=Math.max(0,Math.min(1-h,(bottom||.88)-.76*h));
+  return {x,y,w,h};
+}
+
+export function renderSupports(root,result,frames,jump,review={}) {
   root.replaceChildren();
   root.hidden=true;
-  const summary=supportSummary(result?.quality);
-  if(!summary)return;
-  const items=(result.contacts||[]).filter(c=>c.measured && !c.partial &&
-    c.tdIdx>0 && c.toIdx+1<frames.length && c.tdIdx<=c.toIdx);
-  if(items.length!==result.quality.contactTiming.count)return;
+  if(!supportSummary(result?.quality))return;
+  const items=measuredContacts(result), q=result.quality;
+  if(items.length!==q.contactTiming.count || items.some(c=>
+    !(c.tdIdx>0 && c.toIdx+1<frames.length && c.tdIdx<=c.toIdx)))return;
   root.hidden=false;
   const fold=part(root,'details','');
   const title=part(fold,'summary','逐次触地回看');
-  part(title,'span',items.length+' 次 · 均值约 '+Math.round(result.quality.contactTiming.meanMs)+' ms');
+  const badge=part(title,'span','');
   const select=part(fold,'select','');
   select.setAttribute('aria-label','选择要复核的支撑期');
   const buttons=part(fold,'div','','foot-frames');
   const status=part(fold,'p','');
   status.setAttribute('aria-live','polite');
-  items.forEach((c,i)=>{
-    const side=result.quality.sideUncertain?'':c.side==='left'?' · 左':' · 右';
-    const option=part(select,'option','第 '+(i+1)+' 次'+side+' · '+secs(sourceTime(c.tdT,result.quality.capture))+' 秒 · 约 '+Math.round(c.durMs)+' ms');
-    option.value=String(i);
-  });
+  const at=index=>(sourceTime(frames[index].t,q.capture)/1000).toFixed(3)+' 秒';
+  const current=()=>items[select.selectedIndex];
+  const checked=()=>q.supportCheck;
+  const editAt=i=>checked()?.edits.find(e=>e.index===i);
+  const pending=i=>checked()?.flags.includes(i) && !editAt(i);
+  let last=-1, first,end,busy=false;
+  const bounds=()=>[first-1,first,end,end+1];
   function show(which){
-    const c=items[select.selectedIndex];
-    const index=[c.tdIdx-1,c.tdIdx,c.toIdx,c.toIdx+1][which];
     last=-2;
-    jump(index,c.side);
+    jump(bounds()[which],current().side);
   }
   ['触地前','触地后','离地前','离地后'].forEach((name,index)=>{
     const btn=button(buttons,name,()=>show(index));
     btn.dataset.phase=String(index);
   });
-  part(fold,'small','以相邻画面夹住触地和离地时刻。范围只反映帧间隔，关节点偏移也会影响结果。');
-  select.onchange=()=>show(1);
+  const warning=part(fold,'p','','foot-reason');
+  const actions=part(fold,'div','','foot-options');
+  const edit=button(actions,'逐帧校对',()=>{
+    if(busy)return;
+    if(!panel.hidden){reset();show(1);return;}
+    if(!review.canEdit?.()){message.textContent='请先保存本段，或从记录打开已保存的分析。';return;}
+    panel.hidden=false;
+    edit.textContent='取消调整';
+    edit.setAttribute('aria-expanded','true');
+    message.textContent='';
+    controls();
+    show(1);
+    panel.scrollIntoView({block:'center',behavior:'instant'});
+  });
+  edit.dataset.review='edit';
+  edit.hidden=q.sufficient===false;
+  const next=button(actions,'下一处待核对',()=>{
+    for(let n=1;n<=items.length;n++){
+      const i=(select.selectedIndex+n)%items.length;
+      if(pending(i)){select.selectedIndex=i;reset();show(1);return;}
+    }
+  });
+  const dump=button(actions,'导出明细',()=>{
+    const url=URL.createObjectURL(new Blob([reviewCSV(result,frames)],{type:'text/csv;charset=utf-8'}));
+    const a=document.createElement('a');
+    a.download='running-world-support.csv';
+    a.href=url;
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),30000);
+  });
+  dump.dataset.review='export';
+  const panel=part(fold,'div','','foot-editor');
+  panel.hidden=true;
+  part(panel,'small',review.source==='video'?'原片时间 · 选择鞋底接触的第一帧和最后一帧。':'仅有骨架，校对依据将记为关节。');
+  const zoom=part(panel,'canvas','','foot-zoom');
+  zoom.setAttribute('aria-label','当前帧足部放大');
+  zoom.width=720;
+  zoom.height=300;
+  zoom.hidden=review.source!=='video';
+  function magnify(i,playing,picture){
+    if(zoom.hidden || panel.hidden)return;
+    const ready=!playing && picture && !picture.seeking &&
+      (picture.currentTime==null || Math.abs(picture.currentTime*1000-sourceTime(frames[i].t,q.capture))<8);
+    const key=ready?String(i):'waiting';
+    if(zoom.dataset.frame===key)return;
+    const ctx=zoom.getContext('2d');
+    zoom.dataset.frame=key;
+    if(!ready){
+      ctx.clearRect(0,0,720,300);
+      ctx.fillStyle='#fff';
+      ctx.font='28px system-ui';
+      ctx.fillText(playing?'暂停后可校对':'正在定位原片…',28,160);
+      keep.disabled=true;
+      return;
+    }
+    const turn=turnOf(q.capture?.turn);
+    const aspect=turnedAspect((picture.videoWidth||picture.width)/(picture.videoHeight||picture.height),turn);
+    const bounds=turnedBox(footRegion(frames,current(),aspect),-turn);
+    drawOriented(ctx,picture,0,0,720,300,turn,bounds);
+    controls();
+  }
+  const rows=['触地后','离地前'].map((title,j)=>{
+    const line=part(panel,'div','','foot-time');
+    part(line,'b',title);
+    const adjust=step=>{
+      if(j)end+=step;else first+=step;
+      message.textContent='';
+      controls();
+      show(j+1);
+    };
+    const prev=button(line,'−',()=>adjust(-1));
+    const time=button(line,'',()=>show(j+1));
+    const after=button(line,'＋',()=>adjust(1));
+    prev.setAttribute('aria-label',title+'往前一帧');
+    after.setAttribute('aria-label',title+'往后一帧');
+    return {prev,after,time};
+  });
+  const preview=part(panel,'p','');
+  const ops=part(panel,'div','','foot-options');
+  const keep=button(ops,'确认本次',()=>commit('take'));
+  const ignore=button(ops,'排除本次',()=>commit('ignore'));
+  const undo=button(ops,'还原本次',()=>commit('undo'));
+  keep.dataset.review='take';
+  ignore.dataset.review='ignore';
+  undo.dataset.review='undo';
+  const message=part(fold,'p','','foot-feedback');
+  message.setAttribute('role','status');
+  const footer=part(fold,'small','');
+  function controls(){
+    rows.forEach(({prev,time,after},j)=>{
+      const i=j?end:first;
+      time.textContent=at(i);
+      prev.disabled=busy || i<=(j?first:1);
+      after.disabled=busy || i>=(j?frames.length-2:end);
+      time.disabled=busy;
+    });
+    try{
+      const d=bracket(frames,first,end);
+      preview.textContent='本次约 '+Math.round(d.durMs)+' ms · 自动估计 '+Math.round(current().durMs)+' ms';
+      keep.disabled=busy || (!zoom.hidden && (!zoom.dataset.frame||zoom.dataset.frame==='waiting'));
+    }catch(e){preview.textContent=e.message;keep.disabled=true;}
+    edit.disabled=select.disabled=next.disabled=busy;
+    undo.hidden=!editAt(select.selectedIndex);
+    ignore.disabled=busy || editAt(select.selectedIndex)?.action==='ignore';
+    undo.disabled=busy;
+  }
+  function labelAll(){
+    const check=checked(),t=check?check.timing:q.contactTiming;
+    badge.textContent=(t?t.count+' 次 · 均值约 '+Math.round(t.meanMs)+' ms':'暂无纳入')+
+      (check?.pending?' · '+check.pending+' 待核对':'');
+    const changes=new Map(check?.edits.map(e=>[e.index,e]));
+    const flags=new Set(check?.flags);
+    next.hidden=!check?.pending;
+    items.forEach((c,i)=>{
+      const e=changes.get(i);
+      const state=e?(e.action==='take'?'已确认':'已排除'):flags.has(i)?'待核对':'';
+      const side=q.sideUncertain?'':c.side==='left'?' · 左':' · 右';
+      const ci=e?.action==='take'?bracket(frames,e.first,e.last):c;
+      const option=select.options[i]||part(select,'option','');
+      option.textContent=(state?state+' · ':'')+'第 '+(i+1)+' 次'+side+' · '+secs(sourceTime(ci.tdT,q.capture))+' s · '+Math.round(ci.durMs)+' ms';
+      option.value=String(i);
+    });
+    footer.textContent=check?checkText(q)+'。校对只影响触地均值。':'帧间范围仅反映采样间隔，关节点偏移也会影响结果。';
+  }
+  function reset(){
+    const c=current(),i=select.selectedIndex,e=editAt(i);
+    first=e?.first??c.tdIdx;
+    end=e?.last??c.toIdx;
+    panel.hidden=true;
+    delete zoom.dataset.frame;
+    edit.textContent='逐帧校对';
+    edit.setAttribute('aria-expanded','false');
+    message.textContent='';
+    warning.hidden=!pending(i);
+    warning.textContent=pending(i)?'两次落地过近，暂不计入均值。请核对是否为同一次支撑。':'';
+    last=-2;
+  }
+  async function commit(action){
+    if(busy||!review.canEdit?.())return;
+    const i=select.selectedIndex,{side,tdIdx,toIdx}=current();
+    const edits=(checked()?.edits||[]).filter(e=>e.index!==i);
+    if(action!=='undo')edits.push({index:i,side,tdIdx,toIdx,action,source:review.source,at:Date.now(),
+      ...(action==='take'?{first,last:end}:{})});
+    busy=true;
+    controls();
+    message.textContent='保存中…';
+    try{
+      checkSupports(result,frames,edits);
+      await review.commit(edits);
+      if(!root.contains(fold))return;
+      labelAll();
+      reset();
+      show(1);
+      message.textContent=action==='undo'?'已还原自动判断':action==='ignore'?'已排除本次，可再次校对':'校对已保存';
+    }catch(e){
+      message.textContent=e instanceof DOMException?'本机保存失败，请重试':e.message;
+    }finally{busy=false;controls();}
+  }
+  labelAll();
+  reset();
+  select.onchange=()=>{reset();show(1);};
   fold.ontoggle=()=>{if(fold.open && root.contains(fold))show(1);};
-  let last=-1;
-  return (frame,playing)=>{
+  return (frame,playing,picture)=>{
     if(!fold.open)return;
-    const c=items[select.selectedIndex];
-    const index=playing?-1:[c.tdIdx-1,c.tdIdx,c.toIdx,c.toIdx+1].indexOf(frame);
+    magnify(frame,playing,picture);
+    const index=playing?-1:bounds().indexOf(frame);
     if(index===last)return;
     last=index;
     for(const b of buttons.children)b.setAttribute('aria-pressed',String(Number(b.dataset.phase)===index));
-    status.textContent=index===-1 ? '选择画面，暂停并定位到对应时刻。' :
-      '片中 '+(sourceTime(frames[frame].t,result.quality.capture)/1000).toFixed(3)+' 秒 · 本次帧间范围 '+
-        Math.floor(c.lowMs)+'–'+Math.ceil(c.highMs)+' ms';
+    if(index===-1){status.textContent='选择画面，暂停并定位到对应时刻。';return;}
+    try{
+      const c=bracket(frames,first,end);
+      status.textContent='片中 '+at(frame)+' · 本次帧间范围 '+Math.floor(c.lowMs)+'–'+Math.ceil(c.highMs)+' ms';
+    }catch{status.textContent='片中 '+at(frame)+' · 中间存在缺帧';}
   };
 }

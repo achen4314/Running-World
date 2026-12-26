@@ -143,17 +143,18 @@ function perSideRows(run) {
   const ps = run && run.perSide ? run.perSide : null;
   if (run?.quality?.sideUncertain || !ps || !ps.left || !ps.right) return [];
   const frontal = run.view === 'frontal';
+  const contactLabel = run.quality?.supportCheck ? '触地时间（自动）' : '触地时间';
   const defs = frontal
     ? [
       ['膝内扣', 'valgusDeg', '°', 1],
-      ['触地时间', 'contactTimeMs', 'ms', 0],
+      [contactLabel, 'contactTimeMs', 'ms', 0],
       ['支撑期峰值膝屈', 'kneeFlexPeakStance', '°', 0],
     ]
     : [
       ['落地前置', 'overstridePct', '% 腿长', 1],
       ['触地膝角', 'kneeFlexTD', '°', 1],
       ['支撑期峰值膝屈', 'kneeFlexPeakStance', '°', 1],
-      ['触地时间', 'contactTimeMs', 'ms', 0],
+      [contactLabel, 'contactTimeMs', 'ms', 0],
       ['足部倾角', 'footStrikeAngle', '°', 1],
     ];
   return defs.map(([label, key, unit, d]) => {

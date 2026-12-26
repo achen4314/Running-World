@@ -3,6 +3,7 @@ import { median, mean, stdev, clamp, sampleAt } from './geom.js';
 import { preprocess, SIDES, SIDE_IDX, LM, smoothFrames, detectView } from './landmarks.js';
 import { computeFrameAngles } from './kinematics.js';
 import { detectContacts, buildCycles, resampleCycle, CYCLE_POINTS, stepRhythm, airborneTime, hasGaitMotion, observedSupports, supportTiming } from './gait.js';
+import {checkSupports} from './supportReview.js';
 import { estimateLoad, estimatePerSide, idealLoad } from './loadModel.js';
 import { detectFaults, buildPlan, overallScore } from './faults.js';
 
@@ -291,6 +292,10 @@ export function analyzeSession(frames, opts = {}) {
   result.metrics = metrics;
   result.perSide = sideUncertain ? {} : sideMetrics;
   result.contacts = ordered;
+  if(timing && result.quality.sufficient) {
+    const check=checkSupports(result,useFrames);
+    if(check)result.quality.supportCheck=check;
+  }
 
   // 未测量维度必须置空，避免用「不可能测到的量」参与负荷计算
   if (view === 'frontal') {
