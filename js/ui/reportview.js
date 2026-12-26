@@ -1,6 +1,6 @@
 // 普氏报告：面向普通用户的结果呈现
 import { REFERENCE, bandScore } from '../core/kinematics.js';
-import { scanText } from './videoReview.js';
+import { scanText, supportSummary } from './videoReview.js';
 import { lineChart } from './charts.js';
 
 const f = (v, d = 0) => (Number.isFinite(v) ? v.toFixed(d) : '—');
@@ -34,10 +34,10 @@ export function jointStates(run) {
     sub: '落地时弯曲角度',
     level: lv(kneeScore),
     desc: m.kneeFlexTD < 12
-      ? '落地时腿接近伸直，冲击几乎全部由关节吸收。'
+      ? '画面中落地时膝盖接近伸直。'
       : m.kneeFlexTD > 30
-        ? '落地时膝弯得较多，髌骨后方的压力会偏高。'
-        : '落地时有足够的弯曲缓冲，负荷分配合理。',
+        ? '画面中落地时膝盖弯曲较多。'
+        : '触地膝角在参考范围内。',
   });
 
   out.push({
@@ -46,8 +46,8 @@ export function jointStates(run) {
     sub: Number.isFinite(m.pelvicDropDeg) ? '骨盆下沉' : '躯干前倾',
     level: lv(Number.isFinite(m.pelvicDropDeg) ? bandScore(m.pelvicDropDeg, REFERENCE.pelvicDropDeg) : bandScore(m.trunkLeanTD, REFERENCE.trunkLeanTD)),
     desc: Number.isFinite(m.pelvicDropDeg)
-      ? (m.pelvicDropDeg > 8 ? '支撑腿一侧的臀肌没兜住骨盆，身体会向一侧塌。' : '骨盆在支撑期保持水平，臀部控制到位。')
-      : (Math.abs(m.trunkLeanTD) > 14 ? '上身折得比较低，腰部与膝前侧都会更吃力。' : '上身角度自然，重心没有明显前后偏。'),
+      ? (m.pelvicDropDeg > 8 ? '支撑期间可见骨盆倾斜，请对照正面画面。' : '支撑期间骨盆倾斜较小。')
+      : (Math.abs(m.trunkLeanTD) > 14 ? '躯干偏离竖直方向较多。' : '画面中躯干接近竖直。'),
   });
 
   const ankleScore = Number.isFinite(m.footStrikeAngle)
@@ -59,10 +59,10 @@ export function jointStates(run) {
     sub: '落地时脚的倾角',
     level: lv(ankleScore),
     desc: m.footStrikeAngle > 18
-      ? '脚后跟先着地，冲击来得更直接，小腿前侧容易累。'
+      ? '落地时足尖高于足跟。'
       : m.footStrikeAngle < -6
-        ? '前脚掌着地，对小腿与跟腱的要求更高。'
-        : '落地方式比较中性，冲击被分散得较好。',
+        ? '落地时足尖低于足跟。'
+        : '落地时足部接近水平。',
   });
 
   const balScore = bandScore(m.asymPct, REFERENCE.asymPct);
@@ -72,8 +72,8 @@ export function jointStates(run) {
     sub: '两侧差异',
     level: lv(balScore),
     desc: m.asymPct > 10
-      ? '两侧动作差别较明显，一侧会承担更多累积负荷。'
-      : '两侧节奏接近，负荷分布比较均匀。',
+      ? '两侧动作有差异，请对照左右支撑画面。'
+      : '两侧可比较的指标接近。',
   });
 
   return out.filter(item=>item.value!=='—');
@@ -81,29 +81,28 @@ export function jointStates(run) {
 
 export function plainRisks(run) {
   if (!run) return [];
-  const m = run.metrics;
-  const out = [];
-  if (m.overstridePct > 10) out.push(['落脚点离身体太远', '每步都有一股向后的刹车力，膝盖前侧与小腿的压力会集中在落地瞬间。']);
-  if (m.cadence < 160) out.push(['步频偏低、步子迈得大', '腾空更高、落地更重，膝关节承受的累积冲击更多。']);
-  if (m.kneeFlexTD < 12) out.push(['落地时腿太直', '缺少肌肉缓冲，冲击直接传到关节面，跑量一上来容易不适。']);
-  if (Number.isFinite(m.footStrikeAngle) && m.footStrikeAngle > 18) out.push(['脚后跟重着地', '冲击峰值出现得更早、更陡，小腿与跟腱容易疲劳。']);
-  if (Number.isFinite(m.valgusDeg) && m.valgusDeg > 10) out.push(['落地时膝盖往里扣', '髌骨后方的压力会明显升高，是膝前痛的常见背景。']);
-  if (Number.isFinite(m.pelvicDropDeg) && m.pelvicDropDeg > 8) out.push(['支撑时骨盆向一侧塌', '臀肌兜不住骨盆，膝盖会跟着内扣，髋外侧也容易紧。']);
-  if (m.asymPct > 10) out.push(['左右发力不一致', '一侧长期承担更多负荷，过度使用的风险更高。']);
-  return out.slice(0, 3);
+  const m=run.metrics;
+  const out=[];
+  if (m.overstridePct>10) out.push(['落点在髋部前方','侧面回看脚踝和髋部的水平距离。']);
+  if (Number.isFinite(m.cadence) && m.cadence<160) out.push(['步频低于参考区间','先核对原片播放速度，再与相同跑速的记录比较。']);
+  if (Number.isFinite(m.kneeFlexTD) && m.kneeFlexTD<12) out.push(['落地时膝盖接近伸直','对照触地前后两帧，观察膝关节弯曲的变化。']);
+  if (m.footStrikeAngle>18) out.push(['足尖上翘较多','查看鞋底接近地面时足尖与足跟的高度。']);
+  if (m.valgusDeg>10) out.push(['膝盖向内移动','用正面画面核对膝盖相对髋、踝的位置。']);
+  if (m.pelvicDropDeg>8) out.push(['骨盆倾斜','核对两侧髋部高度和镜头水平线。']);
+  if (m.asymPct>10) out.push(['两侧动作有差异','查看左右支撑时间与膝关节角度。']);
+  return out.slice(0,3);
 }
 
 export function plainCauses(run) {
-  if (!run) return [];
-  const m = run.metrics;
-  const out = [];
-  if (m.overstridePct > 10 || m.cadence < 160) out.push('步幅过大往往是因为想「迈大步跑快」，而不是提高步频，落点自然就跑到身体前面去了。');
-  if (m.kneeFlexTD < 12) out.push('大腿前侧与臀部在落地瞬间没有主动「接住」身体，腿就容易是直的。');
-  if (Number.isFinite(m.valgusDeg) && m.valgusDeg > 10) out.push('臀部外侧力量不足、足弓支撑下降，膝盖在受力时会不自觉向内倒。');
-  if (Number.isFinite(m.pelvicDropDeg) && m.pelvicDropDeg > 8) out.push('支撑腿的臀中肌力量不够，撑不住骨盆，身体就会向一侧塌。');
-  if (m.asymPct > 10) out.push('既往扭伤、惯用腿或单侧力量差距，会让两侧动作慢慢变得不一样。');
-  if (!out.length) out.push('当前动作模式比较均衡，没有发现明确的代偿来源。');
-  return out.slice(0, 3);
+  if (!run)return [];
+  const out=[];
+  const q=run.quality||{};
+  if(q.oblique)out.push('斜拍会改变关节投影，复测时保持相同机位。');
+  if(q.contactTiming)out.push('触地和离地按相邻画面的中点估算。帧间范围只反映时间采样，关节点偏差也会影响结果。');
+  if(q.sideUncertain)out.push('双腿交叉或单侧样本较少时，先看整体步频与支撑过程。');
+  if(q.contactTiming && !q.sideUncertain && !q.contactSidesResolved)out.push('本次左右触地时间的帧间范围重叠，左右差异只计入可比的膝角。');
+  if(q.speedSource==='belt')out.push('同侧步幅按跑台速度和同侧两次触地间隔换算。');
+  return out;
 }
 
 const ADVICE_LIB = {
@@ -130,10 +129,10 @@ export function advices(run) {
 
 export function overallLine(score) {
   if (!Number.isFinite(score)) return '还没有足够的数据，先做一次跑步分析吧。';
-  if (score >= 85) return '你的跑姿整体很稳，膝踝负担处在合理范围，保持现在的节奏就好。';
-  if (score >= 70) return '跑姿基本合理，有几处小习惯顺手改掉，膝盖会更省力。';
-  if (score >= 55) return '有几个动作习惯正在给膝盖加负担，可按下方建议逐项尝试，用同机位复测观察变化。';
-  return '落地与支撑方式让膝关节承受了明显偏高的负荷，建议先改前两项，别急着加跑量。';
+  if (score >= 85) return '本次动作与参考区间接近。';
+  if (score >= 70) return '大部分指标接近参考区间，可复查偏差较大的动作。';
+  if (score >= 55) return '建议先复查落地与支撑画面，再对比同速记录。';
+  return '多项指标偏离参考区间，请结合机位和跑速复核。';
 }
 
 /** 左右腿逐项对照：这些指标同源同误差，差值是相对指标，比绝对值更可信 */
@@ -222,9 +221,9 @@ export function reportHTML(ctx) {
   const m = run ? run.metrics : {};
   const perf = has ? [
     ['落地方式', !Number.isFinite(m.footStrikeAngle)?'当前机位不可用':m.footStrikeAngle > 18 ? '脚后跟先着地' : m.footStrikeAngle < -6 ? '前脚掌着地' : '中性着地',
-      !Number.isFinite(m.footStrikeAngle)?'需要侧面视频':m.footStrikeAngle > 18 ? '冲击来得直接，建议往中间调' : '冲击分散得比较好'],
-    ['步频', `${f(m.cadence, 0)} 步/分`, m.cadence < 160 ? '偏低，步子偏大' : m.cadence > 185 ? '偏高，步子偏碎' : '在合理区间'],
-    ['身体起伏', `${f(m.vertOscCm, 1)} cm`, m.vertOscCm > 10 ? '上下跳得有点多，浪费体力' : '起伏控制得不错'],
+      !Number.isFinite(m.footStrikeAngle)?'需要侧面视频':m.footStrikeAngle > 18 ? '根据足跟与前脚掌的相对高度估算' : '足部倾角来自画面估算'],
+    ['步频', `${f(m.cadence, 0)} 步/分`, m.cadence < 160 ? '低于应用参考区间' : m.cadence > 185 ? '高于应用参考区间' : '与跑速一起看'],
+    ['身体起伏', `${f(m.vertOscCm, 1)} cm`, m.vertOscCm > 10 ? '髋部起伏较大，按身高估算' : '按身高估算髋部垂直位移'],
     ...(Number.isFinite(m.asymPct) ? [['左右差异', `${f(m.asymPct, 1)}%`, m.asymPct > 10 ? '两侧不太一样' : '两侧比较一致']] : []),
     ...(q.speedSource==='belt' ? [['跑台输入', `${f(m.speedMs*3.6,1)} km/h`, '同侧步幅估算 '+f(m.strideLenM,2)+' m']] : []),
   ] : [];
@@ -235,6 +234,7 @@ export function reportHTML(ctx) {
     <div class="report-meta">${dateStr} · 身高 ${height} cm · ${has ? `${viewLabel(run)} · ${run.quality.cycles} 个完整步态周期` : '动作测试'}${demoTag}</div>
 
     ${scanText(q?.capture)?`<p class="cmp-note">${scanText(q.capture)}<br>触地时间为画面估算，平均每帧约 ${f(1000/q.capture.fps)} 毫秒。</p>`:''}
+    ${supportSummary(q)?`<p class="cmp-note">${supportSummary(q)}<br>跑姿参考分 ${f(score,0)}/100 · 负荷为模型估计</p>`:''}
     ${q?.sideUncertain?'<p class="cmp-note">双侧独立周期不足或左右标记不稳定，本段不比较左右腿。</p>':''}
     <div class="lead">${has?overallLine(score):'动作测试共 '+testList.length+' 项'}</div>
 
@@ -273,12 +273,12 @@ export function reportHTML(ctx) {
           </tr>`).join('')}
         </tbody>
       </table>
-      <p class="cmp-note">两侧由同一段视频估算，误差同源，看差值比看绝对值更可靠。</p>` : ''}
+      <p class="cmp-note">${q.contactSidesResolved===false?'两侧触地的帧间范围重叠，触地时差未计入左右差异。':'两侧指标来自同一段画面，请对照实际支撑帧。'}</p>` : ''}
 
-    ${risks.length ? `<h3>需要留意的风险点</h3>
+    ${risks.length ? `<h3>回看重点</h3>
       ${risks.map((r) => `<div class="risk"><b>${r[0]}</b><span>${r[1]}</span></div>`).join('')}` : ''}
 
-    ${causes.length ? `<h3>为什么会这样</h3>
+    ${causes.length ? `<h3>测量说明</h3>
       ${causes.map((c) => `<p>${c}</p>`).join('')}` : ''}
 
     ${adv.length ? `<h3>接下来怎么做</h3>
@@ -351,9 +351,10 @@ export function reportMarkdown(ctx) {
     const m = run.metrics;
     L.push('## 关键数据');
     if (scanText(run.quality?.capture)) L.push('- '+scanText(run.quality.capture));
+    if (supportSummary(run.quality)) L.push('- '+supportSummary(run.quality),'- 跑姿参考分 '+f(run.score,0)+'/100 · 负荷为模型估计');
     if (run.quality?.sideUncertain) L.push('- 双侧独立周期不足或左右标记不稳定，本段不比较左右腿。');
     if (run.quality?.speedSource==='belt') L.push('- 跑台输入 '+f(m.speedMs*3.6,1)+' km/h，同侧步幅估算 '+f(m.strideLenM,2)+' m');
-    L.push(`- 步频 ${f(m.cadence, 0)} 步/分，触地 ${f(m.contactTimeMs, 0)} ms`);
+    L.push(`- 步频 ${f(m.cadence, 0)} 步/分`+(supportSummary(run.quality)?'':'，触地 '+f(m.contactTimeMs,0)+' ms'));
     L.push(`- 落地前置 ${f(m.overstridePct, 1)}% 腿长，落地膝角 ${f(m.kneeFlexTD, 1)}°，足部倾角 ${f(m.footStrikeAngle, 1)}°`);
     L.push(`- 垂直起伏 ${f(m.vertOscCm, 1)} cm`+(Number.isFinite(m.asymPct)?'，左右差异 '+f(m.asymPct, 1)+'%':''));
     L.push(`- 负荷指数：膝 ${f(run.load.kli, 0)} / 髌股 ${f(run.load.pfi, 0)} / 冲击 ${f(run.load.imp, 0)}（100 为参考值）`);
@@ -377,13 +378,13 @@ export function reportMarkdown(ctx) {
 
   const risks = plainRisks(run);
   if (risks.length) {
-    L.push('## 需要留意的风险点');
+    L.push('## 回看重点');
     risks.forEach((r) => L.push(`- **${r[0]}**：${r[1]}`));
     L.push('');
   }
   const causes = plainCauses(run);
   if (causes.length) {
-    L.push('## 为什么会这样');
+    L.push('## 测量说明');
     causes.forEach((c) => L.push(`- ${c}`));
     L.push('');
   }

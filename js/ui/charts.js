@@ -46,6 +46,29 @@ export function ringGauge(score, opts = {}) {
   </svg>`;
 }
 
+// Use the same clock for plotting, the playback cursor and tap-to-seek.
+// Cycle averages and non-temporal series have an evenly spaced axis.
+export function sampleAxis(frames,n) {
+  const custom=n>1 && frames?.length===n &&
+    frames.every((f,i)=>Number.isFinite(f?.t) && (!i||f.t>frames[i-1].t));
+  const start=custom?frames[0].t:0;
+  const span=custom?frames[n-1].t-start:Math.max(1,n-1);
+  const ratioAt=i=>custom?(frames[Math.max(0,Math.min(n-1,i))].t-start)/span:i/span;
+  const indexAt=r=>{
+    const x=Math.max(0,Math.min(1,r));
+    if(!custom)return Math.round(x*Math.max(0,n-1));
+    const t=start+x*span;
+    let lo=0,hi=n-1;
+    while(lo<hi){
+      const mid=(lo+hi)>>1;
+      if(frames[mid].t<t)lo=mid+1;
+      else hi=mid;
+    }
+    return lo && t-frames[lo-1].t < frames[lo].t-t ? lo-1 : lo;
+  };
+  return {ratioAt,indexAt};
+}
+
 /**
  * 折线图。支持：
  *  - series / ideal：多条曲线
@@ -97,7 +120,8 @@ export function lineChart(opts) {
   const n = series[0].values.length;
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
-  const xOf = (i) => pad.l + (n <= 1 ? 0 : (i / (n - 1)) * plotW);
+  const axis=sampleAxis(opts.frames,n);
+  const xOf = i => pad.l + axis.ratioAt(i)*plotW;
   const yOf = (v) => pad.t + (1 - (v - lo) / (hi - lo)) * plotH;
 
   const path = (vals) => {
@@ -203,7 +227,7 @@ export function lineChart(opts) {
 }
 
 /** 从 svg 的 data-* 还原几何关系，供外部做指针 ↔ 数据点换算 */
-export function readGeom(svg) {
+export function readGeom(svg,frames) {
   const d = svg.dataset;
   const w = +d.w;
   const h = +d.h;
@@ -214,13 +238,14 @@ export function readGeom(svg) {
   const lo = +d.lo;
   const hi = +d.hi;
   const n = +d.n;
+  const axis=sampleAxis(frames,n);
   const plotW = w - padl - padr;
   const plotH = h - padt - padb;
   return {
     w, h, padl, padr, padt, padb, lo, hi, n, plotW, plotH,
-    xOf: (i) => padl + (n <= 1 ? 0 : (i / (n - 1)) * plotW),
+    xOf: i => padl + axis.ratioAt(i)*plotW,
     yOf: (v) => padt + (1 - (v - lo) / (hi - lo)) * plotH,
-    indexAt: (ratio) => Math.round(Math.max(0, Math.min(1, ratio)) * (n - 1)),
+    indexAt: axis.indexAt,
   };
 }
 
@@ -364,7 +389,7 @@ export { C as COLORS, n1 };
 export function testCursor(box, chart, frames, jump) {
   const svg=box.querySelector('svg.chart')
   if(!svg||!frames.length)return null
-  const geom=readGeom(svg),line=svg.querySelector('.cur-line'),dots=[...svg.querySelectorAll('.cur-dot')]
+  const geom=readGeom(svg,frames),line=svg.querySelector('.cur-line'),dots=[...svg.querySelectorAll('.cur-dot')]
   const out=document.createElement('output')
   out.className='test-readout'
   box.append(out)

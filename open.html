@@ -16,21 +16,21 @@ p{line-height:1.6}progress{width:100%;accent-color:#1b9575}a{display:inline-bloc
  <h1>Running World</h1>
  <p role="status">正在打开运动分析…</p>
  <progress aria-label="更新进度"></progress>
- <div hidden><a href="./?v=423#run">先打开已保存的版本</a></div>
+ <div hidden><a href="./?v=424#run">先打开已保存的版本</a></div>
  <noscript>请启用 JavaScript 后打开。</noscript>
 </main>
 <script>
 // Previous service workers serve the old index even for a versioned URL.
 // Only wait in this entry tab. Never reload another tab during a recording.
 (async()=>{
- const entry=new URL('./?v=423',location.href);
+ const entry=new URL('./?v=424',location.href);
  entry.hash=['#run','#test','#home','#me'].includes(location.hash)?location.hash:'#run';
  document.querySelector('a').href=entry;
  const launch=()=>location.replace(entry);
  const sw=navigator.serviceWorker;
  if(!sw?.controller || !navigator.onLine)return launch();
  const scope=new URL('./',entry).href;
- const name='running-world-web-423';
+ const name='running-world-web-424';
  const reg=await sw.getRegistration(scope);
  if(!reg || reg.scope!==scope)return launch();
  const keys=await caches.keys();
@@ -49,6 +49,6 @@ p{line-height:1.6}progress{width:100%;accent-color:#1b9575}a{display:inline-bloc
  }
  clearTimeout(later);
  launch();
-})().catch(()=>location.replace('./?v=423'+(location.hash==='#test'?'#test':'#run')));
+})().catch(()=>location.replace('./?v=424'+(location.hash==='#test'?'#test':'#run')));
 </script>
 </html>

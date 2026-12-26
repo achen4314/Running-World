@@ -24,7 +24,7 @@ async function offlineOrigin() {
     });
   });
   await new Promise((ok,fail)=>srv.once('error',fail).listen(0,'127.0.0.1',ok));
-  base='http://127.0.0.1:'+srv.address().port+'/Running-World/?v=423';
+  base='http://127.0.0.1:'+srv.address().port+'/Running-World/?v=424';
   return ()=>{if(srv.listening){srv.close();srv.closeAllConnections();}};
 }
 async function rows() {
@@ -116,6 +116,38 @@ async function main() {
     assert.ok(Math.abs(r.speed-3)<1e-9);
     assert.equal(r.virtual,false);
     assert.equal(await page.locator('#run-belt').inputValue(),'');
+    const supports=page.locator('#run-supports');
+    const checked=await page.evaluate(()=>{
+      const a=window.__app.run, t=a.result.quality.contactTiming;
+      return [a.result.quality.algorithm,t.count,t.lowMs,t.meanMs,t.highMs];
+    });
+    assert.equal(checked[0],'gait-pts-3');
+    assert.ok(checked[1]>1 && checked[2]<checked[3] && checked[3]<checked[4]);
+    await supports.locator('summary').click();
+    assert.equal(await supports.locator('select option').count(),checked[1]);
+    await supports.locator('select').selectOption('1');
+    for(const index of [0,1,2,3]){
+      await supports.locator('button').nth(index).click();
+      await page.waitForFunction(i=>{
+        const v=document.querySelector('#run-video'),run=window.__app.run;
+        const c=run.result.contacts.filter(x=>x.measured)[1];
+        const expected=[c.tdIdx-1,c.tdIdx,c.toIdx,c.toIdx+1][i];
+        const leg=c.side==='left'?'左':'右';
+        const knee=run.angles[expected].sides[c.side].kneeFlex;
+        const chip=document.querySelector('#run-joints [data-joint=knee] b');
+        const axis=run.chart.geom;
+        return !run.playing && run.idx===expected && !v.seeking &&
+          Math.abs(v.currentTime*1000-run.frames[expected].t)<5 &&
+          chip.textContent===leg+Math.round(knee)+'°' &&
+          Math.abs(parseFloat(document.querySelector('#stance-head').style.left)-100*run.tMs/run.durMs)<.01 &&
+          Number(run.chart.line.getAttribute('x1'))===Number((axis.padl+run.tMs/run.durMs*axis.plotW).toFixed(1)) &&
+          document.querySelector('#run-supports [aria-pressed=true]')?.dataset.phase===String(i);
+      },index,{timeout:12000});
+    }
+    await click('查看报告');
+    assert.match(await page.locator('#report-print').innerText(),/帧间范围/);
+    await page.click('#tabbar [data-page="run"]');
+    console.log('PASS stance review seeks all four observed timestamps and reports timing bounds');
     await page.evaluate(()=>navigator.serviceWorker.ready.then(()=>true));
     await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     await page.evaluate(()=>document.querySelector('#cache-models').click());
@@ -129,6 +161,11 @@ async function main() {
     await page.waitForFunction(()=>window.__app.page==='run');
     assert.equal(await page.evaluate(()=>window.__app.run.frames.length),70);
     assert.ok(await page.evaluate(()=>Math.abs(window.__app.run.result.metrics.speedMs-3)<1e-9));
+    assert.deepEqual(await page.evaluate(()=>{
+      const a=window.__app.run, t=a.result.quality.contactTiming;
+      return [a.result.quality.algorithm,t.count,t.lowMs,t.meanMs,t.highMs];
+    }),checked);
+    assert.ok(await supports.isVisible());
     console.log('PASS offline reload and replay with stored capture metadata');
     assert.match(await input('phone.mov'),/识别 70\/70/);
     const offline=await rows();

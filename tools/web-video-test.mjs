@@ -5,15 +5,32 @@ import { cachedAsset,resources,matches,bounded,asset,assetSession,group,installM
 import { interval,makeSchedule,trackClock } from '../js/io/mediaFrames.js';
 import { candidates,newTrack,stampPose } from '../js/io/poseTrack.js';
 import { continuousLegs,normalizeFrames } from '../js/core/landmarks.js';
-import { detectContacts,buildCycles,stepRhythm,airborneTime } from '../js/core/gait.js';
+import { detectContacts,buildCycles,stepRhythm,airborneTime,observedSupports,supportTiming } from '../js/core/gait.js';
 import { analyzeSession } from '../js/core/analyze.js';
 import { synthesizeGait } from '../js/core/demoGait.js';
 import { analyzeTest } from '../js/core/tests.js';
 import { TEST_DEMOS } from '../js/core/demoTest.js';
-import { videoCapture,scanText } from '../js/ui/videoReview.js';
+import { videoCapture,scanText,supportSummary } from '../js/ui/videoReview.js';
 import { reportHTML,reportMarkdown } from '../js/ui/reportview.js';
 import { parsePoseFile } from '../js/io/poseIO.js';
 import { pack } from '../js/io/archive.js';
+import { sampleAxis,lineChart,readGeom } from '../js/ui/charts.js';
+
+test('variable timestamps align the chart, cursor and nearest frame even with an offset',()=>{
+  const frames=[{t:900},{t:920},{t:1000}], axis=sampleAxis(frames,3);
+  assert.equal(axis.ratioAt(1),.2);
+  assert.equal(axis.indexAt(.31),1);
+  assert.equal(axis.indexAt(.7),2);
+  assert.equal(axis.indexAt(-1),0);
+  assert.equal(axis.indexAt(2),2);
+  assert.equal(sampleAxis([{t:40},{t:40},{t:44}],3).ratioAt(1),.5);
+  assert.equal(sampleAxis(null,101).indexAt(.32),32);
+  const svg=lineChart({series:[{values:[1,2,3],color:'#333'}],frames,width:356,height:180});
+  assert.match(svg,/L100\.0,/);
+  const geom=readGeom({dataset:{w:356,h:180,padl:40,padr:16,padt:18,padb:26,n:3,lo:0,hi:4}},frames);
+  assert.equal(geom.xOf(1),100);
+  assert.equal(geom.indexAt(.31),1);
+});
 
 const file=path=>readFile(new URL('../vendor/'+path,import.meta.url));
 for(const [name,[path]] of Object.entries(resources)){
@@ -124,6 +141,8 @@ test('contact transitions use the midpoint of PTS pairs, flight crosses legs, mi
   assert.equal(cs[0].tdT,60.5);
   assert.equal(cs[0].toT,260);
   assert.equal(cs[0].durMs,199.5);
+  assert.deepEqual(supportTiming([cs[0]]),{count:1,meanMs:199.5,lowMs:159,highMs:240});
+  assert.equal(observedSupports(cs,buildCycles(pre,cs)).length,2);
   assert.equal(buildCycles(pre,cs).length,1);
   pre.loc[10].t+=200;
   assert.equal(buildCycles(pre,cs).length,0);
@@ -173,6 +192,8 @@ test('calibrated speed, track ambiguity, report and joint file round trip',()=>{
   const ctx={run:r,tests:{},dateStr:'test',height:172};
   for (const report of [reportMarkdown(ctx),reportHTML(ctx)]){
     assert.ok(report.includes(scanText(r.quality.capture)));
+    assert.match(supportSummary(r.quality),/帧间范围/);
+    assert.ok(report.includes(supportSummary(r.quality)));
     assert.match(report.replace(/<[^>]*>/g,' ').replace(/\s+/g,' '),/跑台输入 10\.8 km\/h/);
     assert.doesNotMatch(report,/左右腿对照|两侧比较一致|NaN|undefined/);
   }
@@ -341,4 +362,66 @@ test('unsafe, incomplete and tampered offline packs never install unverified byt
     await assert.rejects(installModelPack(input),/请选择完整/);
   }
   assert.equal(writes,0);
+});
+
+test('two dropped samples per gap do not turn ordinary leg travel into an identity swap',()=>{
+  const frames=Array.from({length:13},(_,i)=>{
+    const lm=pose().map(p=>({...p,v:1}));
+    for(const k of [25,27,29,31]){
+      lm[k].x=i===6?.6:.4;
+      lm[k+1].x=i===6?.4:.6;
+    }
+    return {t:i*33+(i>=6?66:0)+(i>=7?66:0),lm};
+  });
+  assert.equal(continuousLegs(frames,1,true).frames[6].lm[27].x,.4);
+  const aligned=continuousLegs(frames);
+  assert.equal(aligned.frames[6].lm[27].x,.6);
+  assert.equal(aligned.reassigned,0);
+  assert.deepEqual(frames.map(f=>f.t),aligned.frames.map(f=>f.t));
+});
+
+test('adjacent strides share one support, cropped and missing transitions are excluded',()=>{
+  const c=(tdIdx,durMs,partial=false)=>({tdIdx,durMs,partial,lowMs:durMs-25,highMs:durMs+25});
+  const rows=[c(1,135),c(4,145),c(8,160),c(11,320,true),c(19,180)];
+  const valid=observedSupports(rows,[{startIdx:1,endIdx:4},{startIdx:4,endIdx:8},{startIdx:8,endIdx:11}]);
+  assert.deepEqual(valid.map(v=>v.tdIdx),[1,4,8]);
+  assert.deepEqual(supportTiming(valid),{count:3,lowMs:365/3,meanMs:440/3,highMs:515/3});
+  assert.equal(supportTiming([]),null);
+  assert.equal(supportSummary({contactTiming:{count:1,lowMs:250,highMs:200,meanMs:225}}),'');
+  const times=[0,40,280,320,360,400,440,480,520,560,600,640,680,720,760,800];
+  const example={loc:times.map(t=>({t})),frames:times.map(()=>({lm:pose().map(p=>({...p,v:0}))})),
+    fps:25,smooth:{footHeight_left:times.map((_,i)=>(i>=2&&i<=5)||(i>=10&&i<=13)?0:.25)}};
+  const contacts=detectContacts(example,'left',true);
+  assert.equal(contacts[0].partial,true);
+  assert.equal(buildCycles(example,contacts).length,0);
+});
+
+test('camera and measured video agree on support bounds, printed report and source time',()=>{
+  const frames=normalizeFrames(synthesizeGait().frames);
+  const original=structuredClone(frames);
+  const runs=['camera','video'].map(source=>analyzeSession(frames,{source,view:'sagittal'}));
+  assert.deepEqual(frames,original);
+  for(const r of runs){
+    const t=r.quality.contactTiming;
+    assert.ok(r.quality.sufficient);
+    assert.equal(r.quality.algorithm,'gait-pts-3');
+    const rows=r.contacts.filter(c=>c.measured);
+    assert.equal(rows.length,t.count);
+    assert.equal(r.metrics.contactTimeMs,t.meanMs);
+    assert.ok(Math.abs(t.lowMs+t.highMs-2*t.meanMs)<1e-6);
+    for(const row of rows){
+      assert.equal(row.partial,false);
+      assert.ok(row.tdIdx>0 && row.toIdx<frames.length-1);
+      assert.equal(row.lowMs,frames[row.toIdx].t-frames[row.tdIdx].t);
+      assert.equal(row.highMs,frames[row.toIdx+1].t-frames[row.tdIdx-1].t);
+    }
+    assert.equal(new Set(rows.map(c=>c.side+c.tdIdx)).size,rows.length);
+    assert.equal(r.quality.contactSidesResolved,false);
+    const ctx={run:r,tests:{},height:172,dateStr:'test'};
+    for(const text of [reportHTML(ctx),reportMarkdown(ctx)]){
+      assert.ok(text.includes(supportSummary(r.quality)));
+      assert.doesNotMatch(text,/NaN|膝关节承受了明显偏高|undefined/);
+    }
+  }
+  assert.deepEqual(runs[0].quality.contactTiming,runs[1].quality.contactTiming);
 });

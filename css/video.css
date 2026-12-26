@@ -70,3 +70,24 @@ body[data-page="run"] .tabbar,body[data-page="test"] .tabbar {background:var(--c
 .source-card [data-src="video"],#test-src-row [data-tsrc="video"] {background:var(--lime,#bcf878);color:#112313;font-weight:650}
 .source-card [data-src="video"]:active,#test-src-row [data-tsrc="video"]:active {transform:translateY(2px)}
 .scan-note summary {cursor:pointer;min-height:34px;display:list-item;padding-block:6px}
+
+.foot-review {margin:9px 14px 5px;padding:0 12px;font-variant-numeric:tabular-nums}
+.foot-review summary {padding-block:11px;font-size:13px;font-weight:650;min-height:42px}
+.foot-review summary span {float:right;font-weight:500;color:var(--ink2);margin-left:5px}
+.foot-review details[open] {padding-bottom:12px}
+.foot-review select {width:100%;min-height:42px}
+.foot-frames {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:8px 0}
+.foot-frames button {min-height:42px;padding:5px 0}
+.foot-frames button[aria-pressed=true] {background:var(--lime,#bcf878);border-color:#619127;color:#172000}
+.foot-review button:focus-visible,.foot-review summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:360px) {
+  .foot-review summary span {display:block;float:none;margin-left:0}
+  .foot-review button {font-size:12px}
+}
+.foot-review p {text-wrap:balance}
+#run-joints {display:grid;grid-template-columns:repeat(auto-fit,minmax(76px,1fr));gap:5px}
+#run-joints .chip {padding:8px 2px;white-space:nowrap;min-height:38px;font-variant-numeric:tabular-nums;transition:background .15s,color .15s}
+#run-joints .chip-v {margin-left:3px}
+@media(max-width:365px) {
+  #run-joints {grid-template-columns:repeat(2,minmax(0,1fr))}
+}

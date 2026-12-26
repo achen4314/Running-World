@@ -26,7 +26,7 @@ const clip = (s, n) => {
   return t.length > n ? `${t.slice(0, n)}…` : t;
 };
 const scoreColor = (v) => (v >= 80 ? GOOD : v >= 60 ? WARN : BAD);
-const scoreWord = (v) => (v >= 85 ? '整体很稳' : v >= 70 ? '基本合理' : v >= 55 ? '有几处要改' : '膝负荷偏高');
+const scoreWord = (v) => (v >= 85 ? '整体很稳' : v >= 70 ? '基本合理' : v >= 55 ? '有几处要改' : '复看落地');
 const sevText = { 1: '轻微', 2: '中等', 3: '明显' };
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -355,7 +355,7 @@ export function buildShareCard({ result, frames, fit, dateStr }) {
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  text(ctx, '跑姿评分', PAD + 42, cardY + 62, { size: 25, color: MUTED });
+  text(ctx, result.quality?.contactTiming?'跑姿参考分':'跑姿评分', PAD + 42, cardY + 62, { size: 25, color: MUTED });
   const sc = result.score;
   const color = scoreColor(sc);
   const scText = Number.isFinite(sc) ? String(Math.round(sc)) : '—';
@@ -371,7 +371,7 @@ export function buildShareCard({ result, frames, fit, dateStr }) {
   const m = result.metrics || {};
   const facts = [
     ['步频', f(m.cadence), 'spm'],
-    ['触地', f(m.contactTimeMs), 'ms'],
+    [result.quality?.contactTiming?'平均触地估算':'触地', f(m.contactTimeMs), 'ms'],
     ['膝负荷', f(result.load && result.load.kli), 'KLI'],
   ];
   facts.forEach(([k, v, u], i) => {
@@ -451,7 +451,7 @@ export function buildShareCard({ result, frames, fit, dateStr }) {
   ctx.moveTo(PAD, footerY - 18);
   ctx.lineTo(W - PAD, footerY - 18);
   ctx.stroke();
-  text(ctx, '视频与骨骼数据不出本机 · 仅作运动分析参考，不作医疗诊断', PAD, footerY + 14, { size: 20, color: MUTED });
+  text(ctx, '视频分析 · 触地与关节负荷均为估算', PAD, footerY + 14, { size: 20, color: MUTED });
   text(ctx, 'achen4314.github.io/Running-World', W - PAD, footerY + 14, { size: 20, color: MUTED, align: 'right', mono: true });
 
   return c;
