@@ -29,7 +29,7 @@ import { createRenderer } from './ui/skeleton.js';
 import { reportHTML, reportMarkdown } from './ui/reportview.js';
 import { hydrate, fromRun, chartFor, diffBlock, frameIndexAt, stanceAt as cmpStanceAt, bodyFit, dateOf, stampOf } from './ui/compare.js';
 import { buildShareCard } from './ui/sharecard.js';
-import { videoCapture, chooseRegion, renderScan, showIssue } from './ui/videoReview.js';
+import { videoCapture, chooseRegion, renderScan, showIssue, renderSupports } from './ui/videoReview.js';
 import { parsePoseFile, downloadFile, timestampName, NATIVE_FORMAT } from './io/poseIO.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -439,8 +439,8 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   if (raw.length < 15) { toast('数据太少，至少需要 15 帧'); hideBusy('run'); return; }
   // 先平滑再分析：同一份数据同时用于绘制与计算，画面和曲线不会各说各话。
   // 这里用「跳变修复 + 中值 3」，它保形；EMA 会把触地瞬间的膝角从 8° 削到 24°，不能用于指标。
-  const trackLegs = capture?.kind==='video' || ['video','camera'].includes(source) || saved?.result?.quality?.algorithm==='gait-pts-2' && ['video','camera'].includes(saved.source);
-  const sm = smoothFrames(raw,{trackLegs,aspect});
+  const trackLegs = capture?.kind==='video' || ['video','camera'].includes(source) || ['gait-pts-2','gait-pts-3'].includes(saved?.result?.quality?.algorithm) && ['video','camera'].includes(saved.source);
+  const sm = smoothFrames(raw,{trackLegs,aspect,legacyTiming:saved?.result?.quality?.algorithm==='gait-pts-2'});
   const norm = sm.frames;
   const r = S.run;
   const prevT = r.tMs;
@@ -454,6 +454,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   if (!keepTime) renderScan($('#run-scan'),capture);
   if (!keepTime) { r.prev = null; r.saved = saved; r.at = saved?.at || Date.now(); }
   r.frames = norm;
+  if(!keepTime)r.jointSide=null;
   r.fps = fps;
   r.label = label || '';
   r.source = source;
@@ -462,6 +463,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   r.busy = false;
   r.t0 = norm[0].t;
   r.durMs = Math.max(1, norm[norm.length - 1].t - norm[0].t);
+  r.stanceTime=null;
   r.tMs = keepTime ? clamp(prevT, 0, r.durMs) : 0;
   r.idx = idxFromT(r.tMs);
   r.fit = fitOf(norm);
@@ -524,15 +526,13 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   if (source !== 'demo') dismissOnboard();
   renderSourceNote();
   renderStance();
+  r.supportCursor=renderSupports($('#run-supports'),result,norm,(index,side)=>{
+    if(r.frames!==norm || r.busy || S.page!=='run')return;
+    r.jointSide=null;
+    r.reviewSide=side;
+    seekTo(norm[index].t-r.t0,true,true);
+  });
   renderJoints();
-  updateChips(r.angles && r.angles[0] ? {
-    knee: S.run.view !== 'frontal'
-      ? { left: r.angles[0].sides.left.kneeFlex, right: r.angles[0].sides.right.kneeFlex }
-      : { left: r.angles[0].sides.left.valgus, right: r.angles[0].sides.right.valgus },
-    hip: { left: r.angles[0].sides.left.hipFlex, right: r.angles[0].sides.right.hipFlex },
-    ankle: { left: r.angles[0].sides.left.ankleDorsi, right: r.angles[0].sides.right.ankleDorsi },
-    trunk: r.angles[0].trunkLean,
-  } : null, 'left');
   renderChart();
   // 先存历史：saveHistory 会顺手拿到「上一次」，结论里的「和上次并排对比」才有东西可点
   if (!keepTime && !noSave) saveHistory();
@@ -631,11 +631,13 @@ function drawRun() {
   const a = r.angles ? r.angles[i] : null;
   const st = stanceAt(r.tMs);
   const joint = r.joint;
+  const side=r.jointSide || r.reviewSide || st?.side || 'left';
+  const limb=side==='left'?'l':'r';
   const focusIdx = {
-    trunk: LM.lShoulder, hipL: LM.lHip, kneeL: LM.lKnee, ankleL: LM.lAnkle,
-    hipR: LM.rHip, kneeR: LM.rKnee, ankleR: LM.rAnkle,
+    trunk:LM.lShoulder, hip:LM[limb+'Hip'], knee:LM[limb+'Knee'], ankle:LM[limb+'Ankle'],
   }[joint];
 
+  r.supportCursor?.(i,r.playing);
   const picture=r.mediaUrl && videoReady(runVideo) ? runVideo : runReplay.frame(fr.t);
   if(picture===undefined)return;
   const sag = S.run.view !== 'frontal';
@@ -647,6 +649,11 @@ function drawRun() {
     ankle: { left: a.sides.left.ankleDorsi, right: a.sides.right.ankleDorsi },
     trunk: a.trunkLean,
   } : null;
+  updateChips(angles,side);
+  if(r.durMs && r.stanceTime!==r.tMs){
+    r.stanceTime=r.tMs;
+    $('#stance-head').style.left=(100*clamp(r.tMs/r.durMs,0,1)).toFixed(3)+'%';
+  }
   const arcFocus = sag && ['knee', 'hip', 'ankle'].includes(joint) ? joint : null;
 
   r.lastMap = runRenderer.draw(fr, {
@@ -676,16 +683,18 @@ function drawRun() {
     $('#run-scrub').value = String(Math.round((r.tMs / r.durMs) * 1000));
   }
   const ph = $('#run-phase');
-  ph.textContent = !r.result?.quality?.sufficient?'关节轨迹':st ? (st.side === 'left' ? '左腿支撑' : '右腿支撑') : '腾空';
+  ph.textContent = !r.result?.quality?.sufficient?'关节轨迹':st ? (r.result.quality.sideUncertain ? '支撑期' : st.side === 'left' ? '左腿支撑' : '右腿支撑') : '腾空';
 
   // 播放时游标必须跟随时间轴；暂停且鼠标悬停时，让预览优先
-  if (!hovering || r.playing) setCursor(i);
+  // The cycle tab shows a normalized multi-stride mean, not frame i of
+  // the original clip. Leave its user-selected percentage in place.
+  if (!r.chart?.isCycle && (!hovering || r.playing)) setCursor(i);
 }
 
 function setPlay(v) {
   const r = S.run;
   r.playing = v;
-  if (v) hovering = false; // 开始播放时退出悬停预览
+  if (v) {hovering=false;r.reviewSide=null;} // 开始播放时退出悬停预览
   $('#run-play').innerHTML = v
     ? '<svg width="14" height="14" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="1.5" width="3" height="9" rx="1"/><rect x="7" y="1.5" width="3" height="9" rx="1"/></svg>'
     : '<svg width="14" height="14" viewBox="0 0 12 12" fill="currentColor"><path d="M2 1l9 5-9 5z"/></svg>';
@@ -702,15 +711,19 @@ function setPlay(v) {
 
 function pauseRun() { if (S.run.playing) setPlay(false); }
 
-function seekTo(tMs, pause = true) {
+function seekTo(tMs, pause = true, exactFrame = false) {
   const r = S.run;
   if (!r.frames) return;
   if (pause) { setPlay(false); }
+  if(!exactFrame)r.reviewSide=null;
   r.tMs = clamp(tMs, 0, r.durMs);
   r.idx = idxFromT(r.tMs);
-  if (r.mediaUrl && videoReady(runVideo)) {
-    const target = (r.t0 + r.tMs) / 1000;
-    if (Math.abs(runVideo.currentTime - target) > 0.02) {
+  if (pause) r.tMs=r.frames[r.idx].t-r.t0;
+  if (r.mediaUrl && runVideo.readyState>=1) {
+    // Source PTS are rounded to milliseconds. Seek inside the selected
+    // frame, including when two 60 fps frames are less than 20 ms apart.
+    const target = (r.t0 + r.tMs + (pause ? 0.51 : 0)) / 1000;
+    if (pause || Math.abs(runVideo.currentTime - target) > 0.02) {
       try { runVideo.currentTime = target; } catch (e) { /* ignore */ }
     }
   }
@@ -759,7 +772,7 @@ $('#run-canvas').addEventListener('click', (e) => {
   const cands = [
     [LM.lHip, 'hipL'], [LM.lKnee, 'kneeL'], [LM.lAnkle, 'ankleL'],
     [LM.rHip, 'hipR'], [LM.rKnee, 'kneeR'], [LM.rAnkle, 'ankleR'],
-    [LM.lShoulder, 'trunk'],
+    [LM.lShoulder, 'trunk'], [LM.rShoulder, 'trunk'],
   ];
   let best = null;
   let bestD = Math.min(46, rect.width * 0.075);
@@ -770,7 +783,11 @@ $('#run-canvas').addEventListener('click', (e) => {
     if (d < bestD) { bestD = d; best = key; }
   }
   if (best) {
-    r.joint = best;
+    const key=best.replace(/[LR]$/,'');
+    const front=r.view==='frontal';
+    if(front && key==='ankle')return;
+    r.joint=front && key==='hip'?'pelvis':key;
+    r.jointSide=best.endsWith('R')?'right':best.endsWith('L')?'left':null;
     renderJoints();
     renderChart();
     const tip = $('#run-tip');
@@ -834,6 +851,7 @@ function renderJoints() {
   S.run.chipEls = chips.map((el) => ({ key: el.dataset.joint, b: el.querySelector('.chip-v') }));
   chips.forEach((c) => c.addEventListener('click', () => {
     S.run.joint = c.dataset.joint;
+    S.run.jointSide=null;
     renderJoints();
     renderChart();
   }));
@@ -965,7 +983,8 @@ function updateChips(angles, side) {
     else if (c.key === 'pelvis') v = S.run.angles && S.run.angles[clamp(S.run.idx, 0, S.run.angles.length - 1)]
       ? S.run.angles[clamp(S.run.idx, 0, S.run.angles.length - 1)].pelvicTilt : NaN;
     else if (angles[c.key]) v = angles[c.key][side];
-    const txt = Number.isFinite(v) ? `${S.run.view === 'oblique' ? '≈' : ''}${Math.round(v)}°` : '';
+    const label=angles[c.key] && typeof angles[c.key]==='object' ? (side==='left'?'左':'右') : '';
+    const txt=Number.isFinite(v)?label+(S.run.view==='oblique'?'≈':'')+Math.round(v)+'°':'—';
     if (c.b.textContent !== txt) c.b.textContent = txt;
   }
 }
@@ -1005,6 +1024,7 @@ function renderChart() {
   }
 
   const isCycle = r.chartMode === 'cycle';
+  hovering=false;
   $('#chart-title').textContent = cfg.title;
   $$('.chart-tools .mini').forEach((b) => b.classList.toggle('on', b.dataset.mode === r.chartMode));
 
@@ -1012,6 +1032,7 @@ function renderChart() {
   box.innerHTML = lineChart({
     width,
     height: 208,
+    frames: isCycle ? null : r.frames,
     series: cfg.series.map((x) => ({ label: x.label, color: x.color, values: x.values, width: 2 })),
     band: cfg.band ? { lo: cfg.band[0], hi: cfg.band[1] } : null,
     interactive: true,
@@ -1033,13 +1054,13 @@ function renderChart() {
 
   $('#run-legend').innerHTML = cfg.series.map((x) => `<span><i style="background:${x.color}"></i>${x.label}</span>`).join('')
     + (cfg.band ? '<span><i class="band-swatch"></i>参考区间</span>' : '')
-    + (isCycle ? '' : '<span><i class="td-swatch"></i>触地</span>')
+    + (isCycle ? '<span>平均周期 · 轻点查看相位</span>' : '<span><i class="td-swatch"></i>触地</span>')
     + (cfg.hint ? `<span class="legend-hint">${esc(cfg.hint)}</span>` : '');
 
   const svg = box.querySelector('svg');
   const readout = $('#run-readout');
   r.chart = svg ? {
-    geom: readGeom(svg),
+    geom: readGeom(svg,isCycle?null:r.frames),
     cfg,
     isCycle,
     n: cfg.series[0].values.length,
@@ -1100,7 +1121,7 @@ function attachChartEvents(svg) {
   const idxAt = (clientX) => {
     const rect = svg.getBoundingClientRect();
     const vx = ((clientX - rect.left) / Math.max(1, rect.width)) * c.geom.w;
-    return Math.round(clamp((vx - c.geom.padl) / c.geom.plotW, 0, 1) * (c.geom.n - 1));
+    return c.geom.indexAt((vx - c.geom.padl) / c.geom.plotW);
   };
   const timeAt = (i) => {
     const fr = S.run.frames && S.run.frames[i];
@@ -1110,7 +1131,7 @@ function attachChartEvents(svg) {
   let dragging = false;
   const apply = (i, seek) => {
     setCursor(i);
-    if (seek && !c.isCycle) seekTo(timeAt(i), true);
+    if (seek && !c.isCycle) seekTo(timeAt(i),true,true);
   };
 
   svg.addEventListener('pointermove', (e) => {
@@ -1132,7 +1153,7 @@ function attachChartEvents(svg) {
     dragging = false;
     if (e && e.pointerType && e.pointerType !== 'mouse' && wasDrag) {
       hovering = false;
-      setCursor(S.run.idx);
+      if(!c.isCycle)setCursor(S.run.idx);
     }
   };
   svg.addEventListener('pointerup', end);
@@ -1140,7 +1161,7 @@ function attachChartEvents(svg) {
   svg.addEventListener('pointerleave', () => {
     if (dragging) return;
     hovering = false;
-    setCursor(S.run.idx);
+    if(!c.isCycle)setCursor(S.run.idx);
   });
 }
 
@@ -1156,6 +1177,8 @@ function renderSummary() {
   if (!r) { box.innerHTML = ''; return; }
 
   const q = r.quality;
+  // A partial track must never lead to a different workout's report.
+  $('#run-to-report').parentElement.hidden=!q.sufficient;
   if (!q.sufficient) {
     // 连一个完整周期都没切出来：仍然把能量到的量给出来，而不是只留一句"做不了"
     const ang = S.run.angles || [];
@@ -1211,7 +1234,7 @@ function renderSummary() {
   const m = r.metrics;
   const quick = [
     ['步频', Number.isFinite(m.cadence) ? `${f1(m.cadence)}` : '—', 'spm'],
-    ['触地时间', Number.isFinite(m.contactTimeMs) ? `${f1(m.contactTimeMs)}` : '—', 'ms'],
+    [q.contactTiming?'平均触地估算':'触地时间', Number.isFinite(m.contactTimeMs) ? String(Math.round(m.contactTimeMs)) : '—', 'ms'],
     ['垂直起伏', Number.isFinite(m.vertOscCm) ? `${f1(m.vertOscCm, 1)}` : '—', 'cm'],
   ];
 
@@ -1227,8 +1250,8 @@ function renderSummary() {
     ${q.speedSource==='belt'?`<div class="scan-note">跑台输入 ${f1(m.speedMs*3.6,1)} km/h · 同侧步幅估算 ${f1(m.strideLenM,2)} m</div>`:''}
     <div class="verdict">
       <div>
-        <div class="num" style="color:${r.score >= 80 ? 'var(--good)' : r.score >= 60 ? 'var(--warn)' : 'var(--bad)'}">${f1(r.score)}<small>/100</small></div>
-        <div class="lbl">跑姿评分</div>
+        <div class="num" style="color:${r.score >= 80 ? 'var(--good)' : r.score >= 60 ? 'var(--warn)' : 'var(--bad)'}">${Math.round(r.score)}<small>/100</small></div>
+        <div class="lbl">${q.contactTiming?'跑姿参考分':'跑姿评分'}</div>
       </div>
       <div>
         <h4>${esc(r.summary.headline)}</h4>
@@ -1790,8 +1813,9 @@ $('#test-scrub').addEventListener('input', (e) => {
   if (t.mediaUrl) testVideo.pause();
   t.tMs = (Number(e.target.value) / 1000) * t.durMs;
   t.idx = testFrame(t);
-  if (t.mediaUrl && videoReady(testVideo)) {
-    try { testVideo.currentTime = (t.tMs+t.frames[0].t) / 1000; } catch (err) { /* ignore */ }
+  t.tMs = t.frames[t.idx].t-t.frames[0].t;
+  if (t.mediaUrl && testVideo.readyState>=1) {
+    try { testVideo.currentTime = (t.frames[t.idx].t+0.51) / 1000; } catch (err) { /* ignore */ }
   }
   drawTest();
 });
@@ -1844,7 +1868,7 @@ function renderTestResult(r, def) {
     t.tMs=t.frames[i].t-t.frames[0].t;
     if(t.mediaUrl){
       testVideo.pause();
-      if(videoReady(testVideo))testVideo.currentTime=t.frames[i].t/1000;
+      if(testVideo.readyState>=1)testVideo.currentTime=(t.frames[i].t+0.51)/1000;
     }
     drawTest();
   };
@@ -1863,6 +1887,7 @@ function renderTestResult(r, def) {
       width: w,
       height: 176,
       series: r.chart.series,
+      frames: S.test.frames,
       band: r.chart.band ? { lo: r.chart.band[0], hi: r.chart.band[1] } : null,
       xLabels: ['0', '1/4', '1/2', '3/4', '结束'],
       yUnit: r.chart.unit,
@@ -2228,7 +2253,8 @@ function runRow(raw,result,meta) {
 function saveHistory() {
   const r=S.run;
   if (!r.result?.quality.sufficient || r.source==='demo') return;
-  r.prev=loadHistory().find(x=>x.view===r.view);
+  r.prev=loadHistory().find(x=>x.view===r.view &&
+    x.result?.quality?.algorithm===r.result.quality.algorithm);
   r.saved=runRow(r.raw,r.result,{id:newId(),at:r.at,label:r.label,height:S.height,mass:S.mass,fps:r.fps,aspect:r.aspect,source:r.source,capture:r.capture,beltKmh:r.beltKmh});
   remember(r.saved);
 }
@@ -2480,16 +2506,16 @@ function registerSW() {
 document.addEventListener('keydown', (e) => {
   if (S.page !== 'run' || !S.run.frames) return;
   const tag = e.target && e.target.tagName;
-  if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-  if (e.code === 'Space') {
+  if ((tag === 'BUTTON' && !document.activeElement?.closest('#run-supports')) || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  if (e.code === 'Space' && tag!=='BUTTON') {
     e.preventDefault();
     setPlay(!S.run.playing);
   } else if (e.code === 'ArrowRight') {
     e.preventDefault();
-    seekTo(S.run.tMs + 1000 / 30, true);
+    seekTo(S.run.frames[Math.min(S.run.frames.length-1,S.run.idx+1)].t-S.run.t0,true,true);
   } else if (e.code === 'ArrowLeft') {
     e.preventDefault();
-    seekTo(S.run.tMs - 1000 / 30, true);
+    seekTo(S.run.frames[Math.max(0,S.run.idx-1)].t-S.run.t0,true,true);
   }
 });
 

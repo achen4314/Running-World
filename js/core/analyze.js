@@ -2,7 +2,7 @@
 import { median, mean, stdev, clamp, sampleAt } from './geom.js';
 import { preprocess, SIDES, SIDE_IDX, LM, smoothFrames, detectView } from './landmarks.js';
 import { computeFrameAngles } from './kinematics.js';
-import { detectContacts, buildCycles, resampleCycle, CYCLE_POINTS, stepRhythm, airborneTime, hasGaitMotion } from './gait.js';
+import { detectContacts, buildCycles, resampleCycle, CYCLE_POINTS, stepRhythm, airborneTime, hasGaitMotion, observedSupports, supportTiming } from './gait.js';
 import { estimateLoad, estimatePerSide, idealLoad } from './loadModel.js';
 import { detectFaults, buildPlan, overallScore } from './faults.js';
 
@@ -81,7 +81,7 @@ export function analyzeSession(frames, opts = {}) {
     quality: {
       frames: pre.loc.length,
       rhythm, gaitMotion,
-      algorithm: 'gait-pts-2',
+      algorithm: tracked ? 'gait-pts-3' : 'gait-pts-2',
       frameMs: 1000 / pre.fps,
       reassigned: opts.reassigned ?? smoothed.reassigned ?? 0,
       durationSec: pre.durationSec,
@@ -130,6 +130,9 @@ export function analyzeSession(frames, opts = {}) {
   } else if (view === 'sagittal') result.quality.warnings.push('评估膝内扣需正面拍摄。');
   else result.quality.warnings.push('评估跨步与触地角需侧面拍摄。');
 
+  const verified=[];
+  const timingBySide={};
+  const pooled = { overstridePct:[], kneeFlexTD:[], kneeFlexPeakStance:[], trunkLeanTD:[], footStrikeAngle:[], hipExtensionTO:[] };
   // ---- 逐侧指标 ----
   const sideMetrics = {};
   for (const s of SIDES) {
@@ -148,14 +151,28 @@ export function analyzeSession(frames, opts = {}) {
     const hipExt = [];
     const ct = [];
 
-    for (const c of cs) {
-      const td = pre.loc[c.tdIdx];
+    const observed=tracked ? observedSupports(sideContacts,cs) : cs;
+    if(tracked){
+      timingBySide[s]=supportTiming(observed);
+      for(const c of observed){
+        c.measured=true;
+        verified.push(c);
+      }
+    }
+    // Evaluate touchdown and take-off at the same bracketing midpoint
+    // used for time. Keep original observations and PTS unmodified.
+    const at=(frame,step,value)=>{
+      const a=value(frame);
+      if(!tracked)return a;
+      const b=value(frame+step);
+      return Number.isFinite(b)?(a+b)/2:a;
+    };
+    for (const c of observed) {
       const idx = SIDE_IDX[s];
-      const ankleRel = (td[idx.ankle].x - td.hipMid.x) * pre.travelSign;
-      over.push(ankleRel * 100);
-      kfTD.push(angles[c.tdIdx].sides[s].kneeFlex);
-      trunk.push(angles[c.tdIdx].trunkLean);
-      foot.push(angles[c.tdIdx].sides[s].footAngle);
+      over.push(at(c.tdIdx,-1,i=>pre.loc[i][idx.ankle].x-pre.loc[i].hipMid.x)*pre.travelSign*100);
+      kfTD.push(at(c.tdIdx,-1,i=>angles[i].sides[s].kneeFlex));
+      trunk.push(at(c.tdIdx,-1,i=>angles[i].trunkLean));
+      foot.push(at(c.tdIdx,-1,i=>angles[i].sides[s].footAngle));
       let peak = -Infinity;
       let peakValgus = -Infinity;
       for (let i = c.tdIdx; i <= c.toIdx; i++) {
@@ -164,13 +181,15 @@ export function analyzeSession(frames, opts = {}) {
       }
       kfPeak.push(peak);
       valgus.push(peakValgus);
-      hipExt.push(angles[c.toIdx].sides[s].hipFlex);
-      ct.push(c.contactMs);
+      hipExt.push(at(c.toIdx,1,i=>angles[i].sides[s].hipFlex));
+      if(!tracked)ct.push(c.contactMs);
     }
-
-    // 触地时间取所有支撑期（含末次无后续周期的支撑）
-    const ctAll = sideContacts.filter(c=>!c.partial).map((c) => c.durMs);
-
+    const ctAll = tracked?[]:sideContacts.filter(c=>!c.partial).map((c) => c.durMs);
+    if(tracked) {
+      const samples={overstridePct:over,kneeFlexTD:kfTD,kneeFlexPeakStance:kfPeak,trunkLeanTD:trunk,
+        footStrikeAngle:foot,hipExtensionTO:hipExt};
+      for(const key of Object.keys(pooled))for(const v of samples[key])pooled[key].push(v);
+    }
     sideMetrics[s] = {
       overstridePct: median(over),
       kneeFlexTD: median(kfTD),
@@ -179,7 +198,7 @@ export function analyzeSession(frames, opts = {}) {
       footStrikeAngle: median(foot),
       valgusDeg: view === 'frontal' ? Math.max(0, median(valgus)) : NaN,
       hipFlexTO: median(hipExt),
-      contactTimeMs: median(ctAll.length ? ctAll : ct),
+      contactTimeMs: tracked ? (timingBySide[s]?.meanMs ?? NaN) : median(ctAll.length ? ctAll : ct),
       cycles: cs.length,
     };
   }
@@ -188,7 +207,9 @@ export function analyzeSession(frames, opts = {}) {
   const strides = allCycles.map((c) => c.strideMs);
   const strideMs = rhythm ? 120000 / rhythm.rate : median(strides);
   const cadence = Number.isFinite(strideMs) ? 120000 / strideMs : NaN;
-  const contactMs = median(allCycles.map((c) => c.contactMs));
+  const timing=tracked ? supportTiming(verified) : null;
+  if (timing) result.quality.contactTiming=timing;
+  const contactMs = tracked ? (timing?.meanMs ?? NaN) : median(allCycles.map(c=>c.contactMs));
   const ordered = [...contacts.left, ...contacts.right].sort((a,b)=>a.tdT-b.tdT);
   const flightMs = airborneTime(ordered,strideMs/2);
   const duty = Number.isFinite(contactMs) && Number.isFinite(strideMs) ? contactMs / strideMs : NaN;
@@ -219,8 +240,14 @@ export function analyzeSession(frames, opts = {}) {
 
   const mL = sideMetrics.left;
   const mR = sideMetrics.right;
+  // Quantizing to video frames can explain an apparent left/right gap.
+  // Keep each duration, but never penalize a difference inside the overlap.
+  const {left:leftTime,right:rightTime}=timingBySide;
+  const resolved=!tracked || !!(leftTime && rightTime &&
+    (leftTime.highMs<rightTime.lowMs || rightTime.highMs<leftTime.lowMs));
+  if(timing)result.quality.contactSidesResolved=resolved && !sideUncertain;
   const symPairs = [
-    [mL?.contactTimeMs, mR?.contactTimeMs],
+    ...(resolved?[[mL?.contactTimeMs,mR?.contactTimeMs]]:[]),
     [mL?.kneeFlexPeakStance, mR?.kneeFlexPeakStance],
   ].filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
   const asymCandidates = symPairs.map(([a, b]) => (Math.abs(a - b) / (Math.abs(a + b) / 2 || 1)) * 100);
@@ -233,24 +260,28 @@ export function analyzeSession(frames, opts = {}) {
   const strideLenM = speedMs * strideMs / 1000;
   if (Number.isFinite(speedMs)) result.quality.speedSource = 'belt';
 
+  // Pooled medians prevent a side with only one accepted event from
+  // receiving the same weight as the side with many valid events.
+  const aggregate=(key,sideKey=key)=>{
+    if(tracked)return median(pooled[key]);
+    return mL && mR ? (mL[sideKey]+mR[sideKey])/2 : mL?.[sideKey] ?? mR?.[sideKey];
+  };
   const metrics = {
     cadence,
     contactTimeMs: contactMs,
     flightTimeMs: flightMs,
     dutyFactor: duty,
     vertOscCm: median(oscs),
-    overstridePct: mL && mR ? (mL.overstridePct + mR.overstridePct) / 2 : (mL?.overstridePct ?? mR?.overstridePct),
-    kneeFlexTD: mL && mR ? (mL.kneeFlexTD + mR.kneeFlexTD) / 2 : (mL?.kneeFlexTD ?? mR?.kneeFlexTD),
-    kneeFlexPeakStance: mL && mR
-      ? (mL.kneeFlexPeakStance + mR.kneeFlexPeakStance) / 2
-      : (mL?.kneeFlexPeakStance ?? mR?.kneeFlexPeakStance),
-    trunkLeanTD: mL && mR ? (mL.trunkLeanTD + mR.trunkLeanTD) / 2 : (mL?.trunkLeanTD ?? mR?.trunkLeanTD),
-    footStrikeAngle: mL && mR ? (mL.footStrikeAngle + mR.footStrikeAngle) / 2 : (mL?.footStrikeAngle ?? mR?.footStrikeAngle),
+    overstridePct: aggregate('overstridePct'),
+    kneeFlexTD: aggregate('kneeFlexTD'),
+    kneeFlexPeakStance: aggregate('kneeFlexPeakStance'),
+    trunkLeanTD: aggregate('trunkLeanTD'),
+    footStrikeAngle: aggregate('footStrikeAngle'),
     valgusDeg: view === 'frontal'
       ? (mL && mR ? (mL.valgusDeg + mR.valgusDeg) / 2 : (mL?.valgusDeg ?? mR?.valgusDeg))
       : NaN,
     pelvicDropDeg: view === 'frontal' ? Math.max(0, median(drops)) : NaN,
-    hipExtensionTO: mL && mR ? (mL.hipFlexTO + mR.hipFlexTO) / 2 : (mL?.hipFlexTO ?? mR?.hipFlexTO),
+    hipExtensionTO: aggregate('hipExtensionTO','hipFlexTO'),
     asymPct,
     strideLenM,
     speedMs,

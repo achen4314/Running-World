@@ -208,3 +208,62 @@ export function chooseRegion(file, initial, accept) {
   v.src=src;
   d.showModal();
 }
+
+// Bounds quantify the uncertainty of sampling a transition between two
+// adjacent images, not anatomical precision or a statistical confidence band.
+export function supportSummary(q) {
+  const t=q?.contactTiming;
+  if (!t || ![t.count,t.lowMs,t.highMs,t.meanMs].every(Number.isFinite) ||
+      !(t.count>=1 && t.lowMs>=0 && t.lowMs<=t.meanMs && t.meanMs<=t.highMs))return '';
+  return t.count+' 次完整支撑 · 平均触地约 '+Math.round(t.meanMs)+' ms · 帧间范围 '+
+    Math.floor(t.lowMs)+'–'+Math.ceil(t.highMs)+' ms';
+}
+
+export function renderSupports(root,result,frames,jump) {
+  root.replaceChildren();
+  root.hidden=true;
+  const summary=supportSummary(result?.quality);
+  if(!summary)return;
+  const items=(result.contacts||[]).filter(c=>c.measured && !c.partial &&
+    c.tdIdx>0 && c.toIdx+1<frames.length && c.tdIdx<=c.toIdx);
+  if(items.length!==result.quality.contactTiming.count)return;
+  root.hidden=false;
+  const fold=part(root,'details','');
+  const title=part(fold,'summary','逐次触地回看');
+  part(title,'span',items.length+' 次 · 均值约 '+Math.round(result.quality.contactTiming.meanMs)+' ms');
+  const select=part(fold,'select','');
+  select.setAttribute('aria-label','选择要复核的支撑期');
+  const buttons=part(fold,'div','','foot-frames');
+  const status=part(fold,'p','');
+  status.setAttribute('aria-live','polite');
+  items.forEach((c,i)=>{
+    const side=result.quality.sideUncertain?'':c.side==='left'?' · 左':' · 右';
+    const option=part(select,'option','第 '+(i+1)+' 次'+side+' · '+secs(c.tdT)+' 秒 · 约 '+Math.round(c.durMs)+' ms');
+    option.value=String(i);
+  });
+  function show(which){
+    const c=items[select.selectedIndex];
+    const index=[c.tdIdx-1,c.tdIdx,c.toIdx,c.toIdx+1][which];
+    last=-2;
+    jump(index,c.side);
+  }
+  ['触地前','触地后','离地前','离地后'].forEach((name,index)=>{
+    const btn=button(buttons,name,()=>show(index));
+    btn.dataset.phase=String(index);
+  });
+  part(fold,'small','以相邻画面夹住触地和离地时刻。范围只反映帧间隔，关节点偏移也会影响结果。');
+  select.onchange=()=>show(1);
+  fold.ontoggle=()=>{if(fold.open && root.contains(fold))show(1);};
+  let last=-1;
+  return (frame,playing)=>{
+    if(!fold.open)return;
+    const c=items[select.selectedIndex];
+    const index=playing?-1:[c.tdIdx-1,c.tdIdx,c.toIdx,c.toIdx+1].indexOf(frame);
+    if(index===last)return;
+    last=index;
+    for(const b of buttons.children)b.setAttribute('aria-pressed',String(Number(b.dataset.phase)===index));
+    status.textContent=index===-1 ? '选择画面，暂停并定位到对应时刻。' :
+      '片中 '+(frames[frame].t/1000).toFixed(3)+' 秒 · 本次帧间范围 '+
+        Math.floor(c.lowMs)+'–'+Math.ceil(c.highMs)+' ms';
+  };
+}

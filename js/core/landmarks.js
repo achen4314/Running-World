@@ -80,7 +80,7 @@ export function normalizeFrames(raw) {
  */
 export function smoothFrames(frames, opts = {}) {
   const n = frames.length;
-  const aligned = opts.trackLegs ? continuousLegs(frames,opts.aspect) : { frames };
+  const aligned = opts.trackLegs ? continuousLegs(frames,opts.aspect,opts.legacyTiming) : { frames };
   frames = aligned.frames;
   const emaAlpha = opts.ema == null ? 0 : opts.ema; // 0 = 不做 EMA（分析用）
   if (n < 3) return { frames, jumps: 0, rate: 0 };
@@ -345,9 +345,13 @@ export function toImageCoords(frame, legLenPx) {
 // For running footage only. Minimize discontinuities in the two lower-leg
 // trajectories as a pair. Distances are in image-height units. A short-lived
 // side swap must explain more than a small amount of ordinary leg motion.
-export function continuousLegs(frames, aspect = 1) {
+export function continuousLegs(frames, aspect = 1, legacyTiming = false) {
   if (frames.length < 3) return { frames, switches:0, reassigned:0 };
   const n = frames.length, back = new Uint8Array(2*n);
+  // During a dropped frame a leg can move farther without a side swap.
+  // Compare squared displacement over the typical observed interval. A
+  // shorter-than-usual step must not amplify sub-pixel tracking jitter.
+  const typical=legacyTiming?Infinity:median(frames.slice(1).map((f,i)=>f.t-frames[i].t).filter(dt=>dt>0))||Infinity;
   let prev = [0,0.06];
   for (let i=1; i<n; i++) {
     const a = frames[i-1], b = frames[i], dt = b.t-a.t;
@@ -366,10 +370,18 @@ export function continuousLegs(frames, aspect = 1) {
         cost[1] += w*dist2(alt);
       }
     }
+    const valid = dt>0 && dt<125 && weight>=2 && scale>0.025;
+    if (!legacyTiming && (!valid || Math.round(dt/typical)>2)) {
+      // More than one missing observation or an invisible limb breaks
+      // correspondence. End the previous chain on its own best state.
+      // The next segment must not relabel everything before the gap.
+      back[2*i]=back[2*i+1]=Number(prev[1]<prev[0]);
+      prev=[0,0.06];
+      continue;
+    }
     const next = [];
     for (let side=0; side<2; side++) {
-      const valid = dt>0 && dt<125 && weight>=2 && scale>0.025;
-      const unit = weight*scale*scale || 1;
+      const unit = weight*scale*scale*Math.max(1,dt/typical)**2 || 1;
       const stay = valid ? prev[side]+cost[0]/unit : 0;
       const flip = valid ? prev[1-side]+cost[1]/unit+0.055 : Infinity;
       back[i*2+side] = flip<stay ? 1-side : side;

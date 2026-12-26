@@ -52,8 +52,8 @@ export function hydrate(rec) {
       })),
     }));
     if (frames.length < 15) return null;
-    const trackLegs = ['video','camera'].includes(rec.source) && (!rec.result || rec.result.quality?.algorithm==='gait-pts-2');
-    const norm = smoothFrames(normalizeFrames(frames),{trackLegs,aspect:rec.aspect}).frames;
+    const trackLegs = ['video','camera'].includes(rec.source) && (!rec.result || ['gait-pts-2','gait-pts-3'].includes(rec.result.quality?.algorithm));
+    const norm = smoothFrames(normalizeFrames(frames),{trackLegs,aspect:rec.aspect,legacyTiming:rec.result?.quality?.algorithm==='gait-pts-2'}).frames;
     const result = rec.result || analyzeSession(metricFrames(norm,rec.aspect), {
       view: rec.view || 'sagittal',
       heightCm: rec.height || 172,
@@ -201,6 +201,7 @@ function verdictText(a, b) {
 }
 
 export function diffBlock(a, b) {
+  const mixedAnalysis=a.result.quality?.algorithm!==b.result.quality?.algorithm;
   const rows = DIFF_ROWS.map((row) => {
     const va = row.get(a.result);
     const vb = row.get(b.result);
@@ -208,7 +209,7 @@ export function diffBlock(a, b) {
     const delta = vb - va;
     const eps = row.eps || 0.5;
     let cls = 'flat';
-    if (Math.abs(delta) > eps) {
+    if (!mixedAnalysis && Math.abs(delta) > eps) {
       if (row.dir === 'higher') cls = delta > 0 ? 'down' : 'up';
       else if (row.dir === 'lower') cls = delta < 0 ? 'down' : 'up';
     }
@@ -228,14 +229,14 @@ export function diffBlock(a, b) {
           </tr>`).join('')}
         </tbody>
       </table>
-      <p class="cmp-note">绿色 = 变好，红色 = 变差（评分越高越好，负荷与差异越低越好）。
-        ${mixedView ? '两次机位不同，只有评分与负荷指数可以横向参考。' : '同机位、同速度下的对比才有意义。'}</p>`
+      <p class="cmp-note">${mixedAnalysis?'两次计算版本不同，差值只供查阅。':'绿色与红色表示相对参考值的变化。'}
+        ${mixedView ? '机位不同，建议同机位复测。' : '同机位、同速度下的对比才有意义。'}</p>`
     : '<p class="cmp-note">没有可对上的共同指标（可能两次视角完全不同）。</p>';
 
   return `<div class="card">
     <div class="card-head"><h3>逐项差异</h3><span class="sub">B 相对 A</span></div>
     <div class="card-body">
-      <p class="verdict-line">${verdictText(a, b)}</p>
+      <p class="verdict-line">${mixedAnalysis?'建议用同一版本复算两段原片后再比较。':verdictText(a, b)}</p>
       ${table}
     </div>
   </div>`;

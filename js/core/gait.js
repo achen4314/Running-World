@@ -55,8 +55,21 @@ export function detectContacts(pre, side, video = false) {
         const tdT = video && a>0 ? (loc[a-1].t+loc[a].t)/2 : loc[a].t;
         const toT = video && b+1<n ? (loc[b+1].t+loc[b].t)/2 : loc[b].t;
         let partial = a === 0 || b === n-1;
-        for (let i=a+1; i<=b; i++) if (loc[i].t-loc[i-1].t>160) partial=true;
-        return { side, tdIdx:a, toIdx:b, tdT, toT, durMs:toT-tdT, partial };
+        // Both transitions need adjacent observations. Never time across
+        // a dropout that would also disqualify a full stride in buildCycles.
+        const from=video?Math.max(1,a):a+1, to=video?Math.min(n-1,b+1):b;
+        for (let i=from; i<=to; i++) {
+          const dt=loc[i].t-loc[i-1].t;
+          if (!(dt>0 && dt<=160)) partial=true;
+        }
+        const contact={ side, tdIdx:a, toIdx:b, tdT, toT, durMs:toT-tdT, partial };
+        if(video && !partial){
+          // The shortest/longest support compatible with these two frame
+          // brackets. This quantifies sample timing only, not pose error.
+          contact.lowMs=loc[b].t-loc[a].t;
+          contact.highMs=loc[b+1].t-loc[a-1].t;
+        }
+        return contact;
       })
       .filter((c) => c.durMs >= 70 && c.durMs <= 700);
   };
@@ -110,6 +123,24 @@ export function buildCycles(pre, contacts) {
     }
   }
   return cycles;
+}
+
+// A stride verifies both the start and the next touchdown. Only count a
+// shared endpoint once, and require an observed take-off on that step.
+export function observedSupports(contacts, cycles) {
+  const anchors=new Set();
+  for(const c of cycles){
+    anchors.add(c.startIdx);
+    anchors.add(c.endIdx);
+  }
+  return contacts.filter(c=>!c.partial && anchors.has(c.tdIdx) &&
+    Number.isFinite(c.lowMs) && Number.isFinite(c.highMs));
+}
+
+export function supportTiming(contacts) {
+  if(!contacts.length)return null;
+  return { count:contacts.length, meanMs:mean(contacts.map(c=>c.durMs)),
+    lowMs:mean(contacts.map(c=>c.lowMs)), highMs:mean(contacts.map(c=>c.highMs)) };
 }
 
 /** 周期归一化：把一段周期内某序列插值到 0~100% */

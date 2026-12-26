@@ -294,7 +294,7 @@ export function createRenderer(canvas) {
           const C = lm[idx[tri[2]]];
           if (!A || !B || !C) continue;
           if (![A.x, B.x, C.x].every(Number.isFinite)) continue;
-          const value = opts.arcs[side] ? opts.arcs[side][opts.arcFocus] : NaN;
+          const value = opts.arcs[opts.arcFocus]?.[side] ?? opts.arcs[side]?.[opts.arcFocus];
           if (!Number.isFinite(value)) continue;
           drawArc(ctx, map(A), map(B), map(C), 30, side === 'left' ? '#7fb2ff' : '#c8a8ff');
         }
