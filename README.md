@@ -1,10 +1,10 @@
-# Running World · 网页版 4.3.2
+# Running World · 网页版 4.3.3
 
 本地优先的跑步与动作分析工作台。访问仓库的默认分支 hawkin 获取开发版本。GitHub Pages 由单独的 gh-pages 分支发布，版本可能不同。
 
 ## 网页视频分析
 
-[直接导入视频](https://achen4314.github.io/Running-World/open.html?v=432#run) · [运动图谱](https://achen4314.github.io/Running-World/open.html?v=432#home) · [动作测试](https://achen4314.github.io/Running-World/open.html?v=432#test)
+[直接导入视频](https://achen4314.github.io/Running-World/open.html?v=433#run) · [运动图谱](https://achen4314.github.io/Running-World/open.html?v=433#home) · [动作测试](https://achen4314.github.io/Running-World/open.html?v=433#test)
 
 在跑步或测试页选择视频即可。第一次联网时，选片和识别资源准备可以同时进行。正常使用只需要当前引擎。大文件会依次下载，下载中断时优先续传，选片后遇到短时断网会等待约 35 秒，恢复连接后自动继续。长时间离线可以点击「重试原片」。如果能打开网页但模型下载一直受阻，可以直接选择「从离线包导入」，导入随交付提供的网页版 ZIP，无需解压。网页只读取清单内的识别与解码文件，逐个按 SHA-256 验证，训练数据不受影响。「我的」里的「备好全部离线识别资源」可同时下载备用引擎。离线使用前需确认页面与识别资源均已缓存。清除网站数据、空间不足或浏览器回收缓存后需要重新联网。历史数据和备份请单独保管。
 
@@ -15,6 +15,12 @@
 - 跑台速度可选填，单位为 km/h，仅用于当前视频。跑速取输入值除以 3.6，同侧步幅为匀速乘以同侧触地间隔。无标定时不从画面位移推断绝对速度。原速高帧率视频保留原速。匀速慢放可手动校正，变速视频请先选取速度恒定的一段。不确定实际倍数时不要据此判断步频和速度。
 - 侧面或斜向的深蹲优先看屈伸，过头深蹲的膝内扣需正面机位。25 个原有分析入口保留，徒手深蹲升级为第 26 个可拍摄分析的动作。动作库原有标识和历史记录保留。
 - 触地、腾空、角度与负荷均为视频估计。有效帧间距、视角、遮挡和运动模糊会影响结果。未通过可见性、动作幅度或连续性检查的片段仅用于浏览轨迹，不作为完整测试成绩。来源和许可证见 [第三方说明](vendor/NOTICE.md)。
+
+### 4.3.3 按需准备识别资源
+
+- 直接打开图谱、训练和记录，以及回看已保存的骨架，不会主动下载或创建姿态模型。首次进入跑步、动作测试或「我的」设备设置并停留约 1.25 秒后，会提前检查可用模型。直接选片或拍摄会立即按需加载，无需等倒计时。
+- 在此期间切页、隐藏或刷新会取消排队中的预加载，避免恢复记录时与模型写缓存争用。已经开始的共享下载不因取消一条视频而放弃。离线网页缓存仍单独准备，识别资源校验见「我的」。
+- 启动测试在隔离环境分别允许和阻止 Service Worker，覆盖快速刷新、跨页面切换、主动选片、备份导入、仅看历史不请求模型、转入测试页能正常准备模型。
 
 ### 4.3.2 触地复核与标记点追踪
 
@@ -60,8 +66,9 @@
 ```sh
 export APP_URL=http://127.0.0.1:5173/
 node tools/web-clip-browser.cjs runner.mp4 squat.mp4
-node tools/web-models-browser.cjs short.mp4 Running-World-Web-4.3.2.zip
+node tools/web-models-browser.cjs short.mp4 Running-World-Web-4.3.3.zip
 node tools/web-resume-browser.cjs short.mp4
+node tools/web-startup-browser.cjs short.mp4
 node tools/web-support-browser.cjs runner.mp4
 node tools/web-marker-browser.cjs
 TEST_MARKER_GAP=1 node tools/web-marker-browser.cjs
