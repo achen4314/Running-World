@@ -11,18 +11,20 @@ const fixture = require('node:fs').readFileSync(process.argv[2]).toString('base6
     errors.push(e);
     console.error(e);
   });
-  p.setDefaultTimeout(15000);
+  p.setDefaultTimeout(process.env.APP_URL?.startsWith('https://') ? 110000 : 15000);
   try {
+    if (process.env.NO_FRAME_READER) await p.addInitScript(() => { window.MediaStreamTrackProcessor = undefined; });
+    if (process.env.CAMERA_GAP) await p.addInitScript(() => { window.cameraGap = true; });
     if(process.env.SLOW_POSE) {
       // Keep the main capture clock running during a slow pose response.
-      await p.addInitScript(()=>{
+      await p.addInitScript((delay)=>{
         const Native=window.Worker;
         window.Worker=class extends Native {
           set onmessage(fn){
-            super.onmessage=(e)=>e.data?.landmarks?setTimeout(()=>fn(e),36):fn(e);
+            super.onmessage=(e)=>e.data?.landmarks?setTimeout(()=>fn(e),delay):fn(e);
           }
         };
-      });
+      },Number(process.env.POSE_DELAY_MS)||36);
     }
     await p.addInitScript((src) => {
       window.calls = 0;
@@ -41,6 +43,8 @@ const fixture = require('node:fs').readFileSync(process.argv[2]).toString('base6
         window.track = stream.getVideoTracks()[0];
         const id = setInterval(() => {
           if (window.track.readyState === 'ended') return clearInterval(id);
+          const elapsed = performance.now() - window.lift;
+          if (window.cameraGap && elapsed >= 250 && elapsed < 570) return;
           g.drawImage(img, 0, 0, 900, 600);
           g.fillStyle = 'white';
           g.fillRect(0, 0, 200, 600);
@@ -77,6 +81,37 @@ const fixture = require('node:fs').readFileSync(process.argv[2]).toString('base6
       document.querySelector('#speak').checked=true;
     });
     await click('[data-tsrc=camera]');
+    if (process.env.CAMERA_RECORDING) {
+      await p.selectOption('[name=delay]', '0');
+      await click('[data-go]');
+      await p.waitForSelector('[data-go]:enabled');
+      await click('[data-go]');
+      await p.waitForSelector('[data-go]:has-text("结束拍摄")');
+      await p.waitForTimeout(3250);
+      await click('[data-go]');
+      assert.equal(await p.evaluate(() => window.track.readyState), 'ended');
+      await p.waitForSelector('[data-original]:visible');
+      assert.match(await p.innerText('[data-original]'), /逐帧分析录像/);
+      await checkRecording();
+      return;
+    }
+    async function checkRecording() {
+      await click('[data-original]');
+      await p.waitForSelector('.lens', { state:'detached' });
+      await p.waitForFunction(() => window.__app.test.source === 'video' &&
+        document.querySelector('#test-busy').hidden, null, { timeout:150000 });
+      const result = await p.evaluate(() => {
+        const t = window.__app.test;
+        return [t.capture.sampled, t.capture.frames, t.result.valid, document.querySelectorAll('#test-result .velocity-result').length];
+      });
+      assert.ok(result[0] >= 15 && result[1] >= 15);
+      assert.equal(result[2], false);
+      assert.equal(result[3], 0);
+      assert.equal(await p.evaluate(async () =>
+        (await (await import('./js/io/archive.js')).openArchive('achen.running.v1')).length), 0);
+      assert.equal(errors.length, 0);
+      console.log('PASS frame-by-frame camera recording, no invented speed or reps', result);
+    }
     await p.check('[name=vbt]');
     await click('[data-go]');
     assert.equal(await p.evaluate(() => window.calls), 1);
@@ -97,8 +132,30 @@ const fixture = require('node:fs').readFileSync(process.argv[2]).toString('base6
     await p.waitForTimeout(2300);
     await click('[data-go]');
     assert.equal(await p.evaluate(() => window.track.readyState), 'ended');
+    if (process.env.CANCEL_CHECKS) {
+      assert.match(await p.innerText('[data-go]'), /正在核对/);
+      await p.keyboard.press('Escape');
+      await p.waitForTimeout(500);
+      assert.equal(await p.locator('.lens').count(), 0);
+      assert.equal(await p.evaluate(() => window.track.readyState), 'ended');
+      assert.equal(errors.length, 0);
+      console.log('PASS cancel pending checks and camera shutdown');
+      return;
+    }
+    await p.waitForSelector('.lens [data-go]:has-text("确认并分析"), .lens [data-go]:has-text("请重新拍摄"), .lens [data-original]:visible');
     console.log(await p.innerText('.lens'));
     const speed = Number((await p.innerText('.lens')).match(/([0-9.]+) m\/s/)?.[1]);
+    if (process.env.CAMERA_GAP) {
+      assert.match(await p.innerText('.lens'), /相机缺帧/);
+      assert.ok(Number.isNaN(speed));
+      assert.ok(await p.evaluate(() => !window.spoken.some(msg => msg.includes('米每秒'))));
+      assert.equal(errors.length, 0);
+      console.log('PASS no speed on a missing section');
+      await p.waitForSelector('[data-original]:visible');
+      assert.match(await p.innerText('[data-original]'), /不含测速/);
+      await checkRecording();
+      return;
+    }
     assert.ok(Math.abs(speed - 0.45) < 0.06, 'virtual speed ' + speed);
     await p.screenshot({ path: '/tmp/lens-review.png' });
     await p.waitForSelector('.lens video[controls]');
@@ -138,6 +195,10 @@ const fixture = require('node:fs').readFileSync(process.argv[2]).toString('base6
     assert.ok(await p.evaluate(()=>window.spoken.some(msg=>msg.includes('米每秒'))));
     const reading=await p.evaluate(()=>window.__app.test.result.capture);
     assert.ok(reading.trackingFps>=20 && !reading.broken);
+    assert.ok(reading.poseGapMs <= 150 && reading.plateGapMs <= Math.min(100, 2600 / reading.trackingFps));
+    assert.equal(reading.stoppedEarly, false);
+    if (process.env.NO_FRAME_READER) assert.equal(reading.clock, 'mediaTime');
+    console.log('source clock, largest gaps in ms', reading.clock, reading.plateGapMs, reading.poseGapMs);
     if(process.env.SLOW_POSE){
       assert.ok(reading.backgroundChecks>0);
       assert.ok(reading.trackingFrames>reading.frames);

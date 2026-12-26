@@ -148,7 +148,8 @@ body:has(.lens[open]) {
   width: 44px;
   border-radius: 50%;
 }
-.lens [data-go] {
+.lens [data-go]:not(.quick),
+.lens [data-original] {
   background: var(--mint);
   color: #0a3029;
 }

@@ -98,6 +98,8 @@ export function plate({ data, width: w, height: h }, seed) {
     edgeRadius: match.r + dr / count,
   };
 }
+export const plateGapLimit = (fps) => Math.min(100, 2600 / fps);
+export const poseGapLimit = 150;
 // Positive vertical displacement in a fixed plane. Hysteresis rejects tremor.
 // A gap, implausible jump or weak cadence invalidates the set.
 export function lifts(points, cm) {
@@ -115,7 +117,7 @@ export function lifts(points, cm) {
     const dt = p.t - prev.t;
     if (
       dt <= 0 ||
-      dt > Math.min(100, 2600 / fps) ||
+      dt > plateGapLimit(fps) ||
       Math.hypot(p.x - prev.x, p.y - prev.y) * scale > dt * 0.005 + 0.01
     )
       return [];
@@ -199,25 +201,30 @@ export function lifts(points, cm) {
 // Plate samples and body observations have different clocks. Only commit
 // real plate observations bracketed by two valid posture checks. A lost
 // selection, unstable camera or >150 ms without a pose ends speed reporting.
-export function confirmedPlateTrack() {
+export function confirmedPlateTrack(maxPending = 64) {
+  const limit = Number.isInteger(maxPending) ? Math.min(1800, Math.max(1, maxPending)) : 64;
   const points=[],buffer=[];
   let broken=false,previous=-Infinity,verified=null;
+  let plateGapMs = 0, poseGapMs = 0;
   function add(t,selection,steady=true) {
     if(broken)return;
     // The callback for a checked frame can arrive after later camera
     // samples. Apply the 150 ms rule to source times in confirm(), never
     // to worker turnaround time. Cap the buffer even for a stalled worker.
-    if(!Number.isFinite(t)||t<=previous||!steady||!selection||buffer.length>=64) {
+    if(!Number.isFinite(t)||t<=previous||!steady||!selection||buffer.length>=limit) {
       broken=true;
       buffer.length=0;
       return;
     }
+    if (Number.isFinite(previous)) plateGapMs = Math.max(plateGapMs, t - previous);
     buffer.push({...selection,t});
     previous=t;
   }
   function confirm(t,valid) {
     if(broken)return;
-    if(!valid || !Number.isFinite(t) || t>previous || (verified!==null && (t<=verified || t-verified>150))){
+    if (verified !== null && Number.isFinite(t)) poseGapMs = Math.max(poseGapMs, t - verified);
+    if (!valid || !Number.isFinite(t) || t > previous || !buffer.some((p) => p.t === t) ||
+        (verified !== null && (t <= verified || t - verified > poseGapLimit))) {
       broken=true;
       buffer.length=0;
       return;
@@ -229,8 +236,58 @@ export function confirmedPlateTrack() {
     verified=t;
   }
   function finish() {
-    if(verified===null || previous-verified>150)broken=true;
+    if (!broken && verified !== null) poseGapMs = Math.max(poseGapMs, previous - verified);
+    if (verified === null || poseGapMs > poseGapLimit) broken = true;
     buffer.length=0;
   }
-  return {points,add,confirm,finish,get broken(){return broken;}};
+  return {
+    points, add, confirm, finish,
+    get broken() { return broken; },
+    get plateGapMs() { return plateGapMs; },
+    get poseGapMs() { return poseGapMs; },
+  };
+}
+
+// The camera never waits for the worker. On slow machines retain selected
+// real snapshots, not coordinates from a previous frame. Limit retained
+// pixels to 48 MiB and process one image at a time in source order.
+export function poseChecks(verify, fail) {
+  const waiting = [];
+  let bytes = 0, current = null, last = -Infinity, closed = false;
+  function cancel() {
+    closed = true;
+    waiting.length = bytes = 0;
+  }
+  async function drain() {
+    while (waiting.length && !closed) {
+      const frame = waiting.shift();
+      bytes -= frame.pixels.data.byteLength;
+      await verify(frame);
+    }
+  }
+  return {
+    add(frame) {
+      if (closed) return false;
+      // At 20–60 fps the next source frame is normally within 75–125 ms.
+      // A real gap still fails the independent 150 ms confirmation gate.
+      if (current && frame.time - last < 0.075) return true;
+      const size = frame.pixels.data.byteLength;
+      if (bytes + size > 48 * 1024 * 1024 || waiting.length >= 144) return false;
+      last = frame.time;
+      waiting.push(frame);
+      bytes += size;
+      if (!current) {
+        current = drain().catch((error) => {
+          if (closed) return;
+          cancel();
+          fail(error);
+        }).finally(() => { current = null; });
+      }
+      return true;
+    },
+    get busy() { return current !== null; },
+    get remaining() { return waiting.length + Number(!!current); },
+    finish() { return current; },
+    cancel,
+  };
 }

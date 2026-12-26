@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { plate, lifts, metricFrames, framing, sampleRate, confirmedPlateTrack } from '../js/core/capture.js';
+import { plate, lifts, metricFrames, framing, sampleRate, confirmedPlateTrack, poseChecks } from '../js/core/capture.js';
 import { catalog, findMove } from '../js/core/training.js';
 import { TESTS, analyzeTest } from '../js/core/tests.js';
 import { TEST_DEMOS } from '../js/core/demoTest.js';
@@ -109,3 +109,63 @@ for(const issue of ['timing','missing','unstable','clock','pose','unconfirmed'])
     assert.equal(gate.points.length,1);
   });
 }
+
+const sample = (ms) => ({ time: ms / 1000, pixels: { data: Uint32Array.of(ms) } });
+test('慢推理按实际拍摄时间依次取证，圆片帧数独立，等待最后一次确认', async () => {
+  const gate = confirmedPlateTrack(1800);
+  const seen = [];
+  let inFlight = 0;
+  const queue = poseChecks(async ({ time, pixels }) => {
+    assert.equal(inFlight++, 0);
+    await Promise.resolve();
+    assert.equal(pixels.data[0], time * 1000);
+    seen.push(time * 1000);
+    gate.confirm(time * 1000, true);
+    inFlight--;
+  }, assert.fail);
+  for (let ms = 0; ms <= 3000; ms += 40) {
+    const frame = sample(ms);
+    gate.add(frame.time * 1000, points[0]);
+    assert.ok(queue.add(frame));
+  }
+  assert.ok(queue.busy && queue.remaining > 1);
+  assert.equal(gate.points.length, 0);
+  await queue.finish();
+  gate.finish();
+  assert.deepEqual(seen, Array.from({ length: 38 }, (_, i) => i * 80));
+  assert.equal(gate.points.length, 75);
+  assert.equal(gate.points.at(-1).t, 2960);
+  assert.equal(gate.broken, false);
+  assert.equal(queue.remaining, 0);
+});
+test('积压有上限，取消后释放排队图像并拒绝后续请求', async () => {
+  const seen = [];
+  const queue = poseChecks(({ time }) => seen.push(time), assert.fail);
+  for (let i = 0; i <= 144; i++) assert.ok(queue.add(sample(100 * i)));
+  assert.equal(queue.add(sample(14500)), false);
+  queue.cancel();
+  await queue.finish();
+  assert.deepEqual(seen, [0]);
+  assert.equal(queue.remaining, 0);
+  assert.equal(queue.add(sample(15000)), false);
+});
+test('人体核验失败时只上报一次，中止余下画面', async () => {
+  const failures = [];
+  const queue = poseChecks(async () => { throw Error('worker'); }, (e) => failures.push(e.message));
+  queue.add(sample(0));
+  queue.add(sample(100));
+  await queue.finish();
+  assert.deepEqual(failures, ['worker']);
+  assert.equal(queue.remaining, 0);
+  assert.equal(queue.add(sample(200)), false);
+});
+test('不可用没有对应采样的时刻确认圆片，即使间隔合格', () => {
+  const gate = confirmedPlateTrack(1800);
+  gate.add(0, points[0]);
+  gate.confirm(0, true);
+  gate.add(100, points[1]);
+  gate.confirm(75, true);
+  gate.finish();
+  assert.ok(gate.broken);
+  assert.equal(gate.points.length, 1);
+});
