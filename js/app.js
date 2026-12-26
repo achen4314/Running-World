@@ -1516,8 +1516,8 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
       setBusyCancel(where,true);
       stage.scrollIntoView({block:'center',behavior:'instant'});
       const mod=await import('./io/poseSource.js');
-      off=mod.observePoseKit(({loading,phase,pct})=>{
-        if(loading) update(phase, pct+'% · 准备完成后自动继续',pct/100);
+      off=mod.observePoseKit(({loading,phase,pct,detail})=>{
+        if(loading) update(phase+' · '+pct+'%',(detail?detail+' · ':'')+'准备后自动继续',pct/100);
       });
       // The user can unblock a stalled download with the verified local
       // archive. This control belongs to this import, never to the next one.

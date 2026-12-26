@@ -348,6 +348,109 @@ test('a corrupt prefix never escapes verification after range recovery',async t=
   assert.equal(calls,3);
 });
 
+function checkpointCache(t) {
+  const saved=globalThis.caches, map=new Map();
+  t.after(()=>{if(saved)globalThis.caches=saved;else delete globalThis.caches;});
+  const cache={
+    keys:async()=>Array.from(map.keys(),url=>({url})),
+    match:async url=>map.get(url)?.clone(),
+    delete:async url=>map.delete(url),
+    put:async(url,response)=>map.set(url,response),
+  };
+  globalThis.caches={open:async()=>cache};
+  return map;
+}
+
+test('truncated ranges resume serially at each missing byte and shrink on a weak link',async t=>{
+  const bytes=await file(resources.pose[0]), requests=[];
+  let received=0,active=0,peak=0,wholes=0;
+  t.mock.method(globalThis,'fetch',async(url,{headers})=>{
+    if(!headers.Range){
+      wholes++;
+      received=205701;
+      return new Response(bytes.subarray(0,received));
+    }
+    const [a,b]=headers.Range.slice(6).split('-').map(Number);
+    requests.push([a,b,received]);
+    peak=Math.max(peak,++active);
+    await new Promise(resolve=>setTimeout(resolve,1));
+    active--;
+    if(requests.length===3)return new Response(null,{status:503});
+    received=Math.min(b+1,a+93451);
+    return new Response(bytes.subarray(a,received),{status:206,headers:{
+      'Content-Range':'bytes '+a+'-'+b+'/'+bytes.length,
+    }});
+  });
+  const data=await asset('pose');
+  assert.equal(wholes,1);
+  assert.equal(peak,1);
+  assert.ok(requests.every(([a,,expected])=>a===expected));
+  assert.ok(requests.some(([a,b])=>b-a+1===65536));
+  assert.ok(await matches(data.bytes,'pose'));
+});
+
+test('an interrupted session keeps one prefix, a new session resumes it, camera and audit cannot use it',async t=>{
+  const cache=checkpointCache(t);
+  const raw=await file(resources.lite[0]),prefix=271413;
+  const {inspectOffline}=await import('../js/io/modelAssets.js');
+  const ranges=[];
+  let online=false,full=0;
+  t.mock.method(globalThis,'fetch',async(url,{headers})=>{
+    if(!headers.Range){
+      full++;
+      if(!online && full===1)return new Response(raw.subarray(0,prefix));
+      throw Error('whole request refused');
+    }
+    if(!online)return new Response(null,{status:416});
+    const [a,b]=headers.Range.slice(6).split('-').map(Number);
+    ranges.push(a);
+    return new Response(raw.subarray(a,b+1),{status:206,headers:{
+      'Content-Range':'bytes '+a+'-'+b+'/'+raw.length,
+    }});
+  });
+  await assert.rejects(asset('lite'),/whole request refused/);
+  assert.equal(cache.size,1);
+  assert.match([...cache.keys()][0],/partial=1$/);
+  await assert.rejects(cachedAsset('lite'),/未缓存/);
+  assert.equal((await inspectOffline()).valid.size,0);
+  online=true;
+  const progress=[];
+  const out=await asset('lite',(pos,cached,continuing)=>progress.push([pos,continuing]));
+  assert.deepEqual(progress[0],[prefix,true]);
+  assert.equal(ranges[0],prefix);
+  assert.equal(full,2);
+  assert.ok(await matches(out.bytes,'lite'));
+  assert.equal(cache.size,1);
+  assert.doesNotMatch([...cache.keys()][0],/partial/);
+  assert.equal((await cachedAsset('lite')).cached,true);
+});
+
+test('bad persisted prefix is discarded before a clean retry and storage failure cannot block inference',async t=>{
+  const cache=checkpointCache(t);
+  const raw=await file(resources.pose[0]),offset=raw.length-11423;
+  const id=new URL('../vendor/'+resources.pose[0],import.meta.url).href+'?sha='+resources.pose[2]+'&partial=1';
+  cache.set(id,new Response(new Uint8Array(offset),{headers:{'X-RW-Bytes':String(offset)}}));
+  let full=0,range=0;
+  t.mock.method(globalThis,'fetch',async(url,{headers})=>{
+    if(!headers.Range){
+      full++;
+      assert.equal(cache.has(id),false);
+      return new Response(raw);
+    }
+    range++;
+    assert.equal(headers.Range,'bytes='+offset+'-'+(raw.length-1));
+    return new Response(raw.subarray(offset),{status:206,headers:{
+      'Content-Range':'bytes '+offset+'-'+(raw.length-1)+'/'+raw.length,
+    }});
+  });
+  (await caches.open()).put=async()=>{throw Error('quota');};
+  const out=await asset('pose');
+  assert.ok(await matches(out.bytes,'pose'));
+  assert.equal(out.saved,false);
+  assert.deepEqual([range,full],[1,1]);
+  assert.equal(cache.size,0);
+});
+
 test('MPEG transport timestamps preserve their origin without adding it to elapsed duration',()=>{
   const clock=trackClock(1.4666667,3.8000000,{});
   assert.equal(clock.ptsOrigin,1.4666667);

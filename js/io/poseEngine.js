@@ -2,7 +2,7 @@ import { group, bounded, abortCheck, assetSession, cachedAsset, engines, cachedK
 
 export const poseKitState = {
   ready: false, loading: false, source: '', model: '', delegate: '',
-  error: null, pct: 0, phase: 'idle', fromCache: false, offline: false,
+  error: null, pct: 0, phase: 'idle', detail:'', fromCache: false, offline: false,
 };
 
 let active, loading;
@@ -22,10 +22,13 @@ function report(next) {
   }
 }
 
-function loadingPhase(phase, pct = 0) {
-  const value = Math.round(pct);
-  if (poseKitState.phase !== phase || poseKitState.pct !== value)
-    report({ phase, pct: value });
+function loadingPhase(phase, pct=0, transfer) {
+  const value=Math.round(pct);
+  const mb=n=>(n/1e6).toFixed(1);
+  const detail=transfer && transfer.done<transfer.total ?
+    (transfer.resuming?'续传中 · ':'')+mb(transfer.done)+' / '+mb(transfer.total)+' MB' : '';
+  if (poseKitState.phase!==phase || poseKitState.pct!==value || poseKitState.detail!==detail)
+    report({ phase,pct:value,detail });
 }
 const makeCanvas=()=>typeof document==='undefined' ? new OffscreenCanvas(128,128) : document.createElement('canvas');
 function graphicsAvailable() {
@@ -116,7 +119,7 @@ export async function openCameraModel(model) {
 function downloadable(name, read) {
   const phase = name === 'full' ? '准备全身识别' : '准备轻量识别';
   loadingPhase(phase);
-  return group(engines[name], (p) => loadingPhase(phase, 94 * p), read);
+  return group(engines[name], (p,info)=>loadingPhase(phase,94*p,info), read);
 }
 async function createEngine() {
   if (typeof WebAssembly === 'undefined') throw Error('请使用新版 Safari 或 Chrome 打开网页');
@@ -137,7 +140,7 @@ async function createEngine() {
         loadingPhase('准备独立识别');
         try {
           const { cpuPose }=await import('./cpuPose.js');
-          return await cpuPose(p=>loadingPhase('准备独立识别',p*97),
+          return await cpuPose((p,info)=>loadingPhase('准备独立识别',p*97,info),
             failed.has('simd/WASM') || local && !hasAssets(present,'simd'),reader);
         } catch(e) {
           if(!local)throw e;
@@ -166,19 +169,19 @@ async function createEngine() {
 function start() {
   if (loading) return loading;
   const since = now();
-  report({ loading:true, ready:false, error:null, pct:0, phase: '检查本机资源', offline:false });
+  report({ loading:true, ready:false, error:null, pct:0, phase:'检查本机资源', detail:'', offline:false });
   loading = createEngine().then((engine) => {
     active = engine;
     report({ ready: true, loading:false, model:engine.name, delegate:engine.delegate, error:null,
       source:engine.cached ? 'cache' : 'net', fromCache:engine.cached, offline:engine.offline,
-      pct:100, phase:'就绪', ms:Math.round(now()-since) });
+      pct:100, phase:'就绪', detail:'', ms:Math.round(now()-since) });
     return kit;
   }).catch((e) => {
     const offline = navigator.onLine === false;
     const retryable = !/HTTPS|新版 Safari|占用内存/.test(e.message);
     const msg = !retryable ? e.message : offline ? '网络已断开，联网后可继续分析原片' :
       '下载中断，检查网络后可继续分析原片';
-    report({ loading:false, ready:false, phase:'等待重试', error:msg, pct:0 });
+    report({ loading:false, ready:false, phase:'等待重试', detail:'', error:msg, pct:0 });
     throw Object.assign(Error(msg), { code:'MODEL_UNAVAILABLE', retryable, cause:e });
   }).finally(() => { loading = null; });
   return loading;
