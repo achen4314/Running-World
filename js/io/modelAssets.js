@@ -99,7 +99,7 @@ async function transfer(url, target, start, end, progress, {range=false,repair=f
       if (pos+chunk.length>end) throw Error('资源长度异常');
       target.set(chunk,pos);
       pos+=chunk.length;
-      progress(pos);
+      progress(pos,res.status===200);
     };
     const reader=res.body?.getReader?.();
     if (reader) {
@@ -120,34 +120,84 @@ async function transfer(url, target, start, end, progress, {range=false,repair=f
   }
 }
 
-// A failed whole-file request on a weak connection must not mean another
-// whole download. Probe range support before starting parallel requests.
-async function resume(url, bytes, offset, progress,signal) {
-  const len=bytes.length, first=Math.min(len,offset+partSize);
-  let next=await transfer(url,bytes,offset,first,progress,{range:true,repair:true,probe:true,signal});
-  if (next===len) return;
-  let received=first;
-  let stopped=false;
-  const worker=async()=>{
-    while(!stopped && next<len) {
-      const start=next, end=Math.min(len,next+partSize);
-      next=end;
-      for(let i=0;i<2;i++) {
-        try {
-          await transfer(url,bytes,start,end,()=>{},{range:true,repair:true,signal});
-          received+=end-start;
-          if(!stopped) progress(received);
-          break;
-        } catch(e) {
-          if (signal?.aborted || i || globalThis.navigator?.onLine===false) {stopped=true;throw e;}
-        }
-      }
+// A stalled download often means a serialized mobile connection. Keep one
+// range in flight so the next request cannot expire in the previous one's
+// queue. Only a contiguous prefix is ever written to local storage.
+async function resume(url, bytes, offset, progress, signal) {
+  const len=bytes.length;
+  let span=partSize, stalls=0;
+  while(offset<len) {
+    const start=offset, end=Math.min(len,start+span);
+    const since=performance.now();
+    let whole=false;
+    try {
+      await transfer(url,bytes,start,end,(pos,full)=>{
+        whole=full;
+        offset=pos;
+        progress(pos,!full);
+      },{range:true,repair:true,probe:true,signal});
+      const elapsed=performance.now()-since;
+      if(elapsed>12000)span=Math.max(64*1024,span/2);
+      else if(elapsed<2500)span=Math.min(partSize,span*2);
+      stalls=0;
+    } catch (e) {
+      if(signal?.aborted || globalThis.navigator?.onLine===false || whole ||
+        /^(HTTP (?!408|5\d\d)|资源位置|资源长度)/.test(e.message))throw e;
+      // Even a truncated 206 may have supplied useful bytes. A response
+      // yielding little or nothing gets at most two further attempts.
+      if(offset-start>=8192)stalls=0;
+      else if(++stalls>2)throw e;
+      span=Math.max(64*1024,span/2);
+      if(stalls)await new Promise(ok=>setTimeout(ok,250*stalls));
     }
+  }
+}
+
+// Temporary bytes have a different URL from executable resources. They
+// cannot count as cached models or be read by a camera worker. Preserve the
+// longest contiguous prefix on weak networks, never video or user data.
+const partialId=id=>id+'&partial=1';
+function checkpoint(cache,id,bytes) {
+  const key=partialId(id);
+  let last=0, since=performance.now(), writing;
+  return {
+    async restore(){
+      if(!cache)return 0;
+      try {
+        const hit=await bounded(cache.match(key),1800);
+        if(!hit?.ok)return 0;
+        const n=Number(hit.headers.get('X-RW-Bytes'));
+        if(!Number.isInteger(n)||n<65536||n>=bytes.length)throw Error();
+        const data=await bounded(hit.arrayBuffer(),3500);
+        if(data.byteLength!==n)throw Error();
+        bytes.set(new Uint8Array(data));
+        last=n;
+      } catch { /* An unreadable checkpoint never blocks a clean download. */ }
+      return last;
+    },
+    save(n,force=false){
+      if(!cache || writing || n<=last || n<65536 || n>=bytes.length)return;
+      if(!force && (performance.now()-since<5000 || n-last<Math.max(262144,last/3)))return;
+      since=performance.now();
+      // Response copies the prefix now. Never enqueue multiple large copies.
+      writing=(async()=>{
+        try{
+          await bounded(cache.put(key,new Response(bytes.subarray(0,n),{headers:{'X-RW-Bytes':String(n)}})),3500);
+          last=n;
+        } catch { /* Quota pressure should not prevent in-memory inference. */ }
+      })().finally(()=>{writing=null;});
+    },
+    async flush(n){
+      await writing;
+      this.save(n,true);
+      await writing;
+    },
+    async clear(){
+      await writing;
+      if(cache)try{await bounded(cache.delete(key),1800);}catch{}
+      last=0;
+    },
   };
-  // Settle all writers before a whole-file retry reuses the same buffer.
-  const all=await Promise.allSettled([worker(),worker(),worker()]);
-  const failure=all.find(r=>r.status==='rejected');
-  if(failure) throw failure.reason;
 }
 
 async function read(key, progress, localOnly=false,signal) {
@@ -169,44 +219,62 @@ async function read(key, progress, localOnly=false,signal) {
     }
   } catch { /* Storage unavailable, keep the verified bytes in memory. */ }
   if(localOnly) throw Error('本机未缓存此资源');
-  let error, offset=0;
   const bytes=new Uint8Array(size);
-  const received=pos=>{offset=pos;progress(pos,false);};
-  for (let i = 0; i < 2; i++) {
+  const partial=size>partSize ? checkpoint(cache,id,bytes) : null;
+  let offset=partial ? await partial.restore() : 0;
+  let error;
+  const received=(pos,resuming=false)=>{
+    offset=pos;
+    partial?.save(pos);
+    progress(pos,false,resuming);
+  };
+  const whole=(repair)=>transfer(url,bytes,0,size,pos=>received(pos),{repair,signal});
+  if(offset)progress(offset,false,true);
+  for(let attempt=offset?1:0;attempt<2;attempt++) {
     try {
-      if (i) {
-        url.searchParams.set('repair', sha.slice(0, 12));
-        await new Promise((resolve) => setTimeout(resolve, 350));
+      if(attempt) {
+        url.searchParams.set('repair',sha.slice(0,12));
+        await bounded(new Promise(ok=>setTimeout(ok,350)),0,signal);
       }
-      if(i && size>partSize && offset<size) {
+      if(attempt && partial && offset<size) {
         try {
-          await resume(url,bytes,offset,n=>progress(n,false),signal);
-          if (!(await matches(bytes,key))) throw Error('分段资源校验失败');
-        }
-        catch(e) {
+          await resume(url,bytes,offset,received,signal);
+          if(!(await matches(bytes,key))) {
+            offset=0;
+            await partial.clear();
+            throw Error('分段资源校验失败');
+          }
+        } catch(e) {
           if(signal?.aborted||globalThis.navigator?.onLine===false)throw e;
-          // Certain proxies reject all ranged requests.
-          await transfer(url,bytes,0,size,received,{repair:true,signal});
+          // A host may reject ranges. Retain the good prefix until a longer
+          // one is available, even if a full retry subsequently disconnects.
+          await partial.flush(offset);
+          await whole(true);
         }
-      } else await transfer(url,bytes,0,size,received,{repair:!!i,signal});
+      } else await whole(!!attempt);
       if (!(await matches(bytes,key))) {
-        // Never trust an unverified prefix on an integrity error.
         offset=size;
+        await partial?.clear();
         throw Error('资源校验失败');
       }
       progress(size, false);
-      let saved = false;
-      if (cache) {
+      let saved=false;
+      if(cache) {
+        await partial?.clear();
         try {
-          await bounded(cache.put(id, new Response(bytes)), 4500);
-          saved = true;
+          await bounded(cache.put(id,new Response(bytes)),4500);
+          saved=true;
         } catch { /* a full disk does not prevent capture */ }
       }
-      return { bytes, cached: false, saved };
-    } catch (e) {
-      if(signal?.aborted)return cachedAsset(key,progress);
-      error = e;
-      if (globalThis.navigator?.onLine === false || !globalThis.crypto?.subtle) break;
+      return {bytes,cached:false,saved};
+    } catch(e) {
+      if(signal?.aborted){
+        await partial?.clear();
+        return cachedAsset(key,progress);
+      }
+      error=e;
+      await partial?.flush(offset);
+      if(globalThis.navigator?.onLine===false || !globalThis.crypto?.subtle)break;
     }
   }
   throw error;
@@ -256,13 +324,14 @@ export async function group(keys, notify = () => {}, readAsset = asset) {
   const total = keys.reduce((s,k) => s + resources[k][1], 0);
   const received = {};
   let listening = true;
-  const update=(key,n)=>{
+  const update=(key,n,resuming=false)=>{
     if(!listening)return;
     received[key]=Math.max(received[key]||0,n);
-    notify(Math.min(1,Object.values(received).reduce((a,b)=>a+b,0)/total));
+    const done=Math.min(total,Object.values(received).reduce((a,b)=>a+b,0));
+    notify(done/total,{done,total,resuming});
   };
   const take=async key=>{
-    const item=await readAsset(key,n=>update(key,n));
+    const item=await readAsset(key,(n,cached,resuming)=>update(key,n,resuming));
     // A reused runtime has no new transfer events.
     update(key,resources[key][1]);
     return [key,item];
@@ -370,6 +439,8 @@ export async function installModelPack(file, progress = () => {}) {
   // All entries were checked after writing, so a blocked network request
   // can immediately switch to its cached copy, including range requests.
   for(const key of list)pending.get(key)?.controller.abort();
+  await Promise.allSettled(list.filter(k=>resources[k][1]>partSize).map(async k=>
+    bounded(cache.delete(partialId(cacheKey(k))),2000)));
   if(typeof window!=='undefined')window.dispatchEvent(new Event('rw-models-ready'));
   return count;
 }
