@@ -220,6 +220,8 @@ export function coachReply(q, env) {
     if (chart) return { text: chart[1], chartId: chart[0] };
     const alias = namedMove(q);
     const move = findMove(alias?.id);
+    if (move?.id==='airSquat' && !/拍摄|分析|测量|测试|识别/.test(q))
+      return {text:move.cue,libraryMove:move.name};
     if (move?.test) return { text: move.cue, test: move.id };
     if (alias && (!/测速|VBT/i.test(q) || /徒手|自重/.test(q)))
       return {

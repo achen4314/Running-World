@@ -1,5 +1,6 @@
 import { framing, plate, lifts, sampleRate } from '../core/capture.js';
 import { loadPoseKit, pickMime } from '../io/poseSource.js';
+import { candidates } from '../io/poseTrack.js';
 import { createRenderer } from './skeleton.js';
 import { bodyFit } from './compare.js';
 
@@ -200,7 +201,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
     back.hidden = false;
     go.disabled = true;
     go.textContent = '准备预览…';
-    status.textContent = '请允许相机权限，正在准备本地模型';
+    status.textContent = '请允许相机权限，正在准备预览';
     let last = -1,
       ready = null,
       deadline = 0,
@@ -241,7 +242,13 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
       stream = input;
       video.srcObject = input;
       video.muted = true;
-      const [kit] = await Promise.all([loadPoseKit(), video.play()]);
+      const [kit] = await Promise.all([loadPoseKit((state)=>{
+        if (id !== serial || !state.loading) return;
+        lastFrame = performance.now();
+        status.textContent=state.phase+' · '+state.pct+'%';
+      }), video.play()]);
+      if (id !== serial) return;
+      await kit.reset();
       if (id !== serial) return;
       cancelAnimationFrame(raf);
       setup.hidden = illustration.hidden = true;
@@ -282,7 +289,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
           frameId = video.requestVideoFrameCallback((_, meta) => tick(meta.mediaTime));
         else raf = requestAnimationFrame(() => tick(video.currentTime));
       }
-      function tick(time) {
+      async function tick(time) {
         if (serial !== id || phase === 'review') return;
         if (time < last) return intro('视频时钟已重置，请重新拍摄。');
         if (time === last) {
@@ -326,7 +333,9 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
               screen.stroke();
             }
           }
-          const poses = kit.landmarker.detectForVideo(work, Math.round(time * 1000)).landmarks || [];
+          const result = await kit.infer(work, Math.round(time * 1000));
+          if (id !== serial || phase === 'review') return;
+          const poses = candidates(result.landmarks,w,h).map(body=>body.p);
           const problem =
             time < unstableUntil
               ? '画面晃动，请固定手机'
@@ -425,8 +434,8 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
             }
           }
           schedule();
-        } catch {
-          intro('画面分析中断，请重新拍摄或导入视频。');
+        } catch (error) {
+          if (id === serial && phase !== 'review') intro(error.code==='MODEL_UNAVAILABLE' ? error.message : '取景中断，请重新拍摄或导入视频。');
         }
       }
       schedule();

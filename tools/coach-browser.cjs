@@ -23,7 +23,9 @@ const { chromium } = require('playwright'),
     await p.goto((process.env.APP_URL || 'http://127.0.0.1:5186/') + '#test', { timeout: 60000 });
     await p.waitForSelector('[data-test=situp]');
     const ids = await p.locator('[data-test]').evaluateAll((list) => list.map((x) => x.dataset.test));
-    assert.equal(ids.length, 25);
+    assert.equal(ids.filter(id=>id!=='airSquat').length, 25);
+    assert.equal(ids.filter(id=>id==='airSquat').length, 1);
+    assert.equal(new Set(ids).size, 26);
     function ink(canvas) {
       const c = canvas.getContext('2d'),
         pixels = c.getImageData(0, 0, canvas.width, canvas.height).data;

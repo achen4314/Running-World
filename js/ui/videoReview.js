@@ -1,0 +1,160 @@
+// Do not persist the File, the blob URL, frames from other people or the
+// temporary crop preview. The report stores only the selected interval.
+import { sampleRate } from '../core/capture.js';
+
+const secs = (ms) => (ms/1000).toFixed(2);
+const label = (span) => secs(span[0].t)+' – '+secs(span.at(-1).t)+' 秒';
+const models = { full:'全身 33 点', lite:'轻量 33 点', simd:'本机 33 点', scalar:'通用 33 点' };
+const channels = { WebCodecs:'逐帧解码', 'HEVC-WASM':'HEVC 兼容解码', playback:'播放采样', seek:'定位采样' };
+function button(root, name, click) {
+  const b = document.createElement('button');
+  b.type='button';
+  b.textContent=name;
+  b.onclick=click;
+  root.append(b);
+  return b;
+}
+function part(root, tag, text, css='') {
+  const el=document.createElement(tag);
+  el.className=css;
+  el.textContent=text;
+  root.append(el);
+  return el;
+}
+export function videoCapture(info, frames, crop) {
+  return {
+    kind:'video', version:2, model:info.model, delegate:info.delegate, decoder:info.decoder,
+    fps:sampleRate(frames), frames:frames.length, totalMs:info.videoDurationMs,
+    startMs:frames[0].t, endMs:frames.at(-1).t, sampled:info.sampled, visible:info.visible,
+    percent:info.sampled ? Math.floor(100*info.visible/info.sampled) : 0,
+    segments:info.segments.length, cropped:!!crop, ambiguous:info.crowded,
+  };
+}
+export function scanText(capture) {
+  if (capture?.kind!=='video' || ![capture.sampled,capture.visible,capture.totalMs,capture.startMs,
+      capture.endMs,capture.frames,capture.fps].every(Number.isFinite)) return '';
+  return '原片 '+secs(capture.totalMs)+' 秒 · 识别 '+capture.visible+'/'+capture.sampled+
+    ' 帧 · 本段 '+secs(capture.startMs)+'–'+secs(capture.endMs)+' 秒 · '+capture.fps.toFixed(1)+' 帧/秒';
+}
+
+export function renderScan(root, capture, actions = {}) {
+  root.replaceChildren();
+  root.hidden=!scanText(capture);
+  if (root.hidden) return;
+  const { spans, select, index, focus, reset, report, save }=actions;
+  const head=part(root,'div','','scan-line');
+  part(head,'b',capture.segments>1?'已分段分析':'视频已读取');
+  if (focus) button(head,'框选人物',focus);
+  if (reset) button(head,'恢复全画面',reset);
+  part(root,'p',scanText(capture));
+  if (spans?.length>1) {
+    const row=part(root,'div','','scan-line');
+    part(row,'span','连续片段');
+    const picker=part(row,'select','');
+    picker.setAttribute('aria-label','查看连续片段');
+    spans.forEach((span, i) => {
+      const item=part(picker,'option',(i+1)+' · '+label(span));
+      item.value=String(i);
+    });
+    picker.value=String(index);
+    picker.onchange=()=>select(Number(picker.value));
+    part(root,'small','各片段单独计算，切换时可查看相应画面。');
+  }
+  if (actions.change) {
+    const row=part(root,'div','','scan-line');
+    const pick=part(row,'select','');
+    pick.setAttribute('aria-label','用本段关节数据分析动作');
+    for (const choice of actions.choices) {
+      const item=part(pick,'option',choice.name);
+      item.value=choice.id;
+    }
+    pick.value=actions.suggestion || actions.type;
+    const swap=button(row,'切换分析',()=>actions.change(pick.value));
+    pick.onchange=()=>{swap.disabled=pick.value===actions.type;};
+    pick.onchange();
+    if (actions.suggestion) part(root,'small','可直接切换到徒手深蹲，复用本段关节轨迹。');
+  }
+  const details=part(root,'details','');
+  part(details,'summary','识别详情');
+  part(details,'p',[models[capture.model]||'姿态识别', channels[capture.decoder]||'视频解码',
+    capture.cropped?'框选画面':'全画面',capture.ambiguous>0?'跳过 '+capture.ambiguous+' 帧主体不明确的画面':''].filter(Boolean).join(' · '));
+  if (capture.fps>0) part(details,'p','相邻采样约 '+Math.round(1000/capture.fps)+' 毫秒。以原片播放时间为准，慢放素材不能直接测真实速度。');
+  if (actions.exportPoints) button(details,'导出本段关节数据',actions.exportPoints);
+  if (report || save) {
+    const row=part(root,'div','','scan-line');
+    if (report) button(row,'查看报告',report).className='scan-primary';
+    if (save) button(row,'保存本段',save).className='scan-primary';
+  }
+}
+export function showIssue(root, message, { retry, focus, replace, info, previous }) {
+  root.replaceChildren();
+  root.hidden=false;
+  part(root,'b',message).setAttribute('role','alert');
+  if (info) part(root,'p','已读 '+secs(info.videoDurationMs)+' 秒 · 识别 '+info.visible+'/'+info.sampled+' 帧');
+  part(root,'small',previous?'下方保留上次结果，本次没有写入记录。':'下方为动作示例，本次没有写入记录。');
+  const row=part(root,'div','','scan-line');
+  if (focus) button(row,'框选人物',focus);
+  button(row,'重试原片',retry);
+  button(row,'换个视频',replace);
+  root.scrollIntoView({block:'nearest'});
+}
+
+// A fixed region isolates one person. Coordinates are fractions of the
+// orientation-corrected frame. Inference is remapped to the original overlay.
+export function chooseRegion(file, initial, accept) {
+  const d=document.createElement('dialog');
+  d.className='scan-focus';
+  d.innerHTML='<header><b>框选一人</b><button type="button" aria-label="关闭">×</button></header>'+
+    '<p>轻点人物中心，调整范围，让头和脚都在框内。</p>'+
+    '<div class="scan-frame"><video muted playsinline preload="auto"></video><i></i></div>'+
+    '<label>预览时间<input type="range" min="0" max="1" step=".01" value="0"></label>'+
+    '<label>选框宽度<input type="range" min=".12" max="1" step=".01"></label>'+
+    '<label>选框高度<input type="range" min=".12" max="1" step=".01"></label>'+
+    '<button type="button" class="scan-primary" disabled>分析选中区域</button>';
+  document.body.append(d);
+  const frame=d.querySelector('.scan-frame'), v=d.querySelector('video'), box=d.querySelector('i');
+  const [time,w,h]=d.querySelectorAll('input'), submit=d.querySelector('.scan-primary');
+  const src=URL.createObjectURL(file);
+  let cx=initial?initial.x+initial.w/2:0.5, cy=initial?initial.y+initial.h/2:0.5, crop;
+  w.value=initial?.w??0.5;
+  h.value=initial?.h??1;
+  function update() {
+    const width=Number(w.value), height=Number(h.value);
+    const x=Math.min(1-width,Math.max(0,cx-width/2)), y=Math.min(1-height,Math.max(0,cy-height/2));
+    crop={x,y,w:width,h:height};
+    Object.assign(box.style,{left:x*100+'%',top:y*100+'%',width:width*100+'%',height:height*100+'%'});
+  }
+  frame.onclick=e=>{
+    const rect=frame.getBoundingClientRect();
+    cx=(e.clientX-rect.left)/rect.width;
+    cy=(e.clientY-rect.top)/rect.height;
+    update();
+  };
+  w.oninput=h.oninput=update;
+  time.oninput=()=>{v.currentTime=Number(time.value);};
+  const close=()=>d.close();
+  d.querySelector('header button').onclick=close;
+  d.onclose=()=>{
+    window.removeEventListener('pagehide',close);
+    window.removeEventListener('hashchange',close);
+    v.onerror=v.onloadeddata=null;
+    v.removeAttribute('src');
+    v.load();
+    URL.revokeObjectURL(src);
+    d.remove();
+  };
+  window.addEventListener('pagehide',close);
+  window.addEventListener('hashchange',close);
+  v.onloadeddata=()=>{
+    frame.style.width='min(100%, '+(40*v.videoWidth/v.videoHeight)+'vh)';
+    if (Number.isFinite(v.duration)) time.max=String(Math.max(0,v.duration-0.04));
+    else time.disabled=true;
+    update();
+    submit.disabled=false;
+  };
+  v.onerror=()=>{d.querySelector('p').textContent='此浏览器不能预览原片。可用相册裁剪后重新导入。';};
+  submit.onclick=()=>{close();accept(crop);};
+  v.muted=true;
+  v.src=src;
+  d.showModal();
+}

@@ -1,0 +1,193 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { resources,matches,bounded,asset,assetSession } from '../js/io/modelAssets.js';
+import { interval,makeSchedule } from '../js/io/mediaFrames.js';
+import { candidates,newTrack,stampPose } from '../js/io/poseTrack.js';
+import { continuousLegs,normalizeFrames } from '../js/core/landmarks.js';
+import { detectContacts,buildCycles,stepRhythm,airborneTime } from '../js/core/gait.js';
+import { analyzeSession } from '../js/core/analyze.js';
+import { synthesizeGait } from '../js/core/demoGait.js';
+import { analyzeTest } from '../js/core/tests.js';
+import { TEST_DEMOS } from '../js/core/demoTest.js';
+import { videoCapture,scanText } from '../js/ui/videoReview.js';
+import { reportHTML,reportMarkdown } from '../js/ui/reportview.js';
+import { parsePoseFile } from '../js/io/poseIO.js';
+import { pack } from '../js/io/archive.js';
+
+const file=path=>readFile(new URL('../vendor/'+path,import.meta.url));
+for(const [name,[path]] of Object.entries(resources)){
+  test('verified asset · '+name,async()=>{
+    const bytes=await file(path);
+    assert.ok(await matches(bytes,name));
+    bytes[bytes.length>>1]^=1;
+    assert.equal(await matches(bytes,name),false);
+    assert.equal(await matches(bytes.subarray(1),name),false);
+  });
+}
+test('corrupt cached bytes evicted and replaced once, unavailable storage cannot block analysis',async t=>{
+  const old=globalThis.caches, good=await file(resources.scalar[0]);
+  t.after(()=>{if(old)globalThis.caches=old;else delete globalThis.caches;});
+  let removed=0, stored=0, calls=0;
+  globalThis.caches={open:async()=>({
+    match:async()=>new Response(new Uint8Array(good.length)),
+    delete:async()=>{removed++;},
+    put:async(_,res)=>{assert.equal(await matches(await res.arrayBuffer(),'scalar'),true);stored++;},
+  })};
+  t.mock.method(globalThis,'fetch',async()=>{calls++;return new Response(good);});
+  const read=assetSession();
+  const [a,b]=await Promise.all([read('scalar'),read('scalar')]);
+  assert.equal(a,b);
+  assert.equal(a.saved,true);
+  assert.deepEqual([calls,removed,stored],[1,1,1]);
+  globalThis.caches.open=async()=>{throw Error('private browsing');};
+  const r=await asset('scalar');
+  assert.equal(r.saved,false);
+  assert.ok(await matches(r.bytes,'scalar'));
+});
+test('one cancellation does not affect another waiter',async()=>{
+  let done;
+  const shared=new Promise(r=>{done=r;});
+  const ctl=new AbortController();
+  const a=bounded(shared,1000,ctl.signal), b=bounded(shared,1000);
+  ctl.abort();done(7);
+  await assert.rejects(a,{name:'AbortError'});
+  assert.equal(await b,7);
+  await assert.rejects(bounded(new Promise(()=>{}),5),/超时/);
+});
+test('decode window has no fixed duration cap and does not repeat duplicate PTS',()=>{
+  assert.equal(interval(0,127,{}).duration,127);
+  assert.equal(interval(1,20,{startSec:8,maxSeconds:8}).end,16);
+  assert.throws(()=>interval(10,8,{}));
+  assert.equal(Array.from({length:120},(_,i)=>i/120).filter(makeSchedule(0,60)).length,60);
+  assert.deepEqual([0,.033,.033,.02,.066,.1].filter(makeSchedule(0,60)),[0,.033,.066,.1]);
+});
+const pose=(x=.5,hip=.56)=>Array.from({length:33},(_,i)=>({
+  x:x+(i%2?.03:-.03), y:i===11||i===12?.32:i<23?.21:i<25?hip:.78, z:0,visibility:.95,
+}));
+const canvas={width:500,height:500};
+const run=parts=>{
+  const t=newTrack();
+  parts.forEach((f,i)=>t.push(f,canvas,i*33));
+  return t.finish();
+};
+const many=(f,n=20)=>Array.from({length:n},()=>f);
+test('duplicate detections, simultaneous athletes and remapped crop',()=>{
+  assert.equal(candidates([pose(),pose(.504)],500,500).length,1);
+  const both=run(many([pose(.25),pose(.75)]));
+  assert.equal(both.frames.length,0);
+  assert.equal(both.crowded,20);
+  const src=pose();src[12].x=-.01;
+  const one=stampPose({p:src},{x:.5,y:0,w:.5,h:1},321);
+  assert.equal(one.lm[0].x,.5+.5*src[0].x);
+  assert.equal(one.lm[12].v,0);
+});
+test('discard transient false body, break sustained ambiguity, gap and genuine subject change',()=>{
+  const a=many([pose(.2)]),b=many([pose(.8)]),both=[pose(.23),pose(.36)];
+  const r=run([...a,b[0],b[0],...a]);
+  assert.equal(r.segments.length,1);
+  assert.equal(r.frames.length,40);
+  assert.equal(r.jumps,2);
+  assert.ok(r.frames.every(f=>f.lm[23].x<.3));
+  assert.equal(run([...a,both,...a]).segments.length,1);
+  for(const data of [[...a,...many(both,6),...a],[...a,...b],[...a,...many([],9),...a]]){
+    const out=run(data);
+    assert.deepEqual(out.segments.map(f=>f.length),[20,20]);
+    assert.equal(out.visible+out.empty+out.jumps+out.crowded,out.sampled);
+  }
+});
+test('leg reassignment preserves original observations',()=>{
+  const frames=normalizeFrames(many(null).map((_,i)=>({lm:pose(),t:i*33})));
+  for(const f of frames)for(let k=25;k<=31;k+=2){
+    f.lm[k].x=.2;f.lm[k+1].x=.8;
+  }
+  for(let k=23;k<=31;k+=2)[frames[6].lm[k],frames[6].lm[k+1]]=[frames[6].lm[k+1],frames[6].lm[k]];
+  const result=continuousLegs(frames);
+  assert.equal(result.frames[6].lm[27].x,.2);
+  assert.equal(frames[6].lm[27].x,.8);
+});
+test('irregular 3 Hz ankle pattern yields 180 steps/min, no motion yields no rate',()=>{
+  const loc=Array.from({length:180},(_,i)=>{
+    const t=i*33+Math.sin(i)*5;
+    return {t,27:{x:.45*Math.sin(3*Math.PI*t/1000)},28:{x:0}};
+  }).filter((_,i)=>i%8!==4);
+  const pre={frames:loc.map(()=>({lm:pose().map(p=>({...p,v:1}))})),loc,durationSec:5.9,fps:26};
+  assert.ok(Math.abs(stepRhythm(pre).rate-180)<=1);
+  loc.forEach(row=>row[27].x=.23);
+  assert.equal(stepRhythm(pre),null);
+});
+test('contact transitions use the midpoint of PTS pairs, flight crosses legs, missing frames split cycles',()=>{
+  const t=[0,40,81,117,155,198,240,280,321,362,403,448,481,520,560,605,640,680,720,761];
+  const heights=t.map((_,i)=>(i>=2&&i<=6)||(i>=13&&i<=16)?0:.2);
+  const pre={loc:t.map(t=>({t})),fps:25,frames:t.map(()=>({lm:pose().map(p=>({...p,v:0}))})),smooth:{footHeight_left:heights}};
+  const cs=detectContacts(pre,'left',true);
+  assert.equal(cs[0].tdT,60.5);
+  assert.equal(cs[0].toT,260);
+  assert.equal(cs[0].durMs,199.5);
+  assert.equal(buildCycles(pre,cs).length,1);
+  pre.loc[10].t+=200;
+  assert.equal(buildCycles(pre,cs).length,0);
+  const steps=[0,1,2].map(i=>({side:i%2?'left':'right',tdT:i*330,toT:i*330+220}));
+  assert.equal(airborneTime(steps,330),110);
+});
+test('sparse observations with no movement yield no gait score or inferred travel speed',()=>{
+  const f=normalizeFrames(TEST_DEMOS.posture({}));
+  const r=analyzeSession(f,{source:'video',view:'auto'});
+  assert.equal(r.quality.sufficient,false);
+  assert.ok(Number.isNaN(r.score));
+  assert.ok(Number.isNaN(r.metrics.speedMs));
+  assert.deepEqual(r.faults,[]);
+});
+for(const type of ['squat','airSquat','balance','calf','pushup','pullup','situp']){
+  test('still cannot be graded as a '+type,()=>{
+    const original=TEST_DEMOS[type]({});
+    const still=original.map(f=>({t:f.t,lm:original[0].lm}));
+    const r=analyzeTest(still,{type});
+    assert.equal(r.valid,false);
+    assert.ok(!Number.isFinite(r.score));
+  });
+}
+test('side squat cannot produce a frontal knee diagnosis',()=>{
+  const data=TEST_DEMOS.airSquat({});
+  const r=analyzeTest(data,{type:'squat',view:'frontal'});
+  assert.equal(r.valid,false);
+  assert.equal(r.suggestion,'airSquat');
+  assert.ok(!r.metrics.some(m=>m.key==='valgus'));
+  assert.ok(analyzeTest(data,{type:'airSquat',view:'sagittal'}).valid);
+});
+test('calibrated speed, track ambiguity, report and joint file round trip',()=>{
+  const frames=normalizeFrames(synthesizeGait().frames);
+  const params={source:'video',view:'sagittal',reassigned:frames.length*.25};
+  for(const kmh of [undefined,-1,0,51,'10.8']){
+    const r=analyzeSession(frames,{...params,beltKmh:kmh});
+    assert.ok(Number.isNaN(r.metrics.speedMs)&&Number.isNaN(r.metrics.strideLenM));
+  }
+  const r=analyzeSession(frames,{...params,beltKmh:10.8});
+  assert.ok(r.quality.sufficient);
+  assert.equal(r.metrics.speedMs,3);
+  assert.equal(r.metrics.strideLenM,3*r.metrics.strideMs/1000);
+  assert.ok(Number.isNaN(r.metrics.asymPct));
+  assert.deepEqual(r.perSide,{});
+  const info={sampled:frames.length+3,visible:frames.length,segments:[frames],videoDurationMs:frames.at(-1).t+33,crowded:0};
+  r.quality.capture=videoCapture(info,frames);
+  const ctx={run:r,tests:{},dateStr:'test',height:172};
+  for (const report of [reportMarkdown(ctx),reportHTML(ctx)]){
+    assert.ok(report.includes(scanText(r.quality.capture)));
+    assert.match(report.replace(/<[^>]*>/g,' ').replace(/\s+/g,' '),/跑台输入 10\.8 km\/h/);
+    assert.doesNotMatch(report,/左右腿对照|两侧比较一致|NaN|undefined/);
+  }
+  const parsed=parsePoseFile(JSON.stringify({meta:{capture:r.quality.capture,aspect:.5625},frames:pack(frames)}));
+  assert.equal(parsed.meta.aspect,.5625);
+  assert.deepEqual(pack(parsed.frames),pack(frames));
+});
+for (const type of ['calf','squat','airSquat','pullup','pushup','jump']) {
+  test('do not save '+type+' as gait even with alternating tracking noise',()=>{
+    const frames=TEST_DEMOS[type]({}).map((f,i)=>({t:f.t,lm:f.lm.map((p,k)=>({
+      ...p,y:p.y+(k===27||k===28?.004*Math.cos(i*.23+k):0)
+    }))}));
+    const r=analyzeSession(frames,{source:'video',view:'auto'});
+    assert.equal(r.quality.sufficient,false);
+    assert.ok(!Number.isFinite(r.metrics.cadence));
+    assert.ok(!Number.isFinite(r.score));
+  });
+}

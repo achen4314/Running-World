@@ -80,6 +80,8 @@ export function normalizeFrames(raw) {
  */
 export function smoothFrames(frames, opts = {}) {
   const n = frames.length;
+  const aligned = opts.trackLegs ? continuousLegs(frames,opts.aspect) : { frames };
+  frames = aligned.frames;
   const emaAlpha = opts.ema == null ? 0 : opts.ema; // 0 = 不做 EMA（分析用）
   if (n < 3) return { frames, jumps: 0, rate: 0 };
 
@@ -142,7 +144,7 @@ export function smoothFrames(frames, opts = {}) {
 
   // ---- 3) 可选轻 EMA（只给绘制用，不加相位补偿也不影响指标） ----
   if (!emaAlpha) {
-    return { frames: med, jumps, rate: n ? jumps / (n * LM_COUNT) : 0 };
+    return { switches:aligned.switches, reassigned:aligned.reassigned, frames: med, jumps, rate: n ? jumps / (n * LM_COUNT) : 0 };
   }
   const out = med.map((f) => ({ t: f.t, lm: f.lm.map((p) => ({ ...p })) }));
   for (let i = 1; i < n; i++) {
@@ -169,7 +171,7 @@ export function smoothFrames(frames, opts = {}) {
  * 这样角度与长度指标都不受相机距离影响。
  */
 export function preprocess(frames, opts = {}) {
-  const { fps = 30 } = opts;
+  const { fps } = opts;
   const n = frames.length;
   // 斜向机位下，水平方向被 cos(夹角) 压缩：把 x 拉伸回去，
   // 矢状面角度与跨步距离才接近真实值。正面/侧面不需要校正（xk = 1）。
@@ -338,4 +340,56 @@ export function estimateFps(frames) {
 /** 输出用于绘制的图像坐标（0~1） */
 export function toImageCoords(frame, legLenPx) {
   return frame.lm.map((p) => ({ x: p.x, y: p.y, v: p.v }));
+}
+
+// For running footage only. Minimize discontinuities in the two lower-leg
+// trajectories as a pair. Distances are in image-height units. A short-lived
+// side swap must explain more than a small amount of ordinary leg motion.
+export function continuousLegs(frames, aspect = 1) {
+  if (frames.length < 3) return { frames, switches:0, reassigned:0 };
+  const n = frames.length, back = new Uint8Array(2*n);
+  let prev = [0,0.06];
+  for (let i=1; i<n; i++) {
+    const a = frames[i-1], b = frames[i], dt = b.t-a.t;
+    const cost = [0,0];
+    let weight = 0, scale = 0;
+    for (const side of [0,1]) {
+      const shoulder = a.lm[11+side], hip = a.lm[23+side];
+      scale += Math.hypot((shoulder.x-hip.x)*aspect,shoulder.y-hip.y)/2;
+      for (const j of [25,27,29,31]) {
+        const p = a.lm[j+side], q = b.lm[j+side], alt = b.lm[j+1-side];
+        const w = Math.min(p.v,q.v,alt.v) * (j<29 ? 2 : 0.5);
+        if (!(w>0.1) || ![p.x,p.y,q.x,q.y,alt.x,alt.y].every(Number.isFinite)) continue;
+        weight += w;
+        const dist2 = z => ((z.x-p.x)*aspect)**2+(z.y-p.y)**2;
+        cost[0] += w*dist2(q);
+        cost[1] += w*dist2(alt);
+      }
+    }
+    const next = [];
+    for (let side=0; side<2; side++) {
+      const valid = dt>0 && dt<125 && weight>=2 && scale>0.025;
+      const unit = weight*scale*scale || 1;
+      const stay = valid ? prev[side]+cost[0]/unit : 0;
+      const flip = valid ? prev[1-side]+cost[1]/unit+0.055 : Infinity;
+      back[i*2+side] = flip<stay ? 1-side : side;
+      next[side] = Math.min(stay,flip) + side*0.022;
+    }
+    prev=next;
+  }
+  let side = Number(prev[1]<prev[0]), switches=0, reassigned=0;
+  const out = frames.slice();
+  for (let i=n-1; i>=0; i--) {
+    if (side) {
+      const lm = frames[i].lm.slice();
+      for (let k=23; k<=31; k+=2) [lm[k],lm[k+1]]=[lm[k+1],lm[k]];
+      out[i] = { t:frames[i].t, lm };
+      reassigned++;
+    }
+    if (!i) break;
+    const prior=back[2*i+side];
+    if (prior!==side) switches++;
+    side=prior;
+  }
+  return { frames:out, switches, reassigned };
 }

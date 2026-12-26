@@ -22,6 +22,9 @@ const { chromium } = require('playwright'),
     await p.waitForSelector('[data-analyze]');
     const list = await p.locator('[data-do]').evaluateAll((els) => els.map((el) => el.dataset.do));
     assert.equal(list.length, 36);
+    const guided=await p.locator('[data-analyze]').evaluateAll(nodes=>nodes.map(n=>n.dataset.analyze));
+    assert.equal(guided.filter(id=>id!=='airSquat').length,25);
+    assert.ok(guided.includes('airSquat'));
     let guides = 0;
     for (const id of list) {
       const click = (s) => p.click(s);
@@ -57,7 +60,7 @@ const { chromium } = require('playwright'),
       }
       console.log('PASS', id);
     }
-    assert.equal(guides, 25);
+    assert.equal(guides, 26);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

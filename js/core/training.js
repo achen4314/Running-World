@@ -2,7 +2,6 @@ import { timedSession } from './budget.js';
 import { TESTS } from './tests.js';
 
 const extra = [
-  ['airSquat', '徒手深蹲', '双脚站稳，屈髋屈膝下蹲，再平稳起身。', '自重与哑铃'],
   ['march', '原地踏步', '两脚交替离地，保持自然摆臂。', '热身'],
   ['circle', '踝关节绕环', '坐姿抬起一脚，缓慢画圈，换向后换脚。', '热身'],
   ['arm', '原地摆臂', '站稳后交替前后摆臂，留意肩部起伏。', '技术'],
@@ -15,8 +14,9 @@ const extra = [
   ['toe', '坐姿抬脚尖', '双脚落地，脚跟不动，抬起脚尖再放下。', '控制'],
 ];
 export const catalog = [
+  { ...TESTS.find(d=>d.id==='airSquat'),group:'自重与哑铃',test:true },
   ...extra.map(([id, name, cue, group]) => ({ id, name, cue, group })),
-  ...TESTS.map((d, i) => ({ ...d, group: i < 4 ? '评估' : i < 10 ? '自重与哑铃' : '专项力量', test: true })),
+  ...TESTS.filter(d=>d.id!=='airSquat').map((d, i) => ({ ...d, group: i < 4 ? '评估' : i < 10 ? '自重与哑铃' : '专项力量', test: true })),
 ];
 export const findMove = (id) => catalog.find((m) => m.id === id);
 export const topics = [

@@ -28,7 +28,8 @@ import { createRenderer } from './ui/skeleton.js';
 import { reportHTML, reportMarkdown } from './ui/reportview.js';
 import { hydrate, fromRun, chartFor, diffBlock, frameIndexAt, stanceAt as cmpStanceAt, bodyFit, dateOf, stampOf } from './ui/compare.js';
 import { buildShareCard } from './ui/sharecard.js';
-import { parsePoseFile, downloadFile, timestampName, sniffVideoCodec, codecAdvice } from './io/poseIO.js';
+import { videoCapture, chooseRegion, renderScan, showIssue } from './ui/videoReview.js';
+import { parsePoseFile, downloadFile, timestampName, NATIVE_FORMAT } from './io/poseIO.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -168,7 +169,7 @@ function showBusy(where, title, sub, pct) {
   if (!box) return;
   box.hidden = false;
   const vid = where === 'test' ? testVideo : runVideo;
-  if (vid && vid.src) vid.classList.add('visible');
+  if (vid && vid.src) vid.classList.remove('visible');
   $(where === 'test' ? '#test-busy-title' : '#run-busy-title').textContent = title;
   const subEl = $(where === 'test' ? '#test-busy-sub' : '#run-busy-sub');
   if (subEl) subEl.textContent = sub || '';
@@ -348,7 +349,7 @@ function reanalyze() {
 $$('.src').forEach((btn) => {
   btn.addEventListener('click', () => {
     const kind = btn.dataset.src;
-    if (kind === 'demo') { setActiveSrc('demo'); runDemo(S.preset); return; }
+    if (kind === 'demo') { abortCtl?.abort();setActiveSrc('demo'); runDemo(S.preset); return; }
     if (kind === 'video' || kind === 'import') {
       S.pendingFor = 'run';
       // 由 label[for] 原生打开选择器
@@ -410,12 +411,15 @@ function applyStageAspect(where, video) {
 runVideo.addEventListener('loadedmetadata', () => applyStageAspect('run', runVideo));
 testVideo.addEventListener('loadedmetadata', () => applyStageAspect('test', testVideo));
 
-function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, mediaKind = null, keepTime = false, noSave = false, viewOverride = null, saved = null, aspect = saved?.aspect || (keepTime && S.run.aspect) || 1 }) {
+function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, mediaKind = null, keepTime = false, noSave = false, viewOverride = null, saved = null, aspect = saved?.aspect || (keepTime && S.run.aspect) || 1,
+  capture = saved?.capture || (keepTime && S.run.capture) || null,
+  beltKmh = saved?.beltKmh || (keepTime && S.run.beltKmh) || null }) {
   const raw = normalizeFrames(frames);
   if (raw.length < 15) { toast('数据太少，至少需要 15 帧'); hideBusy('run'); return; }
   // 先平滑再分析：同一份数据同时用于绘制与计算，画面和曲线不会各说各话。
   // 这里用「跳变修复 + 中值 3」，它保形；EMA 会把触地瞬间的膝角从 8° 削到 24°，不能用于指标。
-  const sm = smoothFrames(raw);
+  const trackLegs = capture?.kind==='video' || ['video','camera'].includes(source) || saved?.result?.quality?.algorithm==='gait-pts-2' && ['video','camera'].includes(saved.source);
+  const sm = smoothFrames(raw,{trackLegs,aspect});
   const norm = sm.frames;
   const r = S.run;
   const prevT = r.tMs;
@@ -423,6 +427,9 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
 
   const sameMedia = !!mediaUrl && runVideo.src === mediaUrl;
   r.raw = raw; r.aspect=aspect;
+  r.capture=capture;
+  r.beltKmh=beltKmh;
+  if (!keepTime) renderScan($('#run-scan'),capture);
   if (!keepTime) { r.prev = null; r.saved = saved; r.at = saved?.at || Date.now(); }
   r.frames = norm;
   r.fps = fps;
@@ -453,6 +460,9 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
     runVideo.pause();
     runVideo.srcObject = null;
     runVideo.loop = false;
+    runVideo.onloadedmetadata=()=>{
+      if (r.mediaUrl===mediaUrl) runVideo.currentTime=(r.t0+r.tMs)/1000;
+    };
     runVideo.src = mediaUrl;
     runVideo.dataset.blobUrl = mediaUrl;
     runVideo.muted = true;
@@ -468,8 +478,12 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   }
 
   const result = saved?.result || analyzeSession(metricFrames(norm,aspect), {
-    view: viewOverride || S.view, heightCm: S.height, bodyMassKg: S.mass, source, label, fps, smooth: false,
+    view: viewOverride || S.view, heightCm: S.height, bodyMassKg: S.mass, source, label, fps, smooth: false, beltKmh, videoClock:trackLegs, reassigned:sm.reassigned,
   });
+  if(!saved) {
+    result.quality.jumpRate=sm.rate;
+    if (capture) result.quality.capture=capture;
+  }
   r.result = result;
   r.view = result.view;
   r.viewAuto = !viewOverride && S.view === 'auto';
@@ -549,8 +563,9 @@ function startRunLoop() {
     if (r.playing && !(r.mediaUrl && !videoReady(runVideo))) {
       if (r.mediaUrl && videoReady(runVideo)) {
         const vt = runVideo.currentTime * 1000 - r.t0;
-        if (vt > r.durMs + 40 || vt < -40) {
+        if (runVideo.ended || vt > r.durMs + 40 || vt < -40) {
           seekTo(0, false);
+          if (runVideo.paused) runVideo.play().catch(()=>setPlay(false));
         } else {
           r.tMs = clamp(vt, 0, r.durMs);
         }
@@ -572,7 +587,7 @@ function videoReady(v) {
 runVideo.addEventListener('error', () => {
   if (!S.run.mediaUrl) return;
   S.run.mediaUrl = null;
-  toast('视频无法解码，已切回骨骼视图', 3200);
+  toast('原片不支持浏览器回放，可继续查看骨架和报告', 3200);
 });
 
 function stanceAt(tMs) {
@@ -637,7 +652,7 @@ function drawRun() {
     $('#run-scrub').value = String(Math.round((r.tMs / r.durMs) * 1000));
   }
   const ph = $('#run-phase');
-  ph.textContent = st ? (st.side === 'left' ? '左腿支撑' : '右腿支撑') : '腾空';
+  ph.textContent = !r.result?.quality?.sufficient?'关节轨迹':st ? (st.side === 'left' ? '左腿支撑' : '右腿支撑') : '腾空';
 
   // 播放时游标必须跟随时间轴；暂停且鼠标悬停时，让预览优先
   if (!hovering || r.playing) setCursor(i);
@@ -653,7 +668,7 @@ function setPlay(v) {
   if (r.mediaUrl) {
     if (v) {
       runVideo.playbackRate = 1;
-      runVideo.play().catch(() => {});
+      runVideo.play().catch(e=>{if(e.name==='NotAllowedError')setPlay(false);});
     } else {
       runVideo.pause();
     }
@@ -1133,7 +1148,7 @@ function renderSummary() {
 
     box.innerHTML = `
       <div class="card">
-        <div class="card-head"><h3>只测到片段，给不出完整评分</h3><span class="sub">需补拍</span></div>
+        <div class="card-head"><h3>本段关节轨迹</h3><span class="sub">逐帧查看</span></div>
         <div class="card-body">
           <div class="quick-row" style="margin-bottom:10px">
             <div class="quick"><span>识别帧数</span><b>${q.frames}</b><em>帧</em></div>
@@ -1141,14 +1156,14 @@ function renderSummary() {
             <div class="quick"><span>完整周期</span><b>${q.cycles}</b><em>个</em></div>
           </div>
           <p class="p-main">
-            平均膝屈 ${f1(kneeAvg)}°、最大膝屈 ${f1(peakKnee)}°、躯干前倾 ${f1(trunkAvg)}°。
-            这些是逐帧平均值，能看出大概形态，但步频、触地时间、跨步这些要靠连续周期才能算，所以没有给评分。
+            膝屈中位数 ${f1(kneeAvg)}°、最大膝屈 ${f1(peakKnee)}°、躯干前倾中位数 ${f1(trunkAvg)}°。
+            ${q.rhythm ? `双脚间距的周期对应约 ${f1(q.rhythm.rate)} 步/分。` : ''}连续周期或可见度不足，本次仅供逐帧查看。
           </p>
           <p class="p-sub">
-            ${q.coverage < 0.5
+            ${q.gaitMotion===false ? '未检测到清晰的双脚交替动作。如拍的是力量动作，可以直接切换分析类型。' : q.coverage < 0.5
               ? '主要是人没有完整入镜：退后一点，让头顶到脚底都进画面。'
               : '常见原因是片段太短、人或镜头在移动、或者跑动方向与镜头不平行。'}
-            建议重拍：连续 6–10 秒、全身入镜、镜头固定、侧面正对。
+            建议连续 6–10 秒、全身入镜、镜头固定、侧面正对。
           </p>
           <button class="btn block sm" style="margin-top:10px" id="btn-retry-video">重新选择视频</button>
         </div>
@@ -1177,7 +1192,7 @@ function renderSummary() {
   ];
 
   const warnStrip = q.limited
-    ? `<div class="notice">${q.cycles} 个周期 · 可见率 ${Math.round(q.coverage * 100)}% · 建议复测</div>`
+    ? `<div class="notice">${q.cycles} 个周期 · 可见率 ${Math.round(q.coverage * 100)}% · ${q.sideUncertain?'本段不比较左右腿':'建议复测'}</div>`
     : '';
   const obliqueStrip = q.oblique
     ? `<div class="notice">相机大约在 ${Number.isFinite(q.viewYawDeg) ? `${q.viewYawDeg}°` : '45°'} 的斜向：跨步与膝角已按夹角做投影校正，看趋势没问题；想要更准的绝对值，补拍一段标准侧面即可。</div>`
@@ -1185,6 +1200,7 @@ function renderSummary() {
 
   box.innerHTML = `
     ${warnStrip}${obliqueStrip}
+    ${q.speedSource==='belt'?`<div class="scan-note">跑台输入 ${f1(m.speedMs*3.6,1)} km/h · 同侧步幅估算 ${f1(m.strideLenM,2)} m</div>`:''}
     <div class="verdict">
       <div>
         <div class="num" style="color:${r.score >= 80 ? 'var(--good)' : r.score >= 60 ? 'var(--warn)' : 'var(--bad)'}">${f1(r.score)}<small>/100</small></div>
@@ -1239,17 +1255,12 @@ function renderOnboard() {
   } catch (e) { return; }
   if ($('#onboard')) return;
   const el = document.createElement('div');
-  el.className = 'onboard';
+  el.className = 'scan-welcome';
   el.id = 'onboard';
-  el.innerHTML = `
-    <div class="ob-head">三步看到自己的跑姿</div>
-    <ol class="ob-list">
-      <li><b>选数据来源</b>：手机拍一段（6–10 秒、全身入镜），或先用「示例」看看效果</li>
-      <li><b>查看动作</b>　点关节切换曲线，左右拖动曲线逐帧查看。</li>
-      <li><b>生成报告</b>：底部「报告」里有左右腿对照、风险点和接下来怎么练</li>
-    </ol>
-    <button class="btn block sm" id="ob-ok">知道了</button>`;
-  $('.source-card').prepend(el);
+  el.innerHTML = `${pixel(0)}<div><b>从一段跑步视频开始</b>
+    <p>侧面拍全身，保持镜头固定。原片只在本机处理。</p></div>
+    <button id="ob-ok" aria-label="关闭提示">×</button>`;
+  $('.source-card .card-head').after(el);
   const b = $('#ob-ok');
   if (b) b.addEventListener('click', dismissOnboard);
 }
@@ -1266,179 +1277,7 @@ function renderEnvTip() {
   main.insertBefore(el, main.firstChild);
 }
 
-/**
- * 把「打不开」翻译成具体原因 + 下一步。
- * 视频打不开有四五种完全不同的原因，笼统说一句「换一段」等于没说。
- */
-function parseDiagnosis(message, codecInfo, detail, file) {
-  const codecs = (codecInfo && codecInfo.codecs) || [];
-  const brands = (codecInfo && codecInfo.brands) || [];
-  const hevc = codecs.includes('hvc1') || codecs.includes('hev1');
-  const prores = codecs.includes('ap4h') || brands.includes('ap4h');
-  const meNum = Number(String((detail && detail.mediaError) || '').split(' ')[0]) || 0;
-  const meName = {
-    1: 'MEDIA_ERR_ABORTED',
-    2: 'MEDIA_ERR_NETWORK',
-    3: 'MEDIA_ERR_DECODE',
-    4: 'MEDIA_ERR_SRC_NOT_SUPPORTED',
-  }[meNum] || '';
-
-  let cause = '';
-  let how = '';
-  if (hevc && IN_APP) {
-    cause = `这是 HEVC（iPhone 的「高效」格式），${IN_WECHAT ? '微信' : '应用'}内置浏览器基本放不了。`;
-    how = `点右上角「⋯」→「在浏览器打开」，用 Safari 打开同一个链接，再选一次这段视频；不想折腾就用「拍摄视频」直接录。`;
-  } else if (hevc) {
-    cause = '这是 HEVC（iPhone 的「高效」格式），部分安卓和电脑浏览器不支持。';
-    how = '优先用 Safari 打开；或把手机相机格式改成「兼容性最佳」后重拍；也可以直接「拍摄视频」。';
-  } else if (prores) {
-    cause = '这是 ProRes 格式（相机里的 Apple ProRes），体积大、手机浏览器基本解不了。';
-    how = '在相册里分享/导出时选「兼容性最佳」转成 H.264，或直接用「拍摄视频」。';
-  } else if (meNum === 3) {
-    cause = '浏览器能认出这段视频，但解码失败了——常见于文件没下载完整，或在 iCloud 里还没落到本机。';
-    how = '先在相册里把这段视频完整播放一遍（确保已下载），再回来选一次；或改用「拍摄视频」。';
-  } else if (meNum === 4) {
-    cause = '浏览器明确表示不支持这段视频的编码。';
-    how = '换 Safari 打开，或把视频转成 H.264；最稳的还是「拍摄视频」。';
-  } else if (/没识别到人/.test(message)) {
-    cause = '视频能打开、也取到了画面，但画面里没有稳定的完整身体。';
-    how = '让人全身入镜、距离 4–6 米、光线均匀；如果人很小或逆光，换一段再试。';
-  } else if (/取不到画面/.test(message)) {
-    cause = '视频能读出时长，但取不到画面——多半是解码被浏览器限制，或页面切到了后台。';
-    how = '保持页面在前台重试；还不行就换 Safari，或改用「拍摄视频」。';
-  } else if (/超时|太慢/.test(message)) {
-    cause = '解码速度跟不上：视频太长、分辨率太高，或设备在省电模式。';
-    how = '换一段 5–10 秒的片段；关闭省电模式；或直接用「拍摄视频」。';
-  }
-
-  const meta = [
-    codecs[0] || (file && file.type) || '',
-    detail && detail.size,
-    detail && Number.isFinite(detail.duration) ? `${detail.duration.toFixed(1)}s` : '',
-    detail && Number.isFinite(detail.readyState) ? `readyState ${detail.readyState}` : '',
-    meName ? `${meName}(${meNum})` : '',
-  ].filter(Boolean).join(' · ');
-
-  return { cause, how, meta, meNum, codec: codecs[0] || '', isHevc: hevc };
-}
-
-/** 解析失败时给一张能直接操作的卡片，而不是只弹一句会消失的提示 */
-function renderParseError(message, codecInfo, extra = {}) {
-  const box = $('#run-summary');
-  if (!box) return;
-  const { detail, file } = extra;
-  const d = parseDiagnosis(message, codecInfo, detail, file);
-
-  // 微信 + iPhone 高效视频：这不是「再试一次」能解决的，直接给两条能走通的路
-  if (IN_WECHAT && d.isHevc) {
-    box.innerHTML = `
-      <div class="card">
-        <div class="card-head"><h3>微信里打不开这段视频</h3><span class="sub">HEVC 编码</span></div>
-        <div class="card-body">
-          <p class="p-main"><b>原因：</b>iPhone 默认用 HEVC（「高效」）录制，微信内置浏览器解不了这个编码，所以读不出时长和画面。换一段同类视频结果也一样。</p>
-          <div class="path">
-            <div class="path-h"><b>A · 换 Safari</b><em>最稳</em></div>
-            <ol class="ob-list">
-              <li>点右上角 <b>⋯</b> → <b>在浏览器打开</b></li>
-              <li>在 Safari 里重新点「导入视频」，选同一段</li>
-            </ol>
-            <button class="btn primary block sm" id="err-copy-link">复制链接去 Safari</button>
-          </div>
-          <div class="path">
-            <div class="path-h"><b>B · 留在微信里</b><em>不用切应用</em></div>
-            <ol class="ob-list">
-              <li>把视频发给「文件传输助手」，微信会转成兼容格式（别点「原视频」）</li>
-              <li>长按这条视频 → <b>保存到相册</b></li>
-              <li>回来点下面按钮，选相册里这个新副本</li>
-            </ol>
-            <button class="btn block sm" id="err-retry2">我已经转好了，重新选视频</button>
-          </div>
-          <p class="p-sub">以后想省事：iPhone「设置 → 相机 → 格式」选「兼容性最佳」，或用 App 里的「拍摄视频」。</p>
-          ${d.meta ? `<p class="diag">技术信息：${esc(d.meta)}</p>` : ''}
-          <button class="link-btn" id="err-copy" style="margin:10px 0 0;padding:0">复制诊断信息</button>
-        </div>
-      </div>`;
-    const cl = $('#err-copy-link');
-    if (cl) cl.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(location.origin + location.pathname);
-        toast('链接已复制，粘贴到 Safari 地址栏即可', 3600);
-      } catch (e) {
-        toast('复制失败，请手动在 Safari 输入 achen4314.github.io/Running-World', 4200);
-      }
-    });
-    const re = $('#err-retry2');
-    if (re) re.addEventListener('click', () => $('#file-video').click());
-    const cp = $('#err-copy');
-    if (cp) cp.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText([
-          '微信内置浏览器 + HEVC',
-          d.meta,
-          file ? `${file.name} ${(file.size / 1048576).toFixed(1)}MB` : '',
-          navigator.userAgent,
-          location.href,
-        ].filter(Boolean).join('\n'));
-        toast('诊断信息已复制');
-      } catch (e) { toast('复制失败，可以截图这张卡片'); }
-    });
-    return;
-  }
-
-  const diagText = [
-    d.cause || message,
-    d.meta,
-    file ? `${file.name} ${file.size ? `${(file.size / 1048576).toFixed(1)}MB` : ''}` : '',
-    navigator.userAgent,
-    location.href,
-  ].filter(Boolean).join('\n');
-
-  box.innerHTML = `
-    <div class="card">
-      <div class="card-head"><h3>这段视频没能打开</h3><span class="sub">解析失败</span></div>
-      <div class="card-body">
-        ${IN_APP ? `<p class="env-line">你正在${IN_WECHAT ? '微信' : '应用'}内置浏览器里打开，它对视频解析限制较多。点右上角「⋯」→「在浏览器打开」，用 Safari / Chrome 会正常很多。</p>` : ''}
-        ${d.cause ? `<p class="env-line"><b style="display:inline">原因：</b>${esc(d.cause)}</p>` : ''}
-        ${codecInfo && codecAdvice(codecInfo) ? `<p class="env-line">${esc(codecAdvice(codecInfo))}</p>` : ''}
-        <p class="p-main">${esc(message)}</p>
-        ${d.how ? `<p class="p-main" style="margin-top:8px"><b>怎么办：</b>${esc(d.how)}</p>` : ''}
-        <p class="p-sub">
-          可改用相机拍摄 6–10 秒。
-
-        </p>
-        ${d.meta ? `<p class="diag">技术信息：${esc(d.meta)}</p>` : ''}
-        <div class="actions row" style="margin-top:12px;display:grid;grid-template-columns:1fr 1fr;gap:8px">
-          <button class="btn sm" id="err-retry">换个视频</button>
-          <button class="btn primary sm" id="err-camera">拍摄视频</button>
-        </div>
-        <button class="link-btn" id="err-copy" style="margin:10px 0 0;padding:0">复制诊断信息</button>
-      </div>
-    </div>`;
-  const a = $('#err-retry');
-  if (a) a.addEventListener('click', () => $('#file-video').click());
-  const b = $('#err-camera');
-  if (b) b.addEventListener('click', () => { startCam(); });
-  const c = $('#err-copy');
-  if (c) c.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(diagText);
-      toast('诊断信息已复制，可以直接发给开发者');
-    } catch (e) {
-      toast('复制失败，可以截图这张卡片');
-    }
-  });
-}
-
-// ---------------------------------------------------------------- 摄入：相机 / 视频 / 文件
-async function ensureKit(where) {
-  const mod = await import('./io/poseSource.js');
-  const kit = await mod.loadPoseKit(({ pct, phase }) => {
-    showBusy(where, phase || '加载姿态模型', `已下载 ${pct}%，完成后会自动继续`, pct);
-  });
-  hideBusy(where);
-  return { mod, kit };
-}
-
+// ---------------------------------------------------------------- 相机和视频
 function stopStream(){ S.stream?.stop(); }
 function startCam(def=null){
   if(S.stream || abortCtl)return;
@@ -1468,136 +1307,176 @@ function startCam(def=null){
   });
 }
 
-$('#file-video').addEventListener('change', async (e) => {
-  const f = e.target.files && e.target.files[0];
-  if (!f) return;
-  e.target.value = '';
-  if(abortCtl)return;
-  const forTest = S.pendingFor === 'test' && S.page==='test';
-  const selectedTest=S.test.active;
-  if(forTest)S.test.playing=false;
-  S.pendingFor = 'run';
-  const where = forTest ? 'test' : 'run';
-  if (!forTest) S.run.busy = true;
-  abortCtl = new AbortController();
-  const controller=abortCtl;const signal = controller.signal;
-  let parseMode = 'play';
-  let codecInfo = null;
-  try {
-    // 先看文件头：失败时才知道是 HEVC / ProRes / H.264，才能给对建议
-    codecInfo = await sniffVideoCodec(f).catch(() => null);
-    showBusy(where, '准备模型', '加载中', 0);
-    const { mod, kit } = await ensureKit(where);
-
-
-    const runOnce = (startSec) => {
-      parseMode = 'play';
-      return mod.analyzeVideoFile(f, document.createElement('video'), kit, {
-        maxSeconds: forTest ? 30 : 10,
-        uniform: !forTest,
-        stepFps: 30,
-        signal,
-        startSec,
-        // 内置浏览器（尤其微信）解 HEVC 是必失败，别让它干等 21 秒
-        metadataMs: IN_APP ? 4200 : 7000,
-        attempts: IN_APP ? 2 : 3,
-        onMode: (mode) => { if (mode === 'seek') parseMode = 'seek'; },
-        onProgress: (p) => showBusy(where, '正在解析视频',
-          `${Math.round(p * 100)}%${parseMode === 'seek' ? ' · 备用方式' : ''} · 保持页面在前台`, p),
-      });
-    };
-
-    showBusy(where, '正在解析视频', '正在提取关键点', 0);
-    setBusyCancel(where, true);
-    let res = await runOnce(0);
-    setBusyCancel(where, false);
-    hideBusy(where);
-    S.run.busy = false;
-    abortCtl = null;
-
-    if (res.frames.length < 15) {
-      URL.revokeObjectURL(res.url);
-      toast(res.frames.length === 0
-        ? '没取到画面：请让页面保持在前台，或用「拍摄」直接录一段'
-        : '视频里没识别到完整身体', 4200);
-      if (!forTest) setActiveSrc(S.run.source);
-      return;
-    }
-
-    if (forTest) {
-      if($('#test-detail').hidden || S.test.active!==selectedTest || S.page!=="test") { URL.revokeObjectURL(res.url); return; }
-      const def = TESTS.find((t) => t.id === S.test.active) || TESTS[0];
-      $$('#test-src-row .chip-btn').forEach((b) => b.classList.toggle('active', b.dataset.tsrc === 'video'));
-      S.test.source = 'video';
-      loadTestFrames(res.frames, def, res.url,null,res.aspect);
-      if(res.videoDurationMs>res.durationMs+100)toast('已分析前 30 秒');
-      return;
-    }
-
-    setActiveSrc('video');
-    let result = loadRunFrames(res.frames, {
-      label: f.name, source: 'video', fps: res.sampledFps||30, aspect:res.aspect, mediaUrl: res.url, mediaKind: 'video', noSave: true,
-    });
-
-    // 开头是准备动作 / 中间才跑起来时，前 10 秒可能切不出完整步态。
-    // 这时跳过前半段再解析一次，比让用户自己剪视频友好。
-    if (!result.quality.sufficient && res.videoDurationMs > res.durationMs + 2500) {
-      const start = Math.max(1.5, Math.min(res.videoDurationMs * 0.4, res.videoDurationMs - 6000) / 1000);
-      abortCtl = controller;setBusyCancel(where,true);
-      showBusy(where, '换个起点再试', `从第 ${Math.round(start)} 秒开始`, 0.1);
-      try {
-        const res2 = await runOnce(start);
-        hideBusy(where);
-        if (res2.frames.length >= 15) {
-          const probe = analyzeSession(metricFrames(smoothFrames(normalizeFrames(res2.frames)).frames,res2.aspect), {
-            view: S.view, heightCm: S.height, source: 'video', smooth: false,
-          });
-          if (probe.quality.sufficient) {
-            res = res2;
-            result = loadRunFrames(res2.frames, {
-              label: f.name, source: 'video', fps: res2.sampledFps||30, aspect:res2.aspect, mediaUrl: res2.url, mediaKind: 'video', noSave: true,
-            });
-            toast(`已从第 ${Math.round(start)} 秒开始分析`, 3600);
-          }
-        }
-        if(res!==res2)URL.revokeObjectURL(res2.url);
-      } catch (e2) {
-        hideBusy(where);
-        if (String(e2 && e2.message || '').includes('已取消')) throw e2;
-      } finally {
-        setBusyCancel(where,false);abortCtl = null;
-      }
-    }
-
-    saveHistory();
-    renderSummary();
-    if (res.sampledFps && res.sampledFps < 12) {
-      toast(`设备解析较慢（约 ${Math.round(res.sampledFps)} 帧/秒），步频与触地时间可能有偏差`, 4600);
-    } else if (!result.quality.sufficient) {
-      toast('有效周期或可见率不足，仅展示角度', 3600);
-    } else {
-      toast('分析完成');
-    }
-  } catch (err) {
-    setBusyCancel(where, false);
-    hideBusy(where);
-    S.run.busy = false;
-    abortCtl = null;
-    const msg = String(err && err.message || '');
-    if (msg.includes('已取消')) {
-      toast('已取消', 1800);
-    } else if (forTest) {
-      toast(msg || '视频解析失败', 3600);
-    } else {
-      setActiveSrc(S.run.source);
-      renderParseError(msg || '换一段视频试试', codecInfo, {
-        detail: err && err.detail,
-        file: f,
-      });
-      toast('没能打开这段视频', 2200);
-    }
-  }
+$('#file-video').addEventListener('change', (event) => {
+  const file=event.target.files?.[0];
+  event.target.value='';
+  if (!file) return;
+  const forTest = S.page==='test' && S.test.active && !$('#test-detail').hidden;
+  S.pendingFor='run';
+  importVideo(file, forTest?'test':'run', null);
 });
+
+async function importVideo(file, where, crop, reuse=null) {
+  if (abortCtl || S.stream) return toast('请先结束当前采集');
+  const testing=where==='test';
+  const selectedTest=testing ? TESTS.find(t=>t.id===S.test.active) : null;
+  if (testing && !selectedTest) return;
+  const panel=$('#'+where+'-scan'), stage=$('#'+where+'-stage');
+  const belt=$('#run-belt');
+  const beltKmh=testing ? null : (reuse?.beltKmh ?? (Number(belt.value)||null));
+  if (!testing && !belt.checkValidity()) {
+    belt.closest('details').open=true;
+    belt.reportValidity();
+    showIssue(panel,'跑台速度超出范围',{retry:()=>importVideo(file,where,crop),
+      replace:()=>$('#file-video').click(),previous:S.run.source!=='demo'});
+    return;
+  }
+  const controller=new AbortController(), signal=controller.signal;
+  const current=()=>!signal.aborted && S.page===where && (!testing ||
+    (S.test.active===selectedTest.id && !$('#test-detail').hidden));
+  abortCtl=controller;
+  const previous=S[where].source!=='demo';
+  const oldPlaying=S[where].playing;
+  if (testing) { S.test.playing=false;testVideo.pause(); }
+  else { pauseRun();S.run.busy=true; }
+  panel.hidden=true;
+  panel.replaceChildren();
+  const preview=document.createElement('canvas');
+  preview.className='scan-preview';
+  preview.setAttribute('aria-hidden','true');
+  stage.insertBefore(preview,stage.querySelector('.stage-busy'));
+  const onPreview=(canvas)=>{
+    if (!current()) return;
+    if (canvas.width!==preview.width || canvas.height!==preview.height) {
+      preview.width=canvas.width;
+      preview.height=canvas.height;
+    }
+    preview.getContext('2d').drawImage(canvas,0,0);
+  };
+  const update=(name,detail,progress)=>{
+    if (current()) showBusy(where,name,detail,progress);
+  };
+  const focus=()=>chooseRegion(file,crop,region=>{if(current()) importVideo(file,where,region);});
+  const retry=()=>importVideo(file,where,crop);
+  const replace=()=>$('#file-video').click();
+  let res, retained=false, off;
+  try {
+    if (reuse) {
+      res={...reuse.res,url:URL.createObjectURL(file)};
+    } else {
+      update('正在打开视频','原片仅在本机处理',0);
+      setBusyCancel(where,true);
+      stage.scrollIntoView({block:'center',behavior:'instant'});
+      const mod=await import('./io/poseSource.js');
+      off=mod.observePoseKit(({loading,phase,pct})=>{
+        if(loading) update(phase, pct+'% · 准备完成后自动继续',pct/100);
+      });
+      const kit=await mod.loadPoseKit(null,signal);
+      if (!current()) return;
+      update('读取视频','正在解码首帧',0);
+      let phase='逐帧分析';
+      res=await mod.analyzeVideoFile(file,document.createElement('video'),kit,{
+        signal,crop,stepFps:60,uniform:true,onPreview,
+        onMode: mode=>{
+          phase=({hevc:'HEVC 兼容解码',play:'播放采样',seek:'逐帧定位',decode:'逐帧分析'})[mode]||'读取视频';
+          update(phase,'读取画面',0);
+        },
+        onProgress:(p,n,meta)=>{
+          const pct=Math.floor(p*100);
+          update(phase+' · '+pct+'%',meta.seconds.toFixed(1)+' / '+meta.total.toFixed(1)+' 秒 · 已识别 '+n+' 帧',p);
+        },
+      });
+    }
+    if (!current()) return;
+    if (res.frames.length<15) {
+      const why=res.crowded>0 ? '画面中有多个候选，请框选要分析的人' :
+        res.visible>0 ? '人体连续可见不足 15 帧，请框选清晰的人物' : '已读完画面，未找到清晰的人体';
+      showIssue(panel,why,{retry,replace,focus,info:res,previous});
+      return;
+    }
+    const spans=res.segments;
+    const records=reuse?.records||new Map();
+    const type=selectedTest?.id || 'run';
+    if (!records.has(type)) records.set(type,new Map());
+    const saved=records.get(type);
+    const choices=[{id:'run',name:'跑步分析'},...TESTS];
+    const select=(i,save=false)=>{
+      if (!current() || !spans[i]) return;
+      const frames=spans[i];
+      const capture=videoCapture(res,frames,crop);
+      const prior=saved.get(i);
+      const shouldSave=save && !prior;
+      let valid;
+      if (testing) {
+        S.test.source='video';
+        $$('#test-src-row .chip-btn').forEach(b=>b.classList.toggle('active',b.dataset.tsrc==='video'));
+        loadTestFrames(frames,selectedTest,res.url,null,res.aspect,[],capture,!shouldSave);
+        valid=S.test.result.valid!==false;
+        if (valid && shouldSave) saved.set(i,true);
+      } else {
+        setActiveSrc('video');
+        const result=loadRunFrames(frames,{
+          label:file.name,source:'video',fps:capture.fps,aspect:res.aspect,mediaUrl:res.url,
+          mediaKind:'video',noSave:!shouldSave,capture,beltKmh,
+        });
+        valid=result.quality.sufficient;
+        if (valid && shouldSave && S.run.saved) saved.set(i,S.run.saved);
+        if (prior) S.run.saved=prior;
+      }
+      retained=true;
+      renderScan(panel,capture,{
+        spans,index:i,select,focus,reset:crop?()=>importVideo(file,where,null):null,
+        type,choices,suggestion:testing?S.test.result.suggestion:null,
+        change:(next)=>{
+          if (next===type || !current() || abortCtl || !choices.some(item=>item.id===next)) return;
+          const page=next==='run'?'run':'test';
+          go(page);
+          if (page==='test') openTest(next);
+          // Each player owns a distinct object URL. Reuse the original
+          // joint observations in memory. Don't infer the new task again.
+          importVideo(file,page,crop,{res,records,index:i,beltKmh:reuse?.beltKmh??beltKmh});
+        },
+        exportPoints:()=>{
+          const result=S[where].result;
+          const meta={aspect:res.aspect,fps:capture.fps,capture,type,beltKmh,heightCm:S.height};
+          const data={format:NATIVE_FORMAT,view:result.view,meta,frames:archive.pack(frames)};
+          downloadFile(timestampName('running-world-'+type+'-joints'),JSON.stringify(data));
+        },
+        report:valid && saved.has(i) ? ()=>{go('report');if(testing) renderReport(S.test.result);} : null,
+        save:valid && !saved.has(i) ? ()=>select(i,true) : null,
+      });
+      if (!valid) toast(testing?'已提取关节，可查看动作曲线':S.run.result.quality.gaitMotion===false?'已提取关节，可切换到其他动作':'已提取关节，可逐帧查看角度',3500);
+      else if (shouldSave) toast('分析完成');
+    };
+    // Ambiguity or multiple intervals must be resolved explicitly before a
+    // record is attached to the athlete. Reopening a span never appends it again.
+    select(reuse?.index??spans.indexOf(res.frames),!reuse && spans.length===1 && !res.crowded && !crop);
+    if (!testing) belt.value='';
+    panel.scrollIntoView({block:'nearest'});
+  } catch (err) {
+    if (signal.aborted || err.name==='AbortError') {
+      if (S.page===where) toast('已取消，本次没有写入记录');
+    } else if (current()) {
+      const message=err.code==='MEDIA_OPEN_FAILED' || err.code==='MODEL_UNAVAILABLE' || err.code==='INFERENCE_FAILED' ||
+          /画面|时长|文件为空|帧率/.test(err.message) ? err.message : '视频处理被中断，原片仍在，可直接重试';
+      showIssue(panel,message,{retry,replace,previous});
+    }
+  } finally {
+    off?.();
+    if (res?.url && !retained) URL.revokeObjectURL(res.url);
+    preview.remove();
+    setBusyCancel(where,false);
+    hideBusy(where);
+    if (!retained && oldPlaying && current()) {
+      if (testing) {
+        S.test.playing=true;
+        if(S.test.mediaUrl)testVideo.play().catch(()=>{});
+      } else setPlay(true);
+    }
+    if (!testing) S.run.busy=false;
+    if (abortCtl===controller) abortCtl=null;
+  }
+}
 
 $('#file-pose').addEventListener('change', async (e) => {
   const f = e.target.files && e.target.files[0];
@@ -1606,10 +1485,23 @@ $('#file-pose').addEventListener('change', async (e) => {
   try {
     const text = await f.text();
     const parsed = parsePoseFile(text, f.name);
-    S.view = parsed.view;
+    const meta=parsed.meta;
+    const aspect=Number.isFinite(meta.aspect)&&meta.aspect>=.05&&meta.aspect<=20?meta.aspect:1;
+    const capture=meta.capture?.kind==='video' && meta.capture.frames===parsed.frames.length?meta.capture:null;
+    const def=TESTS.find(t=>t.id===meta.type);
+    if (def) {
+      go('test');
+      openTest(def.id);
+      S.test.source='import';
+      $$('#test-src-row .chip-btn').forEach(b=>b.classList.remove('active'));
+      loadTestFrames(parsed.frames,def,null,null,aspect,[],capture,true);
+      return toast('已重新计算本段关节数据');
+    }
+    S.view = parsed.view==='oblique'?'auto':parsed.view;
     renderFields();
     setActiveSrc('import');
-    loadRunFrames(parsed.frames, { label: f.name, source: 'import', fps: parsed.meta.fps, mediaUrl: null, mediaKind: null });
+    const speed=Number.isFinite(meta.beltKmh)&&meta.beltKmh>0&&meta.beltKmh<=50?meta.beltKmh:null;
+    loadRunFrames(parsed.frames, { label: f.name, source: 'import', fps: meta.fps, aspect,capture,beltKmh:speed, mediaUrl: null, mediaKind: null });
     toast('分析完成');
   } catch (err) {
     toast(err.message || '文件无法识别', 3600);
@@ -1691,6 +1583,7 @@ $$('#test-src-row .chip-btn').forEach(b=>b.addEventListener('click',()=>{
 }));
 $('#speak').onchange=e=>localStorage.setItem('achen.speak',e.target.checked?'1':'0');
 function runTestDemo(id) {
+  abortCtl?.abort();
   S.test.source='demo';
   const def = TESTS.find((t) => t.id === id);
   if (!def) return;
@@ -1698,7 +1591,8 @@ function runTestDemo(id) {
   loadTestFrames(frames, def, null);
 }
 
-function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.aspect||1, speeds=replay?.speeds||[],captureQuality=null) {
+function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.aspect||1, speeds=replay?.speeds||[],captureQuality=replay?.capture||null,noSave=false) {
+  renderScan($('#test-scan'),captureQuality);
   const norm = normalizeFrames(frames);
   const t = S.test;
   t.bench?.stop();t.bench=null;
@@ -1714,7 +1608,8 @@ function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.asp
   if (mediaUrl) {
     testVideo.pause();
     testVideo.loop = false;
-    testVideo.onloadedmetadata=()=>{applyStageAspect('test',testVideo);$('#speed').onchange();};
+    testVideo.onerror=()=>{if(t.mediaUrl===mediaUrl){t.mediaUrl=null;URL.revokeObjectURL(mediaUrl);toast('可查看关节轨迹和结果，浏览器无法播放原片');}};
+    testVideo.onloadedmetadata=()=>{applyStageAspect('test',testVideo);testVideo.currentTime=norm[0].t/1000;$('#speed').onchange();};
     testVideo.src = mediaUrl;
     testVideo.muted = true;
     testVideo.playsInline = true;
@@ -1727,8 +1622,9 @@ function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.asp
   }
 
   const r = replay?.result || analyzeTest(metricFrames(norm,aspect), { type: def.id, view: def.view, heightCm: S.height });
+  if (captureQuality) r.capture=captureQuality;
   t.result = r;
-  if (t.source !== 'demo' && !replay && r.valid!==false) {
+  if (!noSave && t.source !== 'demo' && !replay && r.valid!==false) {
     const row = {aspect,speeds,source:t.source,capture:captureQuality,kind:'test',type:def.id,view:def.view,label:def.name,id:newId(),at:Date.now(),height:S.height,frames:archive.pack(norm),result:r,score:r.score,version:2};
     remember(row);
   }
@@ -1863,7 +1759,7 @@ function renderTestResult(r, def) {
   $('#test-result').innerHTML = `
     <div class="verdict">
       <div>
-        <div class="num" style="color:${cls === 'good' ? 'var(--good)' : cls === 'warn' ? 'var(--warn)' : 'var(--bad)'}">${f1(r.score)}<small>/100</small></div>
+        <div class="num" style="color:${cls === 'good' ? 'var(--good)' : cls === 'warn' ? 'var(--warn)' : 'var(--bad)'}">${Number.isFinite(r.score)?f1(r.score)+'<small>/100</small>':'—'}</div>
         <div class="lbl">${r.levelText}</div>
       </div>
       <div><h4>${esc(r.name)}</h4><p>${esc(r.summary)}</p></div>
@@ -1875,7 +1771,7 @@ function renderTestResult(r, def) {
       <div class="legend">${r.chart.series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join('')}</div>
     </div>
 
-    <div class="card">
+    <div class="card" ${r.metrics.length?'':'hidden'}>
       <div class="card-head"><h3>各项指标</h3></div>
       <div class="joint-grid card-body">
         ${r.metrics.map((m) => `
@@ -1888,7 +1784,7 @@ function renderTestResult(r, def) {
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>${Array.isArray(r.reps)?"如何计算":"可能的原因"}</h3></div>
+      <div class="card-head"><h3>${r.valid===false?"取景建议":Array.isArray(r.reps)?"如何计算":"可能的原因"}</h3></div>
       <div class="card-body"><p class="p-main">${esc(r.cause)}</p></div>
     </div>
 
@@ -2291,7 +2187,7 @@ function saveHistory() {
   const r=S.run;
   if (!r.result?.quality.sufficient || r.source==='demo') return;
   r.prev=loadHistory().find(x=>x.view===r.view);
-  r.saved=runRow(r.raw,r.result,{id:newId(),at:r.at,label:r.label,height:S.height,mass:S.mass,fps:r.fps,aspect:r.aspect,source:r.source});
+  r.saved=runRow(r.raw,r.result,{id:newId(),at:r.at,label:r.label,height:S.height,mass:S.mass,fps:r.fps,aspect:r.aspect,source:r.source,capture:r.capture,beltKmh:r.beltKmh});
   remember(r.saved);
 }
 function restoreRow(x) {
@@ -2303,12 +2199,18 @@ function restoreRow(x) {
   const capture=x.capture;
   const meta={source:['camera','video','demo','sample'].includes(x.source)?x.source:'import',
     ...Object.fromEntries(['planId','taskId','exerciseId','sessionId'].filter(k=>typeof x[k]==='string').map(k=>[k,x[k]])),
+    beltKmh:Number.isFinite(x.beltKmh)&&x.beltKmh>0&&x.beltKmh<=50?x.beltKmh:null,
     capture:capture&&[capture.fps,capture.frames,capture.percent].every(Number.isFinite)?capture:null,aspect:Number.isFinite(x.aspect)?x.aspect:1,speeds,reference:reference(x.reference,speeds),id:x.id,at:x.at,height,mass,fps,weight:Number.isFinite(x.weight)?x.weight:null,label:String(x.label||'导入记录'),view:x.view};
   if (x.kind==='test') {
     const result=analyzeTest(metricFrames(raw,meta.aspect),{type:x.type,view:x.view,heightCm:height});result.createdAt=x.at;
+    if(meta.capture) result.capture=meta.capture;
     return {...meta,kind:'test',type:x.type,label:result.name,result,score:result.score,frames:archive.pack(raw)};
   }
-  const result=analyzeSession(metricFrames(smoothFrames(raw).frames,meta.aspect),{view:x.view,heightCm:height,bodyMassKg:mass,source:'import',label:meta.label,fps,smooth:false});
+  const videoClock=meta.capture?.kind==='video'||['video','camera'].includes(meta.source);
+  const aligned=smoothFrames(raw,{trackLegs:videoClock,aspect:meta.aspect});
+  const result=analyzeSession(metricFrames(aligned.frames,meta.aspect),{view:x.view,heightCm:height,bodyMassKg:mass,source:'import',label:meta.label,fps,smooth:false,videoClock,beltKmh:meta.beltKmh,reassigned:aligned.reassigned});
+  if(meta.capture)result.quality.capture=meta.capture;
+  result.quality.jumpRate=aligned.rate;
   return runRow(raw,result,meta);
 }
 
@@ -2452,36 +2354,43 @@ $('#sheet-mask').addEventListener('click', ()=>{stopStream();closeSheet();});
 
 // ---------------------------------------------------------------- 模型状态
 function trackModel() {
-  const chip = $('#model-chip');
-  const txt = $('#model-chip-text');
-  import('./io/poseSource.js').then((mod) => {
-    mod.preloadPoseKit(({ pct, phase }) => {
-      chip.hidden = false;
-      chip.classList.remove('ready', 'fail');
-      txt.textContent = pct >= 100 ? '模型就绪' : `${phase} ${pct}%`;
+  const prepare=$('#cache-models');
+  const summary=$('#cache-result');
+  prepare.onclick=async()=>{
+    prepare.disabled=true;
+    summary.textContent='正在检查本机资源…';
+    try {
+      const { prepareOffline }=await import('./io/modelAssets.js');
+      const ok=await prepareOffline(p=>{summary.textContent='正在准备离线识别 · '+p+'%';});
+      summary.textContent=ok?'全身、轻量和独立识别资源均已缓存。':'本次可用，存储空间不足或浏览器限制了离线保存。';
+    } catch {
+      summary.textContent='下载未完成。联网后再点一次，已保存的部分可复用。';
+    } finally { prepare.disabled=false; }
+  };
+  const chip=$('#model-chip'), txt=$('#model-chip-text');
+  import('./io/poseSource.js').then((mod)=>{
+    let timer;
+    mod.observePoseKit(st=>{
+      clearTimeout(timer);
+      chip.hidden=st.phase==='idle' || !!st.error;
+      chip.classList.toggle('ready',st.ready);
+      if(st.ready) {
+        txt.textContent='本机识别已就绪';
+        timer=setTimeout(()=>{chip.hidden=true;},3600);
+      } else if(st.loading) txt.textContent='准备中 '+st.pct+'%';
+      const status=$('#offline-vision');
+      if(status) status.textContent=st.offline?'当前识别引擎已缓存':st.ready?'本次可直接分析':'选片后自动准备识别';
     });
-    const timer = setInterval(() => {
-      const st = mod.poseKitState;
-      if (st.ready) {
-        clearInterval(timer);
-        chip.hidden = false;
-        chip.classList.add('ready');
-        txt.textContent = `模型就绪 · ${st.delegate}`;
-        setTimeout(() => { chip.hidden = true; }, 3200);
-      } else if (st.error) {
-        clearInterval(timer);
-        chip.classList.add('fail');
-        txt.textContent = '模型未就绪';
-      }
-    }, 600);
-  }).catch(() => {});
+    window.addEventListener('online',()=>{ if(mod.poseKitState.error) mod.preloadPoseKit(); });
+    mod.preloadPoseKit();
+  }).catch(()=>{chip.hidden=true;});
 }
 
 function registerSW() {
   $('#offline').textContent='请使用 HTTPS 或本机地址启用离线缓存。';
   if (!('serviceWorker' in navigator)) return;
   if (location.protocol !== 'https:' && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') return;
-  navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{
+  navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(()=>navigator.serviceWorker.ready).then(()=>{
     $('#offline').textContent='离线页面已就绪';
   }).catch(()=>{$('#offline').textContent='离线缓存不可用。';});
 }
