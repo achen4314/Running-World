@@ -1,6 +1,10 @@
-const APP='achen-studio-v4-10-2';
-const VENDOR='achen-pose-v3';
+// Install a complete release before switching. Only the listed application
+// code is cached here. The model loader separately validates and stores weights.
+const APP='running-world-web-420';
 const assets=[
+ 'css/video.css','js/ui/videoReview.js','vendor/NOTICE.md',
+ ...['poseEngine','modelAssets','poseGraphs','poseTrack','graphRunner','cpuPose','mediaFrames'].map(n=>'js/io/'+n+'.js'),
+ 'vendor/media/mediabunny-1.66.8.mjs','vendor/media/hevc-0.2.0.mjs','vendor/media/decoder-1.9.3.mjs',
  'css/first.css','js/core/atlas-map.js',
  'js/ui/assistant.js','js/core/assistant.js','js/core/budget.js','js/core/sets.js','css/journey.css','js/ui/journey.js','js/core/journey.js',
  'js/ui/coach.js','css/lab.css','js/core/lab-data.js','js/core/lab.js','js/ui/lab.js','js/ui/lab-plot.js','js/io/sensors.js',
@@ -14,29 +18,47 @@ const assets=[
 const scope=self.registration.scope;
 self.addEventListener('install',event=>event.waitUntil((async()=>{
  const cache=await caches.open(APP);
- await cache.addAll(assets.map(path=>new Request(new URL(path,scope),{cache:'reload'})));
+ const queue=assets.slice();
+ async function add(){
+  while(queue.length){
+   const key=new URL(queue.shift(),scope);
+   const url=new URL(key);
+   url.searchParams.set('release',APP);
+   for(let i=0;i<3;i++){
+    try{
+     const response=await fetch(url,{cache:'reload'});
+     if(!response.ok||response.redirected)throw Error('Missing '+key.pathname);
+     await cache.put(key,response);
+     break;
+    }catch(e){
+     if(i===2)throw e;
+     await new Promise(r=>setTimeout(r,500*(i+1)));
+    }
+   }
+  }
+ }
+ await Promise.all(Array.from({length:6},add));
  await self.skipWaiting();
 })()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
- for(const key of await caches.keys())if(key.startsWith('achen-studio-')&&key!==APP)await caches.delete(key);
+ for(const key of await caches.keys()){
+  if(key!==APP && (key.startsWith('running-world-web-')||key==='achen-studio-v4-10-2'||key==='achen-pose-v3'))
+   await caches.delete(key);
+ }
  await self.clients.claim();
 })()));
 self.addEventListener('fetch',event=>{
  const {request}=event;
  if(request.method!=='GET'||!request.url.startsWith(scope))return;
  const path=request.url.slice(scope.length).split(/[?#]/)[0]||'index.html';
- const vendor=path.startsWith('vendor/');
- if(!vendor&&!assets.includes(path))return;
+ if(!assets.includes(path))return;
  event.respondWith((async()=>{
-  const cache=await caches.open(vendor?VENDOR:APP);
+  const cache=await caches.open(APP).catch(()=>null);
   const key=new URL(path,scope).href;
-  const hit=await cache.match(key);
-  if(vendor&&hit)return hit;
-  try{
-   const res=await fetch(request);
-   if(!res.ok&&hit)return hit;
-   if(res.ok)await cache.put(key,res.clone()).catch(()=>{});
-   return res;
-  }catch{return hit||Response.error();}
+  const hit=await cache?.match(key).catch(()=>null);
+  if(hit)return hit;
+  const response=await fetch(request);
+  if(cache&&response.ok&&!response.redirected)await cache.put(key,response.clone()).catch(()=>{});
+  return response;
  })());
 });

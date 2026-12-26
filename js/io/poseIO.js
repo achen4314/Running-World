@@ -156,12 +156,13 @@ export function parsePoseFile(text, filename = '') {
 }
 
 function finalize(d, filename) {
-  if (!d.frames || d.frames.length < 20) throw new Error(`有效帧数不足（${d.frames?.length || 0} 帧），至少需要 20 帧`);
+  const minimum=d.meta?.capture?.kind==='video'?15:20;
+  if (!d.frames || d.frames.length < minimum) throw new Error(`有效帧数不足（${d.frames?.length || 0} 帧），至少需要 ${minimum} 帧`);
   const frames = normalizeFrames(d.frames);
   const fps = d.meta?.fps && d.meta.fps > 1 ? d.meta.fps : estimateFps(frames);
   return {
     frames,
-    view: d.view === 'frontal' ? 'frontal' : 'sagittal',
+    view: ['frontal','oblique'].includes(d.view) ? d.view : 'sagittal',
     meta: { ...d.meta, fps, filename },
     detected: d.detected || '未标注',
   };

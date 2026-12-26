@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5" />
 <meta name="theme-color" content="#f7f3e4" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
-<title>Achen Running · 运动分析与训练</title>
+<title>Running World · 运动分析与训练</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml" />
 <link rel="manifest" href="manifest.webmanifest" />
 <script>
@@ -29,6 +29,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <link rel="stylesheet" href="css/lab.css?v=410">
 <link rel="stylesheet" href="css/journey.css?v=410">
 <link rel="stylesheet" href="css/first.css?v=411">
+<link rel="stylesheet" href="css/video.css?v=420">
 </head>
 <body>
 <div id="flow" aria-hidden="true"><div></div><svg viewBox="0 0 1200 800" preserveAspectRatio="none"><path d="M-50 410 C350 70 715 1050 1250 260"/><path d="M-50 423 C350 89 715 1042 1250 277"/><path d="M-50 436 C350 108 715 1034 1250 294"/><path d="M-50 449 C350 127 715 1026 1250 311"/><path d="M-50 462 C350 146 715 1018 1250 328"/><path d="M-50 475 C350 165 715 1010 1250 345"/><path d="M-50 488 C350 184 715 1002 1250 362"/><path d="M-50 501 C350 203 715 994 1250 379"/><path d="M-50 514 C350 222 715 986 1250 396"/><path d="M-50 527 C350 241 715 978 1250 413"/><path d="M-50 540 C350 260 715 970 1250 430"/><path d="M-50 553 C350 279 715 962 1250 447"/><path d="M-50 566 C350 298 715 954 1250 464"/><path d="M-50 579 C350 317 715 946 1250 481"/></svg></div>
@@ -36,10 +37,10 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <header class="appbar">
   <button class="brand" id="brand" aria-label="返回图谱">
     <span class="brand-dot"></span>
-    <span class="brand-name">Achen Running</span>
+    <span class="brand-name">Running World</span>
   </button>
   <span class="model-chip" id="model-chip" hidden>
-    <i></i><span id="model-chip-text">模型</span>
+    <i></i><span id="model-chip-text">本机识别</span>
   </span>
   <span class="appbar-title" id="appbar-title">跑步</span>
   <button class="icon-btn" id="btn-quick-report" aria-label="查看报告">
@@ -62,7 +63,8 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
   <label>训练目标<select name="goal"><option>改善跑姿</option><option>养成运动习惯</option><option>完成 5 公里</option><option>完成 10 公里</option><option>半程马拉松</option><option>全程马拉松</option><option>力量训练</option><option>动作评估</option></select></label>
   <button class="btn primary block">保存档案</button>
  </form></details>
- <div class="card panel settings"><h3>应用设置</h3><button class="btn" id="theme">切换外观</button> <button class="btn" id="install">添加到桌面</button><p id="offline"></p><p>原片不入库，封面仅存本机。</p></div>
+ <div class="card panel settings"><h3>应用设置</h3><button class="btn" id="theme">切换外观</button> <button class="btn" id="install">添加到桌面</button><p>网页版 4.2.0 · <a href="vendor/NOTICE.md" target="_blank" rel="noopener">开源说明</a></p><p id="offline"></p><p id="offline-vision"></p><button type="button" id="cache-models" class="btn">备好全部离线识别资源</button>
+ <p id="cache-result" aria-live="polite">共约 42 MB，已缓存的部分会直接复用。</p><p>原片不入库，封面仅存本机。</p></div>
 </section>
 
 <!-- ================= 跑步 ================= -->
@@ -122,6 +124,12 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
       </label>
     </div>
 
+    <details class="scan-belt">
+      <summary>导入跑步机视频 · 选填速度</summary>
+      <label>跑台速度 <input id="run-belt" type="number" min="0.1" max="50" step="0.1" inputmode="decimal" placeholder="选填"> km/h</label>
+      <p>仅用于下一段导入。保持匀速时，可根据步频估算同侧两次触地之间的距离。</p>
+    </details>
+    <div id="run-scan" class="scan-note" hidden></div>
     <div class="source-note" id="run-source-note">
       <span class="dot-ok"></span>当前：<b>示例 · 典型错误跑姿</b>
       <button class="link-btn" id="btn-preset">换一组</button>
@@ -150,9 +158,9 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
       </button>
       <div class="stage-busy" id="run-busy" hidden>
         <div class="busy-inner">
-          <div class="busy-title" id="run-busy-title">正在加载姿态模型</div>
+          <div class="busy-title" id="run-busy-title">正在打开视频</div>
           <div class="busy-bar"><i id="run-busy-bar"></i></div>
-          <div class="busy-sub" id="run-busy-sub">首次使用需要下载约 14MB，之后会缓存在本机</div>
+          <div class="busy-sub" role="status" id="run-busy-sub">首次使用需要下载约 14MB，之后会缓存在本机</div>
           <button class="busy-cancel" id="run-busy-cancel" hidden>取消</button>
         </div>
       </div>
@@ -219,10 +227,11 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
       <button class="chip-btn" data-tsrc="camera">拍摄</button>
       <label class="chip-btn" data-tsrc="video" for="file-video">导入视频</label>
       <button class="chip-btn active" data-tsrc="demo">示例</button>
-      <button class="btn sm" id="plate-open" hidden>杠铃片计次</button><input id="plate-file" class="file-input" type="file" accept="video/*">
+      <button class="btn sm" id="plate-open" hidden>杠铃片计次</button><input id="plate-file" class="file-input" type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mts,.m2ts,.ts,.3gp">
       <label class="voice"><input type="checkbox" id="speak">语音计数</label>
     </div>
 
+    <div id="test-scan" class="scan-note" hidden></div>
     <div class="stage-card">
       <div class="stage small" id="test-stage">
         <video id="test-video" playsinline muted loop></video>
@@ -232,7 +241,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
           <div class="busy-inner">
             <div class="busy-title" id="test-busy-title">正在分析</div>
             <div class="busy-bar"><i id="test-busy-bar"></i></div>
-            <div class="busy-sub" id="test-busy-sub"></div>
+            <div class="busy-sub" role="status" id="test-busy-sub"></div>
             <button class="busy-cancel" id="test-busy-cancel" hidden>取消</button>
           </div>
         </div>
@@ -372,9 +381,9 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
   </div>
 </div>
 
-<input type="file" id="file-video" class="file-input" accept="video/*" />
+<input type="file" id="file-video" class="file-input" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mts,.m2ts,.ts,.3gp" />
 <input type="file" id="file-pose" class="file-input" accept=".json,.csv" />
 
-<script type="module" src="js/app.js?v=410"></script>
+<script type="module" src="js/app.js?v=420"></script>
 </body>
 </html>

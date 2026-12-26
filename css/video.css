@@ -1,0 +1,66 @@
+.scan-note {
+  font-variant-numeric:tabular-nums;
+  padding:14px 16px;
+  margin:12px 0;
+  font-size:13px;
+  background:var(--card2);
+  color:var(--ink);
+  border-radius:16px;
+  line-height:1.6;
+  scroll-margin-block:78px;
+  overflow-wrap:anywhere;
+}
+.source-card .scan-note { margin:8px 14px 14px }
+.scan-note p,.scan-focus p { color:var(--ink2);margin:5px 0;font-size:13px }
+.scan-note small { color:var(--muted);font-size:12px }
+.scan-line,.scan-focus header,.scan-focus label {
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;justify-content:space-between;
+}
+.scan-line b { flex:1;min-width:90px;font-weight:650;font-size:15px }
+.scan-note button,.scan-focus button,.scan-note select {
+  border-radius:12px;min-height:40px;color:var(--accent);padding:6px 12px;
+  background:var(--card);border:1px solid var(--line);font-size:13px;font-weight:570;
+  transition:transform .16s,opacity .16s;
+}
+.scan-line:last-child { margin-top:10px }
+.scan-note button.scan-primary,.scan-focus button.scan-primary { color:white;background:#1468ce;width:100%;font-size:14px;min-height:44px }
+.scan-note button:active,.scan-focus button:active {transform:scale(.97);opacity:.85}
+.scan-note select {max-width:100%;flex:1;min-width:152px}
+.scan-note summary {font-size:12px;color:var(--muted);cursor:pointer;padding:6px 0}
+.scan-focus {
+  margin:auto;padding:20px;border-radius:24px;border:0;max-width:440px;width:94vw;
+  background:var(--card);color:var(--ink);box-shadow:var(--lift);max-height:93dvh;
+}
+.scan-focus::backdrop {background:#080c1db3;backdrop-filter:blur(6px)}
+.scan-focus label {min-height:42px;font-size:13px}
+.scan-focus input {accent-color:var(--accent);width:70%;flex:1;min-height:34px}
+.scan-focus .scan-primary:disabled {opacity:.42}
+.scan-frame {position:relative;margin:12px auto;cursor:crosshair;overflow:hidden;border-radius:9px;line-height:0}
+.scan-frame video {display:block;pointer-events:none;width:100%;height:auto}
+.scan-frame i {position:absolute;pointer-events:none;box-shadow:0 0 0 420px #04122585;border:2px solid #8dffcf;border-radius:5px}
+.stage.busy .scan-preview {display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+.stage-busy {background:linear-gradient(180deg,#080f1d35,#080f1dcc);backdrop-filter:none;scroll-margin-block:90px}
+.stage-busy .busy-inner { padding:15px;border-radius:20px;background:#151b26b8;backdrop-filter:blur(12px);font-variant-numeric:tabular-nums }
+.stage-busy .busy-sub {font-size:12px;color:#eee}
+.stage-busy .busy-title {font-size:15px}
+.stage-busy .busy-bar i {background:#7cf1c4}
+.stage-busy .busy-cancel {font-size:13px;min-height:40px;min-width:88px}
+.scan-welcome {display:flex;align-items:center;gap:13px;margin:4px 14px 14px;padding:12px 14px;border-radius:16px;background:linear-gradient(110deg,#7bbcff26,#62e6b21c)}
+.scan-welcome .pixel-art {width:44px;height:52px;flex:none}
+.scan-welcome b {font-size:14px}
+.scan-welcome p {font-size:12px;margin:4px 0 0;line-height:1.5;color:var(--ink2)}
+.scan-welcome button {color:var(--muted);font-size:18px;margin-left:auto;min-width:32px;min-height:40px}
+.source-card [data-src="video"],#test-src-row [data-tsrc="video"] {color:var(--accent);background:var(--card2);cursor:pointer}
+.scan-belt {margin:3px 16px 8px;font-size:12px;color:var(--ink2)}
+.scan-belt summary {cursor:pointer;padding:6px 0}
+.scan-belt label {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.scan-belt input {font:inherit;border-radius:10px;min-height:38px;width:96px;padding:8px;background:var(--card2);color:var(--ink);border:1px solid var(--line)}
+.scan-belt p {margin:6px 0}
+.scan-ghost {opacity:.55}
+@media(prefers-reduced-motion:reduce){.scan-note button,.scan-focus button,.stage-busy .busy-bar i{transition:none}}
+
+.scan-note button:disabled {cursor:default;opacity:.52}
+.scan-note .scan-line+.scan-line,.scan-note details {margin-top:8px}
+.scan-note details>button {margin-block:6px}
+.scan-note .scan-line select {width:0;max-width:100%;min-width:min(142px,100%)}
+.scan-note .scan-line button:focus-visible,.scan-note select:focus-visible {outline:3px solid var(--accent);outline-offset:2px}

@@ -2,7 +2,7 @@
 import { median, mean, stdev, clamp, sampleAt } from './geom.js';
 import { preprocess, SIDES, SIDE_IDX, LM, smoothFrames, detectView } from './landmarks.js';
 import { computeFrameAngles } from './kinematics.js';
-import { detectContacts, buildCycles, resampleCycle, CYCLE_POINTS } from './gait.js';
+import { detectContacts, buildCycles, resampleCycle, CYCLE_POINTS, stepRhythm, airborneTime, hasGaitMotion } from './gait.js';
 import { estimateLoad, estimatePerSide, idealLoad } from './loadModel.js';
 import { detectFaults, buildPlan, overallScore } from './faults.js';
 
@@ -21,7 +21,8 @@ export function analyzeSession(frames, opts = {}) {
 
   // 默认在分析前做一次关键点平滑 + 跳变修复；
   // 调用方若已自行平滑（例如需要同一份数据同时用于绘制），传 smooth:false 避免重复滤波。
-  const smoothed = opts.smooth === false ? { frames, jumps: 0, rate: 0 } : smoothFrames(frames);
+  const tracked = opts.videoClock ?? (source === 'video' || source === 'camera');
+  const smoothed = opts.smooth === false ? { frames, jumps: 0, rate: 0 } : smoothFrames(frames, {trackLegs:tracked});
   const useFrames = smoothed.frames;
 
   // 先做一遍原始预处理，用来判断机位：斜 45° 时既不能当正面，也不该硬当侧面。
@@ -51,11 +52,14 @@ export function analyzeSession(frames, opts = {}) {
   const angles = computeFrameAngles(pre);
   const legLenCm = heightCm * LEG_LEN_RATIO;
 
+  const gaitMotion=!tracked || hasGaitMotion(pre);
+  const rhythm = tracked && gaitMotion && view === 'sagittal' ? stepRhythm(pre) : null;
   const contacts = {};
   const cycles = {};
   for (const s of SIDES) {
-    contacts[s] = detectContacts(pre, s);
+    contacts[s] = gaitMotion ? detectContacts(pre, s, tracked) : [];
     cycles[s] = buildCycles(pre, contacts[s]);
+    if (rhythm) cycles[s] = cycles[s].filter(c=>Math.abs(c.strideMs*rhythm.rate/120000-1)<0.28);
   }
   const allCycles = [...cycles.left, ...cycles.right];
 
@@ -76,13 +80,17 @@ export function analyzeSession(frames, opts = {}) {
     subject: { heightCm, bodyMassKg, legLenCm },
     quality: {
       frames: pre.loc.length,
+      rhythm, gaitMotion,
+      algorithm: 'gait-pts-2',
+      frameMs: 1000 / pre.fps,
+      reassigned: opts.reassigned ?? smoothed.reassigned ?? 0,
       durationSec: pre.durationSec,
       fps: pre.fps,
       coverage,
       cycles: allCycles.length,
       cyclesLeft: cycles.left.length,
       cyclesRight: cycles.right.length,
-      sufficient: allCycles.length >= 2 && coverage >= 0.5,
+      sufficient: allCycles.length >= 2 && coverage >= 0.5 && (!tracked || pre.fps >= 12),
       limited: allCycles.length < 4 || coverage < 0.8,
       jumpRate: smoothed.rate,
       viewWidth: viewInfo.width,
@@ -104,6 +112,16 @@ export function analyzeSession(frames, opts = {}) {
     score: NaN,
   };
 
+  const sideUncertain = tracked && (result.quality.reassigned > 0.1*pre.loc.length ||
+    cycles.left.length<2 || cycles.right.length<2);
+  result.quality.sideUncertain = sideUncertain;
+  if (sideUncertain) {
+    result.quality.limited=true;
+    result.quality.warnings.push('双侧独立周期不足或左右标记不稳定，本段不判断左右差异。');
+  }
+  if (!gaitMotion) result.quality.warnings.push('未看到清晰的双脚交替动作，可以切换至其他动作测试。');
+  if (tracked && pre.fps<12) result.quality.warnings.push('采样不足 12 帧/秒，只显示动作角度。');
+  if (result.quality.reassigned) result.quality.warnings.push('双腿交叉时按轨迹修正了左右标记，分侧结果需对照原片。');
   if (coverage < 0.5) result.quality.warnings.push('关键点可见率低于 50%，请全身入镜。');
   if (allCycles.length < 2) result.quality.warnings.push('步态周期不足 2 个。');
   if (view === 'oblique') {
@@ -151,7 +169,7 @@ export function analyzeSession(frames, opts = {}) {
     }
 
     // 触地时间取所有支撑期（含末次无后续周期的支撑）
-    const ctAll = sideContacts.map((c) => c.durMs);
+    const ctAll = sideContacts.filter(c=>!c.partial).map((c) => c.durMs);
 
     sideMetrics[s] = {
       overstridePct: median(over),
@@ -168,10 +186,11 @@ export function analyzeSession(frames, opts = {}) {
 
   // ---- 全局指标 ----
   const strides = allCycles.map((c) => c.strideMs);
-  const strideMs = median(strides);
+  const strideMs = rhythm ? 120000 / rhythm.rate : median(strides);
   const cadence = Number.isFinite(strideMs) ? 120000 / strideMs : NaN;
   const contactMs = median(allCycles.map((c) => c.contactMs));
-  const flightMs = Number.isFinite(strideMs) && Number.isFinite(contactMs) ? strideMs - contactMs : NaN;
+  const ordered = [...contacts.left, ...contacts.right].sort((a,b)=>a.tdT-b.tdT);
+  const flightMs = airborneTime(ordered,strideMs/2);
   const duty = Number.isFinite(contactMs) && Number.isFinite(strideMs) ? contactMs / strideMs : NaN;
 
   // 垂直振幅：髋部在一个周期内的峰峰值（绝对高度，非逐帧居中值）
@@ -205,25 +224,14 @@ export function analyzeSession(frames, opts = {}) {
     [mL?.kneeFlexPeakStance, mR?.kneeFlexPeakStance],
   ].filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
   const asymCandidates = symPairs.map(([a, b]) => (Math.abs(a - b) / (Math.abs(a + b) / 2 || 1)) * 100);
-  const asymPct = asymCandidates.length ? Math.max(...asymCandidates) : NaN;
+  const asymPct = !sideUncertain && asymCandidates.length ? Math.max(...asymCandidates) : NaN;
 
-  // 步幅与配速（仅在地面参照稳定、可解算时给出）
-  let strideLenM = NaN;
-  let speedMs = NaN;
-  for (const s of SIDES) {
-    const cs = cycles[s];
-    for (let i = 0; i < cs.length - 1; i++) {
-      const a = pre.loc[cs[i].tdIdx];
-      const b = pre.loc[cs[i + 1].tdIdx];
-      const dx = Math.abs(a[SIDE_IDX[s].ankle].x - b[SIDE_IDX[s].ankle].x);
-      if (dx > 0.45 && dx < 3.6) {
-        strideLenM = dx * (legLenCm / 100);
-        speedMs = strideLenM / (cs[i].strideMs / 1000);
-        break;
-      }
-    }
-    if (Number.isFinite(strideLenM)) break;
-  }
+  // Hip-centred ankle coordinates cannot measure forward travel. With
+  // steady belt speed entered by the user, distance = speed × stride time.
+  const speedMs = Number.isFinite(opts.beltKmh) && opts.beltKmh>0 && opts.beltKmh<=50
+    ? opts.beltKmh / 3.6 : NaN;
+  const strideLenM = speedMs * strideMs / 1000;
+  if (Number.isFinite(speedMs)) result.quality.speedSource = 'belt';
 
   const metrics = {
     cadence,
@@ -250,8 +258,8 @@ export function analyzeSession(frames, opts = {}) {
   };
 
   result.metrics = metrics;
-  result.perSide = sideMetrics;
-  result.contacts = [...contacts.left, ...contacts.right].sort((a, b) => a.tdT - b.tdT);
+  result.perSide = sideUncertain ? {} : sideMetrics;
+  result.contacts = ordered;
 
   // 未测量维度必须置空，避免用「不可能测到的量」参与负荷计算
   if (view === 'frontal') {
@@ -278,7 +286,7 @@ export function analyzeSession(frames, opts = {}) {
   const sagittalLike = view === 'frontal' ? 'frontal' : 'sagittal';
   const load = estimateLoad(metrics, { view: sagittalLike, bodyMassKg: bodyMassKg || undefined });
   load.ideal = idealLoad();
-  load.perSide = estimatePerSide(metrics, { view: sagittalLike });
+  load.perSide = sideUncertain ? {} : estimatePerSide(metrics, { view: sagittalLike });
   load.perSideRelative = {};
   for (const s of SIDES) {
     if (!load.perSide[s]) continue;
@@ -290,6 +298,13 @@ export function analyzeSession(frames, opts = {}) {
   result.load = load;
 
   // ---- 问题与方案 ----
+  if (tracked && !result.quality.sufficient) {
+    result.score=NaN;
+    result.summary={headline:'仅有局部关节数据'};
+    result.faults=[];
+    result.plan=[];
+    return result;
+  }
   result.faults = detectFaults(metrics, { view: sagittalLike });
   result.plan = buildPlan(result.faults, metrics);
   result.score = overallScore(metrics, load, result.faults);

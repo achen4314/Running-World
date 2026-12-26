@@ -1,7 +1,7 @@
 import {sampleRate} from './capture.js';
 // 测试板块：体态与动作测试引擎（复用跑步板块的关键点管线）
 import { mean, median, stdev, clamp, percentile, interiorAngle } from './geom.js';
-import { preprocess, SIDES, SIDE_IDX, LM } from './landmarks.js';
+import { preprocess, detectView, SIDES, SIDE_IDX, LM } from './landmarks.js';
 import { frameAngles } from './kinematics.js';
 
 import {moves,motion} from './moves.js';
@@ -131,18 +131,27 @@ function analyzePosture(pre, angles) {
 /** 过头深蹲：正视视角。深度用髋部下降衡量（投影安全），内扣看额状面膝角 */
 function analyzeSquat(pre, angles) {
   const hips = pre.hipY;
-  let bottom = 0;
-  let top = 0;
-  for (let i = 0; i < hips.length; i++) {
-    if (hips[i] < hips[bottom]) bottom = i;
-    if (hips[i] > hips[top]) top = i;
+  // Ignore a single bad frame when selecting depth. Require a return to
+  // standing so walking into the frame cannot be scored as a squat.
+  const low = percentile(hips,.05), high = percentile(hips,.95);
+  const depthPct = (high-low)*100;
+  let top=-1,bottom=-1,completed=false;
+  for (let i=0;i<hips.length;i++) {
+    if (hips[i]>low+.65*(high-low)) {
+      if (bottom!==-1 && pre.frames[i].t-pre.frames[top].t>=400) {completed=true;break;}
+      top=i;
+    } else if (top!==-1 && hips[i]<=low+.1*(high-low) &&
+        (bottom===-1 || Math.abs(low-hips[i])<Math.abs(low-hips[bottom]))) bottom=i;
   }
-  const depthPct = (hips[top] - hips[bottom]) * 100;
+  if (!(depthPct>=8) || !completed) return partial('未找到完整的下蹲和站起','从站立开始，拍到再次站稳，保持髋、膝和脚踝可见。');
+  if (![23,24,25,26,27,28].every(i=>pre.frames[bottom].lm[i].v>.30))
+    return partial('下蹲低点被遮挡','使双膝和脚踝在最低点都完整入镜。');
   const a = angles[bottom];
   const vL = a.sides.left.valgus;
   const vR = a.sides.right.valgus;
   const valgus = Math.max(vL, vR);
   const diff = Math.abs(vL - vR);
+  if (Math.abs(vL)>60 || Math.abs(vR)>60) return partial('低点膝关节投影不稳定','正对镜头，确认双膝未被手臂或器械遮挡。');
   const drop = Math.abs(a.pelvicTilt);
   const trunk = Math.abs(a.trunkLean);
 
@@ -177,14 +186,21 @@ function analyzeSquat(pre, angles) {
 
 /** 单腿站立：取抬脚稳定后的区间，算晃动与骨盆控制 */
 function analyzeBalance(pre, angles) {
-  const footL = pre.smooth.footHeight_left;
-  const footR = pre.smooth.footHeight_right;
-  const stanceIsLeft = mean(footL) < mean(footR);
-  const stance = stanceIsLeft ? 'left' : 'right';
-  const swingFoot = stanceIsLeft ? footR : footL;
-  const liftIdx = swingFoot.map((v, i) => (v > 0.08 ? i : -1)).filter((i) => i >= 0);
-  const from = liftIdx.length ? liftIdx[Math.floor(liftIdx.length * 0.15)] : 0;
-  const to = liftIdx.length ? liftIdx[Math.floor(liftIdx.length * 0.9)] : angles.length - 1;
+  // Compare ankles in the same frame. A leg that was already raised
+  // before frame one cannot supply its own ground reference.
+  let start=0, side=0, longest=0, span;
+  for (let i=0;i<pre.loc.length;i++) {
+    const row=pre.loc[i], dy=row[LM.rAnkle].y-row[LM.lAnkle].y;
+    const next=Math.abs(dy)>.08 && [27,28].every(k=>pre.frames[i].lm[k].v>.3)?Math.sign(dy):0;
+    if (next!==side || (i && row.t-pre.loc[i-1].t>180)) start=i;
+    side=next;
+    const elapsed=row.t-pre.loc[start].t;
+    if (side && elapsed>longest) {longest=elapsed;span={start,end:i,side};}
+  }
+  if (longest<2000) return partial('未检测到连续的单腿支撑','拍下至少 2 秒的稳定单脚站立，两只脚都要入镜。');
+  const stanceIsLeft = span.side>0;
+  const from = span.start+Math.floor((span.end-span.start)*.15);
+  const to = span.start+Math.floor((span.end-span.start)*.9);
 
   const hipX = [];
   const trunk = [];
@@ -237,6 +253,7 @@ function analyzeCalf(pre, angles) {
   };
   const cL = countPeaks(pre.smooth.footHeight_left);
   const cR = countPeaks(pre.smooth.footHeight_right);
+  if (!cL || !cR) return partial('未检测到双侧脚踝完整抬起','固定镜头，保留脚跟抬起、落下的完整过程。');
   const peak = (arr) => percentile(arr, 0.95);
   const hL = peak(pre.smooth.footHeight_left) * 100;
   const hR = peak(pre.smooth.footHeight_right) * 100;
@@ -299,7 +316,7 @@ const smooth5 = (arr, w = 5) => {
 };
 
 /** 用「跨阈值滞后」计数，比找峰值更抗噪 */
-function countReps(sig, { lowPct = 0.08, highPct = 0.92, thresh = 0.42, minGapMs = 380, fps = 30 } = {}) {
+function countReps(sig, { lowPct = 0.08, highPct = 0.92, thresh = 0.42, minGapMs = 380, frames } = {}) {
   const vals = sig.filter(Number.isFinite).sort((a, b) => a - b);
   if (vals.length < 10) return { count: 0, peaks: [], intervals: [] };
   const lo = vals[Math.floor(vals.length * lowPct)];
@@ -308,7 +325,7 @@ function countReps(sig, { lowPct = 0.08, highPct = 0.92, thresh = 0.42, minGapMs
   if (span < 8) return { count: 0, peaks: [], intervals: [] };
   const up = lo + span * thresh;
   const down = lo + span * (thresh - 0.12);
-  const minGap = Math.round((minGapMs / 1000) * fps);
+  const time = i => frames[i].t;
   const peaks = [];
   let state = 'low';
   let best = -Infinity;
@@ -323,14 +340,14 @@ function countReps(sig, { lowPct = 0.08, highPct = 0.92, thresh = 0.42, minGapMs
     } else if (state === 'high') {
       if (v > best) { best = v; bestIdx = i; }
       if (v < down) {
-        if (!peaks.length || bestIdx - peaks[peaks.length - 1].idx >= minGap) {
+        if (!peaks.length || time(bestIdx)-time(peaks.at(-1).idx) >= minGapMs) {
           peaks.push({ idx: bestIdx, value: best });
         }
         state = 'low';
       }
     }
   }
-  const intervals = peaks.slice(1).map((p, i) => (p.idx - peaks[i].idx) / fps);
+  const intervals = peaks.slice(1).map((p, i) => (time(p.idx)-time(peaks[i].idx))/1000);
   return { count: peaks.length, peaks, intervals, lo, hi };
 }
 
@@ -356,11 +373,14 @@ function trunkHorizSeries(pre) {
   });
 }
 
-function analyzeReps(pre, angles, type, fps = 30) {
-  const legLen = 1;
+function partial(summary, cause, metrics=[]) {
+  return {valid:false,score:NaN,summary,cause,metrics};
+}
+function analyzeReps(pre, angles, type) {
   if (type === 'situp') {
     const sig = smooth5(trunkHorizSeries(pre));
-    const reps = countReps(sig, { fps, minGapMs: 700 });
+    const reps = countReps(sig, { frames:pre.frames, minGapMs: 700 });
+    if (!reps.count || reps.hi-reps.lo<15) return partial('未识别到完整的起身和回落','从侧面拍到肩部和髋部，包含完整的一次起落。');
     const cvs = cvPct(reps.intervals);
     const rom = Number.isFinite(reps.hi) ? reps.hi : Math.max(...sig);
     const back = Number.isFinite(reps.lo) ? reps.lo : Math.min(...sig);
@@ -394,11 +414,13 @@ function analyzeReps(pre, angles, type, fps = 30) {
   const eR = smooth5(elbowSeries(pre, 'right'));
   const coverage=ids=>pre.frames.filter(({lm})=>ids.every(i=>lm[i].v>.35&&lm[i].y>0&&lm[i].y<1)).length/pre.frames.length;
   const left=coverage([11,13,15]),right=coverage([12,14,16]);
+  if (Math.max(left,right)<.6) return partial('手臂被遮挡','请保持同一侧的肩、肘、腕在画面内。');
   const bilateral=Math.min(left,right)>=.6;
   const both = bilateral?eL.map((v, i) => (v + eR[i]) / 2):left>=right?eL:eR;
 
   if (type === 'pullup') {
-    const reps = countReps(both, { fps, minGapMs: 700 });
+    const reps = countReps(both, { frames:pre.frames, minGapMs: 700 });
+    if (!reps.count || reps.hi-reps.lo<20) return partial('未检测到完整的拉起和下放','正面或背面拍摄，手腕和肘部保持可见。');
     const sway = stdev(pre.hipX) * 100;
     const lr = Math.abs(
       percentile(eL, 0.95) - percentile(eR, 0.95),
@@ -416,6 +438,8 @@ function analyzeReps(pre, angles, type, fps = 30) {
         '上下速度越均匀，控制越好', '≤ 25%'),
     ];
     metrics[0].info = true;
+    if (!bilateral) return partial('屈伸 '+reps.count+' 次 · 单侧手臂可见','正面或背面拍摄，双臂同时入镜再比较左右。',
+      metrics.filter(m=>m.key!=='sym'));
     return {
       metrics,
       score: scoreOf(metrics),
@@ -433,7 +457,7 @@ function analyzeReps(pre, angles, type, fps = 30) {
   }
 
   // 俯卧撑
-  const reps = countReps(both, { fps, minGapMs: 500 });
+  const reps = countReps(both, { frames:pre.frames, minGapMs: 500 });
   // 身体是否成一条线：髋部相对「肩—踝连线」的下沉量
   let sag = 0;
   const sags = [];
@@ -464,8 +488,8 @@ function analyzeReps(pre, angles, type, fps = 30) {
   ];
   metrics[0].info = true;
   const ankles=Math.max(coverage([27]),coverage([28]))>=.6;
-  const partial=!ankles||!bilateral||!reps.count;
-  if(partial){
+  if (!reps.count || reps.hi-reps.lo<20) return partial('未找到完整的屈肘和撑起','侧面拍到肩肘腕和脚踝的完整动作。');
+  if(!ankles||!bilateral){
     return {valid:false,metrics:metrics.filter(m=>(m.key!=='sym'||bilateral)&&(m.key!=='line'||ankles)),score:NaN,
       summary:'屈伸 '+reps.count+' 次 · '+(!ankles?'脚踝未完整入镜':!bilateral?'单侧手臂可见':'未完成完整动作'),
       cause:'保持肩、肘、腕和脚踝入镜。'};
@@ -541,13 +565,39 @@ export function analyzeTest(frames, { type, view, heightCm = 172 }) {
 
   const base = { type, name: def.name, view, createdAt: Date.now(), frames: pre.loc.length };
   let body;
-  if (type === 'posture') body = analyzePosture(pre, angles);
-  else if (type === 'squat') body = analyzeSquat(pre, angles);
+  const torsoVisible = [11,12,23,24];
+  const limbVisible = ['balance','squat','calf'].includes(type) ? [25,26,27,28] : [];
+  const usable=frames.filter(({lm})=>[...torsoVisible,...limbVisible].every(k=>
+    lm[k].v>.30 && Number.isFinite(lm[k].x+lm[k].y))).length;
+  if (usable<frames.length*.6) body=partial('动作关键点被遮挡','保持肩、髋和动作关节完整入镜。');
+  else if (type==='posture' && (frames.at(-1).t-frames[0].t<1800 ||
+      frames.filter(({lm})=>lm[0].v>.3 && (lm[27].v>.3 || lm[28].v>.3)).length<.6*frames.length ||
+      stdev(pre.hipY)>.05 || stdev(pre.hipX)>.06 || median(trunkHorizSeries(pre))<60))
+    body=partial('未检测到稳定站姿','侧面自然站立，头部和脚踝都要入镜。');
+  else if (type === 'posture') body = analyzePosture(pre, angles);
+  else if (type === 'squat') {
+    if (detectView(pre).view!=='frontal') {
+      const side=motion(frames,moves.find(m=>m.id==='airSquat'));
+      return {...base,...partial('侧面或斜向画面 · '+(side.valid?'识别到 '+side.reps.length+' 次屈伸':'查看膝角曲线'),
+        '此机位可以查看膝关节屈伸。测徒手深蹲可直接切换动作，比较膝内扣需正面拍摄。',side.metrics),
+        chart:side.chart,level:'warn',levelText:'侧面分析',suggestion:'airSquat'};
+    }
+    const overhead=frames.filter(({lm})=>[15,16].every(i=>lm[i].v>.3 && lm[i].y<lm[i-4].y)).length;
+    if (overhead < .5*frames.length) body=partial('双手未持续在肩部上方','过头深蹲请保持双手上举，全身正对镜头。');
+    else body = analyzeSquat(pre, angles);
+  }
   else if (type === 'balance') body = analyzeBalance(pre, angles);
   else if (type === 'calf') body = analyzeCalf(pre, angles);
-  else body = analyzeReps(pre, angles, type, pre.fps || 30);
+  else body = analyzeReps(pre, angles, type);
 
   // 等级不能只看总分：只要有一项明显异常，就不该给「状态良好」
+  // A single repetition has no between-rep variability. Omit undefined
+  // observations rather than inadvertently scoring them as faults.
+  body.metrics=body.metrics.filter(m=>m.key!=='tempo' || Number.isFinite(m.value));
+  if (body.valid!==false) {
+    if (body.metrics.some(m=>!Number.isFinite(m.value))) body=partial('部分关节没有有效读数','调整取景范围，保持动作关节可见。',body.metrics.filter(m=>Number.isFinite(m.value)));
+    else body.score=scoreOf(body.metrics);
+  }
   if(body.valid===false)return {...base,chart:buildTestChart(type,pre,angles),...body,level:'warn',levelText:'局部分析'};
   const graded = body.metrics.filter((m) => !m.info);
   const bads = graded.filter((m) => m.level === 'bad').length;

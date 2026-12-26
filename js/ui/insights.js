@@ -353,7 +353,7 @@ export function testView(body, records, plot) {
             ['hipExtensionTO', '离地髋角', '°'],
             ['asymPct', '双侧差异', '%'],
             ['strideLenM', '估计步幅', 'm'],
-            ['speedMs', '估计速度', 'm/s'],
+            ['speedMs', '速度记录', 'm/s'],
           ])
             add(title, unit, r, m[key]);
           if (Number.isFinite(m.dutyFactor)) add('支撑期占比', '%', r, m.dutyFactor * 100);

@@ -52,11 +52,12 @@ export function hydrate(rec) {
       })),
     }));
     if (frames.length < 15) return null;
-    const norm = smoothFrames(normalizeFrames(frames)).frames;
+    const trackLegs = ['video','camera'].includes(rec.source) && (!rec.result || rec.result.quality?.algorithm==='gait-pts-2');
+    const norm = smoothFrames(normalizeFrames(frames),{trackLegs,aspect:rec.aspect}).frames;
     const result = rec.result || analyzeSession(metricFrames(norm,rec.aspect), {
       view: rec.view || 'sagittal',
       heightCm: rec.height || 172,
-      source: 'history',
+      source: 'history', videoClock:trackLegs, beltKmh:rec.beltKmh,
       label: rec.label || '',
       fps: rec.fps || 30,
       smooth: false,

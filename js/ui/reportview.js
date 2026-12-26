@@ -1,5 +1,6 @@
 // 普氏报告：面向普通用户的结果呈现
 import { REFERENCE, bandScore } from '../core/kinematics.js';
+import { scanText } from './videoReview.js';
 import { lineChart } from './charts.js';
 
 const f = (v, d = 0) => (Number.isFinite(v) ? v.toFixed(d) : '—');
@@ -75,7 +76,7 @@ export function jointStates(run) {
       : '两侧节奏接近，负荷分布比较均匀。',
   });
 
-  return out;
+  return out.filter(item=>item.value!=='—');
 }
 
 export function plainRisks(run) {
@@ -138,7 +139,7 @@ export function overallLine(score) {
 /** 左右腿逐项对照：这些指标同源同误差，差值是相对指标，比绝对值更可信 */
 function perSideRows(run) {
   const ps = run && run.perSide ? run.perSide : null;
-  if (!ps || !ps.left || !ps.right) return [];
+  if (run?.quality?.sideUncertain || !ps || !ps.left || !ps.right) return [];
   const frontal = run.view === 'frontal';
   const defs = frontal
     ? [
@@ -204,7 +205,7 @@ export function reportHTML(ctx) {
   const testList = Object.values(tests || {});
   const sides = has ? perSideRows(run) : [];
   const q = run ? run.quality : null;
-  const kneeCurve = has && run.view !== 'frontal' && run.series && run.series.kneeFlex
+  const kneeCurve = has && !q?.sideUncertain && run.view !== 'frontal' && run.series && run.series.kneeFlex
     ? lineChart({
       width: Math.max(280, Math.round(ctx.chartWidth || 620)),
       height: 176,
@@ -224,25 +225,27 @@ export function reportHTML(ctx) {
       !Number.isFinite(m.footStrikeAngle)?'需要侧面视频':m.footStrikeAngle > 18 ? '冲击来得直接，建议往中间调' : '冲击分散得比较好'],
     ['步频', `${f(m.cadence, 0)} 步/分`, m.cadence < 160 ? '偏低，步子偏大' : m.cadence > 185 ? '偏高，步子偏碎' : '在合理区间'],
     ['身体起伏', `${f(m.vertOscCm, 1)} cm`, m.vertOscCm > 10 ? '上下跳得有点多，浪费体力' : '起伏控制得不错'],
-    ['左右差异', `${f(m.asymPct, 1)}%`, m.asymPct > 10 ? '两侧不太一样' : '两侧比较一致'],
+    ...(Number.isFinite(m.asymPct) ? [['左右差异', `${f(m.asymPct, 1)}%`, m.asymPct > 10 ? '两侧不太一样' : '两侧比较一致']] : []),
+    ...(q.speedSource==='belt' ? [['跑台输入', `${f(m.speedMs*3.6,1)} km/h`, '同侧步幅估算 '+f(m.strideLenM,2)+' m']] : []),
   ] : [];
 
   return `
   <div class="report" id="report-print">
     <div class="report-title">${has ? '跑步姿态与关节负荷报告' : '运动状态报告'}</div>
-    <div class="report-meta">${dateStr} · 身高 ${height} cm · ${has ? `${viewLabel(run)} · ${run.quality.cycles} 个完整步态周期` : '暂无跑步数据'}${demoTag}</div>
+    <div class="report-meta">${dateStr} · 身高 ${height} cm · ${has ? `${viewLabel(run)} · ${run.quality.cycles} 个完整步态周期` : '动作测试'}${demoTag}</div>
 
+    ${scanText(q?.capture)?`<p class="cmp-note">${scanText(q.capture)}<br>触地时间为画面估算，平均每帧约 ${f(1000/q.capture.fps)} 毫秒。</p>`:''}
+    ${q?.sideUncertain?'<p class="cmp-note">双侧独立周期不足或左右标记不稳定，本段不比较左右腿。</p>':''}
     <div class="lead">${has?overallLine(score):'动作测试共 '+testList.length+' 项'}</div>
 
-    <h3>关键关节状态</h3>
-    ${has ? `<div class="joint-grid">
+    ${has ? `<h3>关键关节状态</h3><div class="joint-grid">
       ${states.map((s) => `
         <div class="joint ${s.level}">
           <div class="n"><span>${s.name}</span><span>${lvText(s.level === 'good' ? 90 : s.level === 'warn' ? 70 : 50)}</span></div>
           <div class="v">${s.value}<small> ${s.sub}</small></div>
           <div class="d">${s.desc}</div>
         </div>`).join('')}
-    </div>` : `<p>先完成一次跑步分析，这里会显示膝、髋、踝的对位状态。</p>`}
+    </div>` : ''}
 
     ${has ? `<h3>姿态表现</h3>
     <div class="joint-grid">
@@ -291,6 +294,7 @@ export function reportHTML(ctx) {
           <div class="advice">
             <div class="h"><b>${t.name}</b><em>${t.score.toFixed(0)} 分 · ${t.levelText}</em></div>
             <p>${t.summary}</p>
+            ${scanText(t.capture)?`<p class="cmp-note">${scanText(t.capture)}</p>`:''}
           </div>
           ${t.metrics && t.metrics.length ? `
           <table class="cmp metric-table">
@@ -309,8 +313,7 @@ export function reportHTML(ctx) {
 
     ${compareBlock(ctx.prev, run)}
 
-    <h3>建议节奏</h3>
-    <p>先改一到两件事，别同时改步频和落地方式——不然不知道是哪一项起了作用。周跑量增幅控制在 10% 以内，两周后用同样的机位、同样的速度再拍一次对比。</p>
+    ${has?'<h3>复测</h3><p>保持相同机位和跑速，每次调整一个动作细节。</p>':''}
 
     ${q ? `<p class="cmp-note" style="margin-top:14px">
       数据可信度：${q.frames} 帧 · 完整周期 ${q.cycles} 个 · 全身可见率 ${Math.round(q.coverage * 100)}%${q.jumpRate > 0.003 ? ` · 修正跳变 ${(q.jumpRate * 100).toFixed(1)}%` : ''}。
@@ -333,23 +336,26 @@ export function reportHTML(ctx) {
 export function reportMarkdown(ctx) {
   const { run, tests, height, dateStr } = ctx;
   const L = [];
-  L.push('# '+(run?.source==='demo'?'示例数据 · ':'')+'跑步姿态与关节负荷报告');
+  L.push(run?'# '+(run.source==='demo'?'示例数据 · ':'')+'跑步姿态与关节负荷报告':'# 动作测试报告');
   L.push('');
   L.push(`- 日期：${dateStr}`);
   L.push(`- 身高：${height} cm`);
   if (run) L.push(`- 视角：${viewLabel(run)}${run.quality.oblique ? '（已做投影校正）' : ''}`);
   L.push('');
-  L.push(`> ${overallLine(run ? run.score : NaN)}`);
+  if(run) L.push(`> ${overallLine(run.score)}`);
   L.push('');
-  L.push('## 关键关节状态');
+  if(run) L.push('## 关键关节状态');
   jointStates(run).forEach((s) => L.push(`- ${s.name}（${s.value}，${lvText(s.level === 'good' ? 90 : s.level === 'warn' ? 70 : 50)}）：${s.desc}`));
   L.push('');
   if (run) {
     const m = run.metrics;
     L.push('## 关键数据');
+    if (scanText(run.quality?.capture)) L.push('- '+scanText(run.quality.capture));
+    if (run.quality?.sideUncertain) L.push('- 双侧独立周期不足或左右标记不稳定，本段不比较左右腿。');
+    if (run.quality?.speedSource==='belt') L.push('- 跑台输入 '+f(m.speedMs*3.6,1)+' km/h，同侧步幅估算 '+f(m.strideLenM,2)+' m');
     L.push(`- 步频 ${f(m.cadence, 0)} 步/分，触地 ${f(m.contactTimeMs, 0)} ms`);
     L.push(`- 落地前置 ${f(m.overstridePct, 1)}% 腿长，落地膝角 ${f(m.kneeFlexTD, 1)}°，足部倾角 ${f(m.footStrikeAngle, 1)}°`);
-    L.push(`- 垂直起伏 ${f(m.vertOscCm, 1)} cm，左右差异 ${f(m.asymPct, 1)}%`);
+    L.push(`- 垂直起伏 ${f(m.vertOscCm, 1)} cm`+(Number.isFinite(m.asymPct)?'，左右差异 '+f(m.asymPct, 1)+'%':''));
     L.push(`- 负荷指数：膝 ${f(run.load.kli, 0)} / 髌股 ${f(run.load.pfi, 0)} / 冲击 ${f(run.load.imp, 0)}（100 为参考值）`);
     L.push('');
   }
@@ -393,6 +399,7 @@ export function reportMarkdown(ctx) {
     testList.forEach((t) => {
       L.push(`### ${t.name}（${t.score.toFixed(0)} 分 · ${t.levelText}）`);
       L.push(t.summary);
+      if (scanText(t.capture)) L.push('- '+scanText(t.capture));
       if (t.metrics && t.metrics.length) {
         L.push('');
         L.push('| 指标 | 本次 | 参考 | 评价 |');
