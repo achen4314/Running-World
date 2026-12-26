@@ -6,6 +6,7 @@ import { TESTS, analyzeTest } from '../js/core/tests.js';
 import { TEST_DEMOS } from '../js/core/demoTest.js';
 import { normalizeFrames } from '../js/core/landmarks.js';
 import { pack } from '../js/io/archive.js';
+import { warmCameraTrack } from '../js/io/cameraLane.js';
 for (const d of catalog)
   test('动作库 ' + d.name, () => {
     assert.equal(findMove(d.id), d);
@@ -168,4 +169,31 @@ test('不可用没有对应采样的时刻确认圆片，即使间隔合格', ()
   gate.finish();
   assert.ok(gate.broken);
   assert.equal(gate.points.length, 1);
+});
+
+test('相机启动的缓冲帧不计入测量，须连续出现三次稳定间隔', async () => {
+  const timeline = [[0,0],[172,1],[206,14],[239,25],[272,40],[372,60],[405,80],[438,120],[471,145],[504,180]];
+  const closed = [];
+  let clock = 0;
+  const reader = { read: async () => {
+    const [t, arrival] = timeline.shift();
+    clock = arrival;
+    return { value:{ timestamp: t * 1000, displayWidth:900, displayHeight:600, close:()=>closed.push(t) } };
+  } };
+  assert.equal(await warmCameraTrack(reader, 1.5, () => true, () => clock), true);
+  assert.deepEqual(closed,[0,172,206,239,272,372,405,438,471]);
+  assert.deepEqual(timeline, [[504,180]]);
+});
+test('取景方向变化、无效时间戳和取消时释放画面，回退不混用时钟', async () => {
+  for (const problem of ['aspect','clock','cancel']) {
+    let active = true, closed = 0;
+    const reader = { read:async () => {
+      if (problem === 'cancel') active = false;
+      return { value:{ timestamp: problem === 'clock' ? NaN : 3000,
+        displayWidth:900, displayHeight:problem === 'aspect' ? 400 : 600, close:()=>closed++ } };
+    } };
+    assert.equal(await warmCameraTrack(reader, 1.5, () => active), false);
+    assert.equal(closed, 1);
+  }
+  assert.equal(await warmCameraTrack({read:async () => ({ done:true })}, 1.5, () => true), false);
 });

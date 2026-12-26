@@ -1,3 +1,4 @@
+import { comparisonIssue } from '../core/comparison.js';
 // 普氏报告：面向普通用户的结果呈现
 import { REFERENCE, bandScore } from '../core/kinematics.js';
 import { scanText, supportSummary } from './videoReview.js';
@@ -97,6 +98,7 @@ export function plainCauses(run) {
   if (!run)return [];
   const out=[];
   const q=run.quality||{};
+  if(q.limited)out.push('本段样本有限，参考分不计入进退比较。');
   if(q.oblique)out.push('斜拍会改变关节投影，复测时保持相同机位。');
   if(q.contactTiming)out.push('触地和离地按相邻画面的中点估算。帧间范围只反映时间采样，关节点偏差也会影响结果。');
   if(q.sideUncertain)out.push('双腿交叉或单侧样本较少时，先看整体步频与支撑过程。');
@@ -162,7 +164,7 @@ function perSideRows(run) {
 }
 
 function compareBlock(prev, run) {
-  if (!prev || !run) return '';
+  if (!prev || !run || comparisonIssue(prev, run)) return '';
   const rows = [
     ['跑姿评分', prev.score, run.score, 0, 'higher'],
     ['膝负荷指数', prev.kli, run.load.kli, 0, 'lower'],
@@ -171,7 +173,7 @@ function compareBlock(prev, run) {
   ].filter(([, a, b]) => Number.isFinite(a) && Number.isFinite(b));
   if (!rows.length) return '';
   const when = new Date(prev.at).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
-  return `<h3>和上次比（${when}）</h3>
+  return `<h3>和上次可比记录对照（${when}）</h3>
     <table class="cmp">
       <thead><tr><th>项目</th><th>上次</th><th>这次</th><th>变化</th></tr></thead>
       <tbody>
@@ -368,8 +370,8 @@ export function reportMarkdown(ctx) {
     sides.forEach((r) => L.push(`| ${r.label} | ${f(r.left, r.d)} ${r.unit} | ${f(r.right, r.d)} ${r.unit} | ${r.diff > 0 ? '+' : ''}${f(r.diff, r.d)} |`));
     L.push('');
   }
-  if (ctx.prev && run) {
-    L.push('## 和上次比');
+  if (ctx.prev && run && !comparisonIssue(ctx.prev, run)) {
+    L.push('## 和上次可比记录对照');
     L.push(`- 评分 ${f(ctx.prev.score, 0)} → ${f(run.score, 0)}`);
     L.push(`- 膝负荷 ${f(ctx.prev.kli, 0)} → ${f(run.load.kli, 0)}`);
     L.push(`- 步频 ${f(ctx.prev.cadence, 0)} → ${f(run.metrics.cadence, 0)}`);

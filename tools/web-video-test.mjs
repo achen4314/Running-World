@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { comparisonIssue, matchedRuns } from '../js/core/comparison.js';
+import { baseline } from '../js/core/journey.js';
+import { explain } from '../js/core/training.js';
+import { diffBlock } from '../js/ui/compare.js';
 import { cachedAsset,resources,matches,bounded,asset,assetSession,group,installModelPack } from '../js/io/modelAssets.js';
 import { interval,makeSchedule,trackClock } from '../js/io/mediaFrames.js';
 import { candidates,newTrack,stampPose } from '../js/io/poseTrack.js';
@@ -472,4 +476,68 @@ test('camera and measured video agree on support bounds, printed report and sour
     }
   }
   assert.deepEqual(runs[0].quality.contactTiming,runs[1].quality.contactTiming);
+});
+
+function comparisonFixture(at, score, quality = {}) {
+  const view = 'sagittal';
+  return { id: 'row' + at, kind: 'run', source: 'video', at, view, score, cadence: 180,
+    result: { score, view, load: { kli: 75 }, metrics: { cadence: 180 },
+      quality: { sufficient: true, algorithm: 'gait-pts-3', capture: { model: 'full' }, ...quality } } };
+}
+
+for (const [reason, change] of [
+  ['样本有限', row => { row.result.quality.limited = true; }],
+  ['样本有限', row => { row.result.quality.sideUncertain = true; }],
+  ['计算版本', row => { row.result.quality.algorithm = 'gait-pts-2'; }],
+  ['机位不同', row => { row.result.view = row.view = 'frontal'; }],
+  ['左右触地', row => { row.result.quality.contactSidesResolved = false; }],
+  ['识别模型', row => { row.result.quality.capture.model = 'lite'; }],
+  ['只有一段', row => { row.beltKmh = 12; }],
+  ['有效周期不足', row => { row.result.quality.sufficient = false; }],
+]) {
+  test('跑姿记录保留原值但不判断进退 · ' + reason, () => {
+    const a = comparisonFixture(100, 36), b = comparisonFixture(200, 65);
+    change(b);
+    const original = structuredClone([a,b]);
+    assert.match(comparisonIssue(a,b), new RegExp(reason));
+    assert.equal(baseline([b,a],b), undefined);
+    const table = diffBlock(a,b);
+    assert.match(table, /保留两次测量值/);
+    assert.ok(table.includes('36') && table.includes('65'));
+    assert.doesNotMatch(table, /\+29|num (up|down)|更省力|退步/);
+    assert.doesNotMatch(explain('评分',[b,a],[],[]), /增加 29/);
+    assert.deepEqual([a,b], original);
+  });
+}
+
+test('只对比相同跑速、相同识别模型的可用记录，不混用旧版本或受限样本', () => {
+  const a = comparisonFixture(100, 65), b = comparisonFixture(200, 90), c = comparisonFixture(300, 67);
+  a.beltKmh = c.beltKmh = 12; b.beltKmh = 12.5;
+  assert.equal(baseline([a,b,c],c),a);
+  assert.match(comparisonIssue(a,b),/跑台速度不同/);
+  assert.deepEqual(matchedRuns([c,b,a]),[c,a]);
+  assert.deepEqual(matchedRuns([c,b,a],'cadence'),[c,a]);
+  a.result.quality.capture.model = 'simd';
+  c.result.quality.capture.model = 'scalar';
+  assert.equal(comparisonIssue(a,c),'');
+  assert.match(explain('评分',[c,b,a],[],[]),/增加 2\.0/);
+  assert.match(diffBlock(a,c),/\+2/);
+  b.result.quality.limited=true;
+  assert.deepEqual(matchedRuns([b,c,a]),[c,a]);
+  assert.deepEqual(matchedRuns([b]),[]);
+});
+
+test('回看报告、文字导出与并排比较同步隐藏不可靠分差', () => {
+  const run=analyzeSession(normalizeFrames(synthesizeGait().frames),{source:'video',view:'sagittal'});
+  const prev={at:100,view:run.view,result:structuredClone(run),score:run.score-6,cadence:172};
+  const ctx={run,prev,tests:{},height:172,dateStr:'test'};
+  assert.ok(run.quality.sufficient && !run.quality.limited);
+  for(const render of [reportHTML,reportMarkdown]) assert.match(render(ctx),/上次可比记录/);
+  run.quality.limited=true;
+  for(const render of [reportHTML,reportMarkdown]) {
+    const out=render(ctx);
+    assert.doesNotMatch(out,/上次可比记录/);
+    assert.match(out,/样本有限/);
+  }
+  assert.equal(comparisonIssue({view:'sagittal'},{view:'sagittal'}),'旧记录缺少计算版本');
 });

@@ -40,3 +40,27 @@ export function cameraLane(model) {
     },
   };
 }
+
+// A freshly connected track can emit a previously buffered preview frame.
+// Wait for three consecutive camera intervals before the recording starts.
+// These probe frames never enter the movement or velocity calculation.
+export async function warmCameraTrack(reader, aspect, active, now = () => performance.now()) {
+  let previous, count = 0;
+  const began = now();
+  while (active()) {
+    const { value, done } = await reader.read();
+    if (done || !value) return false;
+    try {
+      if (!active() || !Number.isFinite(value.timestamp) ||
+          value.displayWidth / value.displayHeight !== aspect) return false;
+      const ms = value.timestamp / 1000;
+      const dt = ms - previous;
+      previous = ms;
+      count = dt > 0 && dt <= 75 ? count + 1 : 0;
+      if (count >= 3 && now() - began >= 60) return true;
+    } finally {
+      value.close();
+    }
+  }
+  return false;
+}

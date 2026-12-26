@@ -1,3 +1,4 @@
+import { comparisonIssue } from './comparison.js';
 import { budget } from './budget.js';
 import { localDay, schedule, findMove, templates, recommend } from './training.js';
 import { validate } from './lab-data.js';
@@ -131,6 +132,7 @@ export function baseline(records, row) {
         r.at < row.at &&
         r.view === row.view &&
         (r.kind === 'test') === (row.kind === 'test') &&
+        (row.kind === 'test' || !comparisonIssue(r, row)) &&
         r.type === row.type &&
         (r.weight ?? null) === (row.weight ?? null) &&
         (!row.speeds?.length || (row.weight > 0 && r.speeds?.length)),
