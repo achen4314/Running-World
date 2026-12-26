@@ -1,4 +1,4 @@
-export { loadPoseKit, preloadPoseKit, observePoseKit, poseKitState } from './poseEngine.js';
+export { loadPoseKit, loadVideoKit, preloadPoseKit, observePoseKit, poseKitState } from './poseEngine.js';
 
 /** 浏览器支持的无声回放格式 */
 export function pickMime() {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { cachedAsset,resources,matches,bounded,asset,assetSession } from '../js/io/modelAssets.js';
+import { cachedAsset,resources,matches,bounded,asset,assetSession,group,installModelPack } from '../js/io/modelAssets.js';
 import { interval,makeSchedule,trackClock } from '../js/io/mediaFrames.js';
 import { candidates,newTrack,stampPose } from '../js/io/poseTrack.js';
 import { continuousLegs,normalizeFrames } from '../js/core/landmarks.js';
@@ -272,4 +272,73 @@ test('optional FFmpeg module takes bounded local reads and rejects empty or non-
   },720),/无法打开轨道/);
   assert.ok(calls.length>0&&calls.every(([p,s])=>p>=0&&s>0&&p+s<=2000));
   await assert.rejects(openReader(payload,0,()=>assert.fail(),720),/无法打开轨道/);
+});
+
+test('first-use connection serializes large resources and keeps fallback progress monotone',async()=>{
+  let active=0,peak=0;
+  const order=[],events=[];
+  const take=async(key,notify)=>{
+    if(resources[key][1]>512*1024){
+      order.push(key);peak=Math.max(++active,peak);
+      notify(1024);notify(512);
+      await new Promise(ok=>setTimeout(ok,3));
+      active--;
+    }
+    return {bytes:key,cached:true};
+  };
+  const r=await group(['wasm','glue','bundle','full'],n=>events.push(n),take);
+  assert.equal(peak,1);
+  assert.deepEqual(order,['wasm','full']);
+  assert.equal(events.at(-1),1);
+  assert.ok(events.every((n,i)=>n>=0&&n<=1&&(!i || n>=events[i-1])));
+  assert.equal(r.cached && r.offline,true);
+  assert.equal(r.bytes.full,'full');
+  const attempted=[];
+  await assert.rejects(group(['wasm','glue','bundle','lite'],()=>{},async key=>{
+    attempted.push(key);
+    if(key==='wasm')throw Error('disconnected');
+    return {bytes:key};
+  }),/disconnected/);
+  assert.equal(attempted.includes('lite'),false);
+});
+
+test('unsafe, incomplete and tampered offline packs never install unverified bytes',async t=>{
+  const old=globalThis.caches;
+  t.after(()=>{if(old)globalThis.caches=old;else delete globalThis.caches;});
+  let writes=0;
+  globalThis.caches={open:async()=>({put:async()=>{writes++;}})};
+  const {deflateRawSync}=await import('node:zlib');
+  // Model-like directory with a corrupt first entry. The directory lists
+  // the true sizes, so the SHA and expanded size checks both get exercised.
+  function pack({extra=0,dup=false,omit=false}={}){
+    const keys=Object.keys(resources);
+    if(dup)keys.push(keys[0]);
+    if(omit)keys.shift();
+    const payload=deflateRawSync(Buffer.alloc(resources.bundle[1]+extra));
+    const header=Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50,0);
+    header.writeUInt16LE(8,8);
+    const dir=Buffer.concat(keys.map(key=>{
+      const name=Buffer.from('Running-World-gh-pages/vendor/'+resources[key][0]);
+      const head=Buffer.alloc(46);
+      head.writeUInt32LE(0x02014b50,0);
+      head.writeUInt16LE(8,10);
+      head.writeUInt32LE(payload.length,20);
+      head.writeUInt32LE(resources[key][1],24);
+      head.writeUInt16LE(name.length,28);
+      return Buffer.concat([head,name]);
+    }));
+    const end=Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50);
+    end.writeUInt16LE(keys.length,8);
+    end.writeUInt16LE(keys.length,10);
+    end.writeUInt32LE(dir.length,12);
+    end.writeUInt32LE(header.length+payload.length,16);
+    return new Blob([header,payload,dir,end]);
+  }
+  for(const input of [pack(),pack({dup:true}),pack({omit:true}),pack({extra:8192}),
+    pack().slice(0,-5),new Blob([]),{size:200*1024*1024}]) {
+    await assert.rejects(installModelPack(input),/请选择完整/);
+  }
+  assert.equal(writes,0);
 });

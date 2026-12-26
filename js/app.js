@@ -1398,7 +1398,7 @@ async function importVideo(file, where, crop, reuse=null) {
       off=mod.observePoseKit(({loading,phase,pct})=>{
         if(loading) update(phase, pct+'% · 准备完成后自动继续',pct/100);
       });
-      const kit=await mod.loadPoseKit(null,signal);
+      const kit=await mod.loadVideoKit(signal,phase=>update(phase,'原片已保留，连接后自动继续',0));
       if (!current()) return;
       update('读取视频','正在解码首帧',0);
       let phase='逐帧分析';
@@ -1488,7 +1488,9 @@ async function importVideo(file, where, crop, reuse=null) {
     } else if (current()) {
       const message=err.code==='MEDIA_OPEN_FAILED' || err.code==='MODEL_UNAVAILABLE' || err.code==='INFERENCE_FAILED' ||
           /画面|时长|文件为空|帧率/.test(err.message) ? err.message : '视频处理被中断，原片仍在，可直接重试';
-      showIssue(panel,message,{retry,replace,previous});
+      const restore=err.code==='MODEL_UNAVAILABLE' && err.retryable && ("caches" in globalThis)
+        ? (button,status)=>chooseModelPack(button,status,()=>{if(current() && !abortCtl)retry();}) : null;
+      showIssue(panel,message,{retry,replace,previous,restore});
     }
   } finally {
     off?.();
@@ -2393,6 +2395,29 @@ $('#sheet-close').addEventListener('click', ()=>{stopStream();closeSheet();});
 $('#sheet-mask').addEventListener('click', ()=>{stopStream();closeSheet();});
 
 // ---------------------------------------------------------------- 模型状态
+// The optional rescue ZIP is read locally. It contains no training data.
+function chooseModelPack(button,status,done) {
+  const input=document.createElement('input');
+  input.type='file';
+  input.accept='.zip,application/zip';
+  input.onchange=async()=>{
+    const file=input.files[0];
+    if(!file)return;
+    button.disabled=true;
+    status.textContent='正在校验离线资源…';
+    try {
+      const {installModelPack}=await import('./io/modelAssets.js');
+      await installModelPack(file,p=>{status.textContent='正在校验并保存 · '+p+'%';});
+      status.textContent='识别和兼容解码资源均已校验并缓存。';
+      if(button.isConnected)done();
+    }catch(e){
+      status.textContent=/^(请选择完整|浏览器无法保存|请用 HTTPS)/.test(e.message)
+        ?e.message:'无法读取离线包，请检查 ZIP 是否完整或更新浏览器。';
+    }finally{button.disabled=false;}
+  };
+  input.click();
+}
+
 function trackModel() {
   // The offline shell is optional. Let first-use models and the media parser
   // get the connection before the service worker fetches the rest of the app.
@@ -2405,6 +2430,10 @@ function trackModel() {
   $('#offline').textContent='识别资源准备后将缓存离线页面。';
   const prepare=$('#cache-models');
   const summary=$('#cache-result');
+  const restore=$('#import-models');
+  restore.onclick=()=>chooseModelPack(restore,summary,()=>{
+    import('./io/poseSource.js').then(m=>m.preloadPoseKit()).catch(()=>{});
+  });
   prepare.onclick=async()=>{
     prepare.disabled=true;
     summary.textContent='正在检查本机资源…';
@@ -2423,7 +2452,8 @@ function trackModel() {
       clearTimeout(timer);
       chip.hidden=st.phase==='idle' || !!st.error;
       chip.classList.toggle('ready',st.ready);
-      if(st.ready || st.error) setupOffline();
+      if(st.ready) setupOffline();
+      else if(st.error) timer=setTimeout(setupOffline,8000);
       if(st.ready) {
         txt.textContent='本机识别已就绪';
         timer=setTimeout(()=>{chip.hidden=true;},3600);
@@ -2431,7 +2461,7 @@ function trackModel() {
       const status=$('#offline-vision');
       if(status) status.textContent=st.offline?'当前识别引擎已缓存':st.ready?'本次可直接分析':'选片后自动准备识别';
     });
-    window.addEventListener('online',()=>{ if(mod.poseKitState.error) mod.preloadPoseKit(); });
+    window.addEventListener('online',()=>{ if(!abortCtl && mod.poseKitState.error) mod.preloadPoseKit(); });
     mod.preloadPoseKit();
   }).catch(()=>{chip.hidden=true;setupOffline();});
 }

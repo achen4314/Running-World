@@ -24,7 +24,7 @@ async function offlineOrigin() {
     });
   });
   await new Promise((ok,fail)=>srv.once('error',fail).listen(0,'127.0.0.1',ok));
-  base='http://127.0.0.1:'+srv.address().port+'/Running-World/?v=422';
+  base='http://127.0.0.1:'+srv.address().port+'/Running-World/?v=423';
   return ()=>{if(srv.listening){srv.close();srv.closeAllConnections();}};
 }
 async function rows() {
