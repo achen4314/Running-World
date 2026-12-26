@@ -1,4 +1,5 @@
 // Canvas 骨骼渲染器
+import {drawOriented,turnOf} from '../core/orientation.js';
 import { drawCoach } from './coach.js';
 import { EDGES, LM } from '../core/landmarks.js';
 
@@ -83,12 +84,13 @@ export function createRenderer(canvas) {
     if (opts.video && (opts.video.videoWidth ?? opts.video.width)) {
       const vw = opts.video.videoWidth ?? opts.video.width;
       const vh = opts.video.videoHeight ?? opts.video.height;
-      const s = Math.min(w / vw, h / vh);
-      const dw = vw * s;
-      const dh = vh * s;
+      const turn=turnOf(opts.turn);
+      const width=turn%2?vh:vw, height=turn%2?vw:vh;
+      const s=Math.min(w/width,h/height);
+      const dw=width*s,dh=height*s;
       const dx = (w - dw) / 2;
       const dy = (h - dh) / 2;
-      ctx.drawImage(opts.video, dx, dy, dw, dh);
+      drawOriented(ctx,opts.video,dx,dy,dw,dh,turn);
       map = (p) => ({ x: dx + p.x * dw, y: dy + p.y * dh });
     } else if (opts.fit) {
       const { x0, y0, x1, y1 } = opts.fit;

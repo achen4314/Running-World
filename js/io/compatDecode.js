@@ -81,7 +81,7 @@ export async function decodeCompatible(file,options,visit) {
     const scaled=surface(src.w,src.h,options);
     const start=Math.max(0,Number(options.startSec)||0), stopAt=start+(options.maxSeconds??Infinity);
     const info={
-      start, total:src.duration, end:Math.min(stopAt,src.duration), aspect:src.w/src.h,
+      start, total:src.duration, end:Math.min(stopAt,src.duration), aspect:scaled.aspect,
       decoder:'compat', ptsOrigin:src.origin, decoded:0,
     };
     info.duration=info.end-start;

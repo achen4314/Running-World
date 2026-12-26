@@ -9,6 +9,7 @@ import {localReplay} from './ui/localReplay.js';
 import {reviewPlate} from './ui/plateReview.js';
 import {athlete} from './ui/athlete.js';
 import {capture,speedText} from './ui/capture.js';
+import {runningTurn,standingTurn,turnOf,turnedAspect,turnedBox} from './core/orientation.js';
 import {metricFrames} from './core/capture.js';
 import {routes,leave,showStudio,readState} from './ui/trainer.js';
 import {findMove} from './core/training.js';
@@ -422,7 +423,7 @@ function applyStageAspect(where, video) {
   if (!stage) return;
   const width=video?.videoWidth ?? video?.width, height=video?.videoHeight ?? video?.height;
   if (width && height) {
-    const r = width / height;
+    const r = turnedAspect(width/height,S[where].capture?.turn);
     stage.style.aspectRatio = String(Math.min(16 / 9, Math.max(0.6, r)));
   } else {
     stage.style.aspectRatio = '';
@@ -658,8 +659,8 @@ function drawRun() {
 
   r.lastMap = runRenderer.draw(fr, {
     coach:r.source==='demo'?{frames:r.frames,ms:r.tMs,front:!sag}:null,
-    video: picture,
-    fit: r.fit,
+    video:picture,turn:r.capture?.turn,
+    fit:r.fit,
     groundY: r.pre ? Math.max(r.pre.ground.left, r.pre.ground.right) + 0.012 : null,
     angles,
     arcs: angles,
@@ -1363,14 +1364,30 @@ $('#file-video').addEventListener('change', (event) => {
   importVideo(file, forTest?'test':'run', null);
 });
 
-async function importVideo(file, where, crop, reuse=null) {
+// A correction is accepted only after a new pass over the original pixels.
+// Do not turn a horizontal exercise, a short glimpse or a second subject
+// into a running record just because the body axis was horizontal.
+function confirmedRun(candidate,original) {
+  if(candidate.segments.length!==1 || candidate.crowded ||
+    candidate.frames.length<original.frames.length*.9)return false;
+  const aspect=candidate.aspect;
+  const sm=smoothFrames(normalizeFrames(candidate.frames),{trackLegs:true,aspect});
+  const run=analyzeSession(metricFrames(sm.frames,aspect),{source:'video',view:S.view,
+    heightCm:S.height,bodyMassKg:S.mass,fps:candidate.sampledFps,videoClock:true,
+    smooth:false,reassigned:sm.reassigned});
+  return run.quality.sufficient && run.quality.cycles>=2;
+}
+async function importVideo(file, where, crop, reuse=null, settings={}) {
   if (abortCtl || S.stream) return toast('请先结束当前采集');
   const testing=where==='test';
   const selectedTest=testing ? TESTS.find(t=>t.id===S.test.active) : null;
   if (testing && !selectedTest) return;
   const panel=$('#'+where+'-scan'), stage=$('#'+where+'-stage');
   const belt=$('#run-belt');
-  const beltKmh=testing ? null : (reuse?.beltKmh ?? (Number(belt.value)||null));
+  const priorBelt=reuse?.beltKmh??settings.beltKmh;
+  const beltKmh=testing ? null : (priorBelt ?? (Number(belt.value)||null));
+  let turn=turnOf(reuse?.res?.turn??settings.turn);
+  const records=reuse?.records||settings.records||new Map();
   if (!testing && !belt.checkValidity()) {
     belt.closest('details').open=true;
     belt.reportValidity();
@@ -1406,8 +1423,13 @@ async function importVideo(file, where, crop, reuse=null) {
   const update=(name,detail,progress)=>{
     if (current()) showBusy(where,name,detail,progress);
   };
-  const focus=()=>chooseRegion(file,crop,region=>{if(current()) importVideo(file,where,region);});
-  const retry=()=>importVideo(file,where,crop);
+  const rescan=(region,next)=>{
+    if(!current() || abortCtl)return;
+    return importVideo(file,where,region,null,{turn:next,beltKmh:beltKmh??priorBelt,records});
+  };
+  const focus=()=>chooseRegion(file,crop,region=>rescan(region,turn),turn);
+  const rotate=next=>rescan(turnedBox(crop,next-turn),next);
+  const retry=()=>rescan(crop,settings.turn);
   const replace=()=>$('#file-video').click();
   let res, retained=false, off;
   try {
@@ -1425,8 +1447,8 @@ async function importVideo(file, where, crop, reuse=null) {
       if (!current()) return;
       update('读取视频','正在解码首帧',0);
       let phase='逐帧分析';
-      res=await mod.analyzeVideoFile(file,document.createElement('video'),kit,{
-        signal,crop,stepFps:60,uniform:true,onPreview,
+      const read=q=>mod.analyzeVideoFile(file,document.createElement('video'),kit,{
+        signal,crop,turn:q,stepFps:60,uniform:true,onPreview,
         onMode: (mode,fraction)=>{
           if(mode==='formats')return update('准备兼容解码',Math.round(100*fraction)+'% · 仅在本机处理',fraction);
           phase=({compatible:'本机兼容解码',hevc:'HEVC 兼容解码',play:'播放采样',seek:'逐帧定位',decode:'逐帧分析'})[mode]||'读取视频';
@@ -1434,29 +1456,52 @@ async function importVideo(file, where, crop, reuse=null) {
         },
         onProgress:(p,n,meta)=>{
           const pct=Math.floor(p*100);
-          update(phase+' · '+pct+'%',meta.seconds.toFixed(1)+' / '+meta.total.toFixed(1)+' 秒 · 已识别 '+n+' 帧',p);
+          update((q?'校正方向 · ':'')+phase+' · '+pct+'%',meta.seconds.toFixed(1)+' / '+meta.total.toFixed(1)+' 秒 · 已识别 '+n+' 帧',p);
         },
       });
+      res=await read(turn);
+      const suggestion=!testing && settings.turn==null && !crop && !res.crowded &&
+        res.segments.length===1 && runningTurn(res.frames,res.aspect);
+      if(suggestion && current()) {
+        let candidate;
+        try {
+          candidate=await read(suggestion);
+          if(current() && confirmedRun(candidate,res)){
+            URL.revokeObjectURL(res.url);
+            turn=suggestion;
+            res=candidate;
+            res.autoTurn=true;
+          }
+        } catch(e) {
+          if(signal.aborted || e.name==='AbortError')throw e;
+          // Keep the first observations if the optional pass cannot decode.
+        } finally {
+          if(candidate && candidate!==res)URL.revokeObjectURL(candidate.url);
+        }
+      }
+      res.turn=turn;
     }
     if (!current()) return;
     if (res.frames.length<15) {
       const why=res.crowded>0 ? '画面中有多个候选，请框选要分析的人' :
         res.visible>0 ? '人体连续可见不足 15 帧，请框选清晰的人物' : '已读完画面，未找到清晰的人体';
-      showIssue(panel,why,{retry,replace,focus,info:res,previous});
+      showIssue(panel,why,{retry,replace,focus,info:res,previous,rotate,turn});
       return;
     }
     const spans=res.segments;
-    const records=reuse?.records||new Map();
     const type=selectedTest?.id || 'run';
-    if (!records.has(type)) records.set(type,new Map());
-    const saved=records.get(type);
+    const region=crop?[crop.x,crop.y,crop.w,crop.h].map(n=>n.toFixed(6)).join(','):'full';
+    const recordKey=[type,turn,region].join('/');
+    if(!records.has(recordKey))records.set(recordKey,new Map());
+    const saved=records.get(recordKey);
     const choices=[{id:'run',name:'跑步分析'},...TESTS];
-    const select=(i,save=false)=>{
+    const select=(i,save=false,confirmed=false)=>{
       if (!current() || !spans[i]) return;
       const frames=spans[i];
       const capture=videoCapture(res,frames,crop);
       const prior=saved.get(i);
-      const shouldSave=save && !prior;
+      const suggested=testing && !prior && !confirmed ? standingTurn(frames,res.aspect,type) : 0;
+      const shouldSave=save && !prior && !suggested;
       let valid;
       (testing?testReplay:runReplay).bind(file,res.url,res.decoder);
       if (testing) {
@@ -1477,7 +1522,9 @@ async function importVideo(file, where, crop, reuse=null) {
       }
       retained=true;
       renderScan(panel,capture,{
-        spans,index:i,select,focus,reset:crop?()=>importVideo(file,where,null):null,
+        spans,index:i,select,focus,rotate,showTurn:!valid || !!suggested,
+        suggestedTurn:suggested?(suggested+turn)%4:null,
+        reset:crop?()=>rescan(null,turn):null,
         type,choices,suggestion:testing?S.test.result.suggestion:null,
         change:(next)=>{
           if (next===type || !current() || abortCtl || !choices.some(item=>item.id===next)) return;
@@ -1486,7 +1533,7 @@ async function importVideo(file, where, crop, reuse=null) {
           if (page==='test') openTest(next);
           // Each player owns a distinct object URL. Reuse the original
           // joint observations in memory. Don't infer the new task again.
-          importVideo(file,page,crop,{res,records,index:i,beltKmh:reuse?.beltKmh??beltKmh});
+          importVideo(file,page,crop,{res,records,index:i,beltKmh:beltKmh??priorBelt});
         },
         exportPoints:()=>{
           const result=S[where].result;
@@ -1495,14 +1542,14 @@ async function importVideo(file, where, crop, reuse=null) {
           downloadFile(timestampName('running-world-'+type+'-joints'),JSON.stringify(data));
         },
         report:valid && saved.has(i) ? ()=>{go('report');if(testing) renderReport(S.test.result);} : null,
-        save:valid && !saved.has(i) ? ()=>select(i,true) : null,
+        save:valid && !saved.has(i) ? ()=>select(i,true,true) : null,
       });
       if (!valid) toast(testing?'已提取关节，可查看动作曲线':S.run.result.quality.gaitMotion===false?'已提取关节，可切换到其他动作':'已提取关节，可逐帧查看角度',3500);
       else if (shouldSave) toast('分析完成');
     };
     // Ambiguity or multiple intervals must be resolved explicitly before a
     // record is attached to the athlete. Reopening a span never appends it again.
-    select(reuse?.index??spans.indexOf(res.frames),!reuse && spans.length===1 && !res.crowded && !crop);
+    select(reuse?.index??spans.indexOf(res.frames),!reuse && settings.turn==null && spans.length===1 && !res.crowded && !crop);
     if (!testing) belt.value='';
     panel.scrollIntoView({block:'nearest'});
   } catch (err) {
@@ -1654,6 +1701,7 @@ function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.asp
   if(!mediaUrl || t.source!=='video')testReplay.clear();
   t.bench?.stop();t.bench=null;
   t.frames = norm;
+  t.capture=captureQuality;
   t.fit = fitOf(norm);
   t.idx = 0;
   t.tMs = 0;
@@ -1784,8 +1832,8 @@ function drawTest() {
   testRenderer.draw(t.frames[i], {
     coach:t.source==='demo'?{frames:t.frames,ms:t.tMs,id:t.active,front:TESTS.find(d=>d.id===t.active)?.view==='frontal'}:null,
     trail:lift?t.frames.slice(Math.max(0,i-20),i+1).map(f=>f.lm[15+lift.side]).filter(p=>p.v>.35):null,
-    video: picture,
-    fit: t.fit,
+    video:picture,turn:t.capture?.turn,
+    fit:t.fit,
     grid: !useVideo,
     groundY: useVideo ? null : 0.9,
     comVertical: !useVideo,
