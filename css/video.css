@@ -91,3 +91,14 @@ body[data-page="run"] .tabbar,body[data-page="test"] .tabbar {background:var(--c
 @media(max-width:365px) {
   #run-joints {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+/* The previous workout remains in memory while individual observations are open. */
+.page[data-stills][data-page=run] .source-card ~ *,
+.page[data-stills] #run-source-note,.page[data-stills] #test-scan ~ * {display:none!important}
+.still-image {display:block;width:100%;height:clamp(184px,39vh,410px);border-radius:12px;background:#12171f;margin:10px 0}
+.still-step {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;margin-block:5px}
+.still-step input {width:100%;height:42px;accent-color:var(--accent)}
+.still-step button:disabled {opacity:.45}
+.still-values {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+.still-values span {background:var(--card);border-radius:8px;padding:5px;text-align:center}
+.still-values b {display:block;font-size:17px}

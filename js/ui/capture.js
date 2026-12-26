@@ -273,7 +273,9 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
       if (id !== serial) return;
       await kit.reset();
       if (id !== serial) return;
-      if(tracking && poseKitState.offline) lane=cameraLane(poseKitState.model);
+      // A slow foreground detector also starves the recorder of source frames.
+      // Use only verified cached weights. Ordinary video needs no queue.
+      if(poseKitState.offline && (tracking || window.MediaRecorder)) lane=cameraLane(poseKitState.model);
       cancelAnimationFrame(raf);
       setup.hidden = illustration.hidden = true;
       live.hidden = false;
@@ -408,7 +410,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
             schedule();
             return;
           }
-          directCheck = checkBody(frame, false);
+          directCheck = checkBody(frame, phase==='record' && !tracking && lane?.ready);
           await directCheck;
           if (id === serial && phase !== 'review' && phase !== 'checking') schedule();
         } catch (error) {

@@ -30,7 +30,7 @@ import { createRenderer } from './ui/skeleton.js';
 import { reportHTML, reportMarkdown } from './ui/reportview.js';
 import { hydrate, fromRun, chartFor, diffBlock, frameIndexAt, stanceAt as cmpStanceAt, bodyFit, dateOf, stampOf } from './ui/compare.js';
 import { buildShareCard } from './ui/sharecard.js';
-import { videoCapture, chooseRegion, renderScan, showIssue, renderSupports } from './ui/videoReview.js';
+import { videoCapture, chooseRegion, renderScan, showIssue, renderSupports, clearScan, showStills, suspendStills } from './ui/videoReview.js';
 import { parsePoseFile, downloadFile, timestampName, NATIVE_FORMAT } from './io/poseIO.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -139,6 +139,7 @@ function go(page, opts = {}) {
 
   if(S.page!==page) {
     abortCtl?.abort();
+    suspendStills();
     if(S.page==='run')runReplay.suspend();
     if(S.page==='test')testReplay.suspend();
   }
@@ -1411,8 +1412,7 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
   const oldPlaying=S[where].playing;
   if (testing) { S.test.playing=false;testVideo.pause(); }
   else { pauseRun();S.run.busy=true; }
-  panel.hidden=true;
-  panel.replaceChildren();
+  clearScan(panel);
   const preview=document.createElement('canvas');
   preview.className='scan-preview';
   preview.setAttribute('aria-hidden','true');
@@ -1436,7 +1436,7 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
   const rotate=next=>rescan(turnedBox(crop,next-turn),next);
   const retry=()=>rescan(crop,settings.turn);
   const replace=()=>$('#file-video').click();
-  let res, retained=false, off;
+  let res, retained=false, reviewing=false, off;
   try {
     if (reuse) {
       res={...reuse.res,url:URL.createObjectURL(file)};
@@ -1487,6 +1487,14 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
       res.turn=turn;
     }
     if (!current()) return;
+    if (res.stills?.length) {
+      // Keep the prior result intact. There is no valid time series to
+      // analyse, autoplay, export, save or attach to an athlete.
+      showStills(panel,file,res,{focus,rotate,replace,previous,reset:crop?()=>rescan(null,turn):null});
+      reviewing=true;
+      if(!testing)belt.value='';
+      return;
+    }
     if (res.frames.length<15) {
       const why=res.crowded>0 ? '画面中有多个候选，请框选要分析的人' :
         res.visible>0 ? '人体连续可见不足 15 帧，请框选清晰的人物' : '已读完画面，未找到清晰的人体';
@@ -1573,7 +1581,7 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
     preview.remove();
     setBusyCancel(where,false);
     hideBusy(where);
-    if (!retained && oldPlaying && current()) {
+    if (!retained && !reviewing && oldPlaying && current()) {
       if (testing) {
         S.test.playing=true;
         if(S.test.mediaUrl)testVideo.play().catch(()=>{});
@@ -2703,7 +2711,7 @@ function showAtlas(){
 document.addEventListener('keydown',e=>{
   if(S.page==='home'&&e.key==='/'&&e.target.tagName!=='INPUT'){e.preventDefault();$('#find').click();}
 });
-addEventListener('pagehide',()=>{stopStream();runReplay.suspend();testReplay.suspend();});
+addEventListener('pagehide',()=>{stopStream();suspendStills();runReplay.suspend();testReplay.suspend();});
 
 async function restoreCloud(snapshot){
   const ids=new Set(sessions.map(x=>x.id));

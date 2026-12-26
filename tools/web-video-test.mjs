@@ -14,7 +14,7 @@ import { analyzeSession } from '../js/core/analyze.js';
 import { synthesizeGait } from '../js/core/demoGait.js';
 import { analyzeTest } from '../js/core/tests.js';
 import { TEST_DEMOS } from '../js/core/demoTest.js';
-import { videoCapture,scanText,supportSummary } from '../js/ui/videoReview.js';
+import { videoCapture,scanText,supportSummary,stillFlexion } from '../js/ui/videoReview.js';
 import { reportHTML,reportMarkdown } from '../js/ui/reportview.js';
 import { parsePoseFile } from '../js/io/poseIO.js';
 import { pack } from '../js/io/archive.js';
@@ -164,6 +164,41 @@ test('discard transient false body, break sustained ambiguity, gap and genuine s
     assert.deepEqual(out.segments.map(f=>f.length),[20,20]);
     assert.equal(out.visible+out.empty+out.jumps+out.crowded,out.sampled);
   }
+});
+test('5 fps recordings preserve every isolated observation but never become a scored track',()=>{
+  const a=newTrack();
+  for(let i=0;i<25;i++)a.push([pose()],canvas,i*200);
+  const r=a.finish();
+  assert.equal(r.visible,25);
+  assert.equal(r.segments.length,0);
+  assert.equal(r.frames.length,1);
+  assert.deepEqual(r.stills.map(f=>f.t),Array.from({length:25},(_,i)=>i*200));
+  assert.equal(new Set(r.stills.map(f=>f.lm)).size,25);
+});
+test('retained single frames are limited to short unambiguous sequences',()=>{
+  assert.equal(run(many([pose()],1)).stills.length,1);
+  assert.equal(run(many([pose()],14)).stills.length,14);
+  assert.equal(run(many([pose()],15)).stills,null);
+  assert.equal(run([...many([pose()],10),[pose(.25),pose(.75)]]).stills,null);
+  assert.equal(run(many([])).stills,null);
+});
+test('projected flexion uses the actual image ratio and withholds obscured or degenerate limbs',()=>{
+  const lm=Array.from({length:33},()=>({x:.5,y:.5,v:1}));
+  lm[23]={x:.25,y:0,v:.85};
+  lm[27]={x:.5,y:1,v:.85};
+  assert.equal(stillFlexion({lm},2,25),45);
+  assert.equal(stillFlexion({lm},1,25),27);
+  assert.equal(stillFlexion({lm},2,26),null);
+  assert.equal(stillFlexion({lm},2,11),null);
+  lm[23].v=.3;
+  assert.equal(stillFlexion({lm},2,25),null);
+  lm[11]={x:.5,y:0,v:1};
+  lm[15]={x:1,y:.5,v:1};
+  assert.equal(stillFlexion({lm},1,13),90);
+  lm[15]={x:.5,y:.9,v:1};
+  assert.equal(stillFlexion({lm},1,13),0);
+  lm[15].x=-.2;
+  assert.equal(stillFlexion({lm},1,13),null);
 });
 test('leg reassignment preserves original observations',()=>{
   const frames=normalizeFrames(many(null).map((_,i)=>({lm:pose(),t:i*33})));
