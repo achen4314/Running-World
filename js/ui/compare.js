@@ -1,4 +1,5 @@
 import { motionFrames,motionRate } from '../core/clip.js';
+import {displayedContact} from '../core/supportReview.js';
 import { buildCycles } from '../core/gait.js';
 import { comparisonIssue } from '../core/comparison.js';
 import {metricFrames} from '../core/capture.js';
@@ -194,7 +195,7 @@ const DIFF_ROWS = [
   { label: '髌股压力', get: (r) => r.load && r.load.pfi, dec: 0, dir: 'lower', eps: 2 },
   { label: '冲击负荷', get: (r) => r.load && r.load.imp, dec: 0, dir: 'lower', eps: 2 },
   { label: '步频', get: (r) => r.metrics.cadence, dec: 0, dir: null },
-  { label: '触地时间', get: (r) => r.metrics.contactTimeMs, dec: 0, dir: null, eps: 10 },
+  { label: '触地时间', get: displayedContact, dec: 0, dir: null, eps: 10 },
   { label: '触地膝角', get: (r) => r.metrics.kneeFlexTD, dec: 1, dir: null, eps: 1.5 },
   { label: '落点超前', get: (r) => r.metrics.overstridePct, dec: 1, dir: 'lower', eps: 1.5 },
   { label: '左右差异', get: (r) => r.metrics.asymPct, dec: 1, dir: 'lower', eps: 1 },

@@ -2,6 +2,7 @@
 //
 // 全部用 Canvas 2D 画（不依赖 DOM 布局、不依赖第三方库），
 // 输出 1080 宽的 PNG，微信/Safari 里长按保存或直接调系统分享。
+import {displayedContact} from '../core/supportReview.js';
 import { EDGES, LM } from '../core/landmarks.js';
 
 const W = 1080;
@@ -371,7 +372,7 @@ export function buildShareCard({ result, frames, fit, dateStr }) {
   const m = result.metrics || {};
   const facts = [
     ['步频', f(m.cadence), 'spm'],
-    [result.quality?.contactTiming?'平均触地估算':'触地', f(m.contactTimeMs), 'ms'],
+    [result.quality?.supportCheck?'纳入触地均值':result.quality?.contactTiming?'平均触地估算':'触地', f(displayedContact(result)), 'ms'],
     ['膝负荷', f(result.load && result.load.kli), 'KLI'],
   ];
   facts.forEach(([k, v, u], i) => {

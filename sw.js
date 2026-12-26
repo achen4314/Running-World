@@ -1,8 +1,8 @@
 // Install a complete release before switching. Only the listed application
 // code is cached here. The model loader separately validates and stores weights.
-const APP='running-world-web-431';
+const APP='running-world-web-432';
 const assets=[
- 'js/core/clip.js','js/ui/clip.js','js/core/orientation.js','js/core/comparison.js','css/video.css','js/ui/localReplay.js','js/ui/videoReview.js','vendor/NOTICE.md',
+ 'js/core/supportReview.js','js/core/clip.js','js/ui/clip.js','js/core/orientation.js','js/core/comparison.js','css/video.css','js/ui/localReplay.js','js/ui/videoReview.js','vendor/NOTICE.md',
  ...['cameraWorker','cameraLane','codecRuntime','codecWorker','compatDecode','poseEngine','modelAssets','poseGraphs','poseTrack','graphRunner','cpuPose','mediaFrames'].map(n=>'js/io/'+n+'.js'),
  'vendor/media/mediabunny-1.66.8.mjs','vendor/media/hevc-0.2.0.mjs','vendor/media/decoder-1.9.3.mjs',
  'css/first.css','js/core/atlas-map.js',
