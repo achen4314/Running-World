@@ -1,3 +1,5 @@
+import { motionFrames,motionRate } from '../core/clip.js';
+import { buildCycles } from '../core/gait.js';
 import { comparisonIssue } from '../core/comparison.js';
 import {metricFrames} from '../core/capture.js';
 // 两次分析并排对比：同一相位下的两副骨骼 + 同一张图上的两条曲线
@@ -53,14 +55,14 @@ export function hydrate(rec) {
       })),
     }));
     if (frames.length < 15) return null;
-    const trackLegs = ['video','camera'].includes(rec.source) && (!rec.result || ['gait-pts-2','gait-pts-3'].includes(rec.result.quality?.algorithm));
-    const norm = smoothFrames(normalizeFrames(frames),{trackLegs,aspect:rec.aspect,legacyTiming:rec.result?.quality?.algorithm==='gait-pts-2'}).frames;
+    const trackLegs = (rec.capture?.kind==='video' || ['video','camera'].includes(rec.source)) && (!rec.result || ['gait-pts-2','gait-pts-3'].includes(rec.result.quality?.algorithm));
+    const norm = smoothFrames(motionFrames(normalizeFrames(frames),rec.capture),{trackLegs,aspect:rec.aspect,legacyTiming:rec.result?.quality?.algorithm==='gait-pts-2'}).frames;
     const result = rec.result || analyzeSession(metricFrames(norm,rec.aspect), {
       view: rec.view || 'sagittal',
       heightCm: rec.height || 172,
       source: 'history', videoClock:trackLegs, beltKmh:rec.beltKmh,
       label: rec.label || '',
-      fps: rec.fps || 30,
+      fps: motionRate(rec.fps || 30,rec.capture),
       smooth: false,
     });
     return { rec, frames: norm, result, fit: bodyFit(norm) };
@@ -88,30 +90,54 @@ export function fromRun(run, heightCm) {
   };
 }
 
-/** 取一侧最接近典型步幅的完整周期，把 0–100% 映射到帧号 */
-function typicalCycle(side) {
-  const cs = (side.result && side.result.contacts) || [];
-  let best = null;
-  for (let i = 0; i < cs.length - 1; i++) {
-    const a = cs[i];
-    const b = cs[i + 1];
-    if (a.side !== b.side) continue;
-    const span = b.tdIdx - a.tdIdx;
-    const ms = b.tdT - a.tdT;
-    if (span <= 0 || ms < 300 || ms > 1800) continue;
-    const score = Math.abs(ms - 780); // 780ms ≈ 77 spm 单侧 / 154 spm 双侧，取最接近的
-    if (!best || score < best.score) best = { a, b, score };
+// Use the same accepted TD → TD intervals as the analyzer. Left and right
+// contacts are interleaved. A partial or missing period isn't a whole stride.
+function typicalCycles(side) {
+  const frames=side.frames || [], {contacts=[],metrics={},quality={}}=side.result || {};
+  const best={};
+  if(quality.sideUncertain || quality.sufficient===false)return best;
+  const valid=contacts.filter(c=>Number.isInteger(c.tdIdx) && c.tdIdx>=0 &&
+    c.tdIdx<frames.length && Number.isFinite(c.tdT));
+  for(const cy of buildCycles({loc:frames},valid)){
+    if(cy.endIdx<=cy.startIdx)continue;
+    const expected=metrics.strideMs || 120000/metrics.cadence;
+    const error=Number.isFinite(expected) && expected>0 ? Math.abs(cy.strideMs/expected-1) : 0;
+    if(!best[cy.side] || error<best[cy.side].error)best[cy.side]={...cy,error};
   }
   return best;
 }
 
-export function frameIndexAt(side, pct) {
-  const n = side.frames ? side.frames.length : 0;
-  if (!n) return 0;
-  const cyc = typicalCycle(side);
-  if (!cyc) return clamp(Math.round((pct / 100) * (n - 1)), 0, n - 1);
-  const idx = Math.round(cyc.a.tdIdx + (pct / 100) * (cyc.b.tdIdx - cyc.a.tdIdx));
-  return clamp(idx, 0, n - 1);
+// Lock both panels to the same foot or show both entire timelines. Mixing
+// one clip's percent progress with the other's stride would imply a false match.
+export function alignedCycles(a,b) {
+  const x=typicalCycles(a), y=typicalCycles(b);
+  let pair=null;
+  for(const foot of ['left','right']){
+    if(!x[foot] || !y[foot])continue;
+    const error=x[foot].error+y[foot].error;
+    if(!pair || error<pair.error)pair={foot,a:x[foot],b:y[foot],error};
+  }
+  return pair;
+}
+
+export function frameIndexAt(side,pct,cycle) {
+  const frames=side.frames;
+  if(!frames?.length)return 0;
+  if(cycle===undefined)cycle=Object.values(typicalCycles(side)).sort((a,b)=>a.error-b.error)[0];
+  let lo=cycle?.startIdx??0, hi=cycle?.endIdx??frames.length-1;
+  const u=clamp(pct/100,0,1);
+  if(u===0 || lo===hi)return lo;
+  if(u===1)return hi;
+  const start=cycle?.startT??frames[lo].t, end=cycle?.endT??frames[hi].t;
+  const t=start+u*(end-start);
+  if(!Number.isFinite(t))return Math.round(lo+u*(hi-lo));
+  if(t<=frames[lo].t)return lo;
+  while(lo<hi){
+    const mid=(lo+hi)>>1;
+    if(frames[mid].t<t)lo=mid+1;
+    else hi=mid;
+  }
+  return t-frames[lo-1].t<=frames[lo].t-t?lo-1:lo;
 }
 
 /** 当前帧落在哪只脚的支撑期里（用来给骨骼上色） */

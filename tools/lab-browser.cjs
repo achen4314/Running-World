@@ -241,13 +241,15 @@ const { chromium } = require('playwright'),
       timeout: 90000,
     });
     assert.equal(
-      await p.evaluate(async () => {
-        const cache = await caches.open('running-world-web-428');
-        const assets = ['index.html', 'js/ui/lab.js', 'js/core/lab.js', 'css/lab.css', 'css/first.css', 'js/core/atlas-map.js', 'js/io/poseEngine.js','js/io/mediaFrames.js','js/io/graphRunner.js','js/ui/videoReview.js','css/video.css'];
+      await p.evaluate(async version => {
+        const cacheName='running-world-web-'+version;
+        if(!(await caches.has(cacheName)))return false;
+        const cache = await caches.open(cacheName);
+        const assets = ['index.html', 'js/ui/lab.js', 'js/core/lab.js', 'css/lab.css', 'css/first.css', 'js/core/atlas-map.js', 'js/io/poseEngine.js','js/io/mediaFrames.js','js/io/graphRunner.js','js/ui/videoReview.js','js/ui/clip.js','js/core/clip.js','css/video.css'];
         return (await Promise.all(assets.map((path) => cache.match(new URL(path, location.href))))).every(
           (r) => r?.ok,
         );
-      }),
+      },require('../package.json').version.replaceAll('.','')),
       true,
     );
     await p.context().setOffline(true);

@@ -1,3 +1,4 @@
+import { slowFactor } from '../core/clip.js';
 // Torso comparisons use pixels, so portrait and landscape have the same geometry.
 function torso(p, w, h) {
   const centre = (i) => [(p[i].x + p[i+1].x)*w/2, (p[i].y + p[i+1].y)*h/2];
@@ -46,6 +47,7 @@ export function stampPose(body, crop, t) {
 export function newTrack(opts={}) {
   let previous, prior=-Infinity, lastRead=-Infinity, ambiguousSince, pending=[];
   const parts=[];
+  const factor=slowFactor({kind:'video',slowFactor:opts.slowFactor});
   let segment;
   const counts={sampled:0,visible:0,crowded:0,empty:0,jumps:0};
   const mismatch=(a,b)=>gap(a,b)>.85 || Math.min(a.size,b.size)<Math.max(a.size,b.size)*.55;
@@ -67,9 +69,12 @@ export function newTrack(opts={}) {
     counts,
     push(poses,canvas,t) {
       if (!Number.isFinite(t) || t<=lastRead) return;
+      // Scale continuous slow-motion observations only. An intervening
+      // rejected frame must still break the track at the original limit.
+      const limit=lastRead===prior ? 180*factor : 180;
       lastRead=t;
       counts.sampled++;
-      if (t-prior>180) {
+      if (t-prior>limit) {
         previous=null;
         if (pending.length) {
           // Keep a confirmed new subject separate even when frames are sparse.

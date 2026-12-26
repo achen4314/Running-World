@@ -1,3 +1,4 @@
+import {validateClipTiming} from '../core/clip.js';
 // Each session has its own key so edits in one tab cannot overwrite other sessions.
 let db;
 function transaction(edit) {
@@ -42,6 +43,7 @@ export function validateBackup(data, tests) {
       || !Array.isArray(r.frames) || r.frames.length < 15
       || !r.frames.every(f => Number.isFinite(f.t) && Array.isArray(f.lm) && f.lm.length===33 &&
         f.lm.every(p=>Array.isArray(p) && [2,4].includes(p.length) && p.every(v=>v===null||Number.isFinite(v))))) throw Error('备份记录损坏，未导入');
+    validateClipTiming(r.frames,r.capture);
     ids.add(r.id);
   }
   return data.records;

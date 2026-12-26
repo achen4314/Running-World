@@ -4,8 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { comparisonIssue, matchedRuns } from '../js/core/comparison.js';
 import { baseline } from '../js/core/journey.js';
 import { explain } from '../js/core/training.js';
-import { diffBlock } from '../js/ui/compare.js';
-import { cachedAsset,resources,matches,bounded,asset,assetSession,group,installModelPack } from '../js/io/modelAssets.js';
+import { checkRunClock } from '../js/core/gait.js';
+import { markerSpeed } from '../js/ui/bench.js';
+import { clipWindow,scanOptions,slowFactor,sourceTime,motionFrames,motionRate,cutObservations,validateClipTiming } from '../js/core/clip.js';
+import { diffBlock,alignedCycles,frameIndexAt } from '../js/ui/compare.js';
+import { cachedAsset,resources,engines,hasAssets,matches,bounded,asset,assetSession,group,installModelPack } from '../js/io/modelAssets.js';
 import { interval,makeSchedule,trackClock } from '../js/io/mediaFrames.js';
 import { candidates,newTrack,stampPose } from '../js/io/poseTrack.js';
 import { continuousLegs,normalizeFrames } from '../js/core/landmarks.js';
@@ -17,9 +20,9 @@ import { TEST_DEMOS } from '../js/core/demoTest.js';
 import { videoCapture,scanText,supportSummary,stillFlexion } from '../js/ui/videoReview.js';
 import { reportHTML,reportMarkdown } from '../js/ui/reportview.js';
 import { parsePoseFile } from '../js/io/poseIO.js';
-import { pack } from '../js/io/archive.js';
+import { pack,validateBackup } from '../js/io/archive.js';
 import { sampleAxis,lineChart,readGeom } from '../js/ui/charts.js';
-import { runningTurn,standingTurn,turnedAspect,turnedBox,turnOf } from '../js/core/orientation.js';
+import { drawContained,runningTurn,standingTurn,turnedAspect,turnedBox,turnOf } from '../js/core/orientation.js';
 
 test('clockwise frame and crop coordinates round-trip without changing aspect or timestamps',()=>{
   const box={x:.125,y:.25,w:.5,h:.25};
@@ -575,4 +578,121 @@ test('回看报告、文字导出与并排比较同步隐藏不可靠分差', ()
     assert.match(out,/样本有限/);
   }
   assert.equal(comparisonIssue({view:'sagittal'},{view:'sagittal'}),'旧记录缺少计算版本');
+});
+
+test('edited clips use a half-open original-PTS window, never default invalid input to full duration',()=>{
+  assert.deepEqual(scanOptions(clipWindow(1900,4500,8000,4)),{startSec:1.9,maxSeconds:2.6,slowFactor:4});
+  assert.equal(scanOptions(clipWindow(1900,8000,8000)).maxSeconds,undefined);
+  for(const bad of [[1,0,5],[1,1,5],[-1,2,10],[1,6,5],[NaN,1,5],[.25,2,5],[0,2,0],[0,2,5,7],[0,2,5,'2']])
+    assert.throws(()=>clipWindow(...bad));
+  const frames=Array.from({length:100},(_,j)=>({t:j*40}));
+  const info={segments:[frames],frames,visible:100,sampled:100,durationMs:4000,videoDurationMs:4000};
+  const cut=cutObservations(info,clipWindow(400,1200,4000,2));
+  assert.equal(cut.frames.length,20);
+  assert.equal(cut.frames[0].t,400);
+  assert.equal(cut.frames.at(-1).t,1160);
+  assert.equal(cut.durationMs,800);
+  assert.equal(cut.sampledFps,25);
+  assert.equal(cut.slowFactor,2);
+  assert.ok(cut.reused);
+  for(const change of [{crowded:1},{visible:99},{jumps:1},{segments:[frames,frames]},{durationMs:1000}])
+    assert.equal(cutObservations({...info,...change},clipWindow(400,1200,4000)),null);
+  assert.equal(cutObservations(cut,clipWindow(200,1200,4000)),null);
+  assert.equal(cutObservations(info,clipWindow(0,400,4000)),null);
+  assert.equal(frames.length,100);
+});
+
+test('declared slow motion corrects the movement clock exactly once, preserving source time and rate',()=>{
+  const frames=[{t:8000},{t:8100},{t:8200}];
+  const capture={kind:'video',slowFactor:4};
+  assert.equal(slowFactor({kind:'camera',slowFactor:4}),1);
+  assert.equal(slowFactor({kind:'video',fps:240}),1);
+  assert.equal(motionRate(10,capture),40);
+  const scaled=motionFrames(frames,capture);
+  assert.deepEqual(scaled.map(f=>f.t),[2000,2025,2050]);
+  assert.deepEqual(scaled.map(f=>sourceTime(f.t,capture)),[8000,8100,8200]);
+  assert.equal(frames[1].t,8100);
+  assert.equal(motionFrames(frames,null),frames);
+  for(const n of [78,89.99,301])assert.equal(checkRunClock(n),true);
+  for(const n of [90,143,300,null,NaN])assert.equal(checkRunClock(n),false);
+});
+
+test('slow motion is preserved on joints, report and backup round trips, corrupted clocks rejected',()=>{
+  const original=normalizeFrames(synthesizeGait().frames);
+  const raw=original.map(f=>({...f,t:f.t*2+1000}));
+  const n=raw.length;
+  const capture=videoCapture({sampled:n,visible:n,segments:[raw],videoDurationMs:raw.at(-1).t+20,slowFactor:2},raw);
+  const session={view:'sagittal',meta:{capture,type:'run',fps:capture.fps},frames:pack(raw)};
+  const parsed=parsePoseFile(JSON.stringify(session));
+  assert.deepEqual(pack(parsed.frames),session.frames);
+  const run=analyzeSession(motionFrames(parsed.frames,parsed.meta.capture),{source:'video',view:'sagittal',videoClock:true});
+  const base=analyzeSession(original,{source:'video',view:'sagittal',videoClock:true});
+  assert.ok(Math.abs(run.metrics.cadence-base.metrics.cadence)<1e-6);
+  run.quality.capture=capture;
+  for(const render of [reportHTML,reportMarkdown]) {
+    assert.match(render({run,tests:{},dateStr:'test',height:172}),/已校正 2 倍慢放/);
+  }
+  const row={id:'roundtrip',at:1,kind:'run',capture,frames:JSON.parse(JSON.stringify(session.frames)),view:'sagittal'};
+  const backup={app:'Achen Running',records:[row]};
+  assert.equal(validateBackup(backup,[]).length,1);
+  for(const bad of [{slowFactor:0},{slowFactor:7},{slowFactor:'2'},{startMs:1},{endMs:NaN},{frames:n-1}]){
+    const broken={...capture,...bad};
+    assert.throws(()=>validateBackup({...backup,records:[{...row,capture:broken}]},[]));
+    assert.throws(()=>parsePoseFile(JSON.stringify({...session,meta:{capture:broken}})));
+  }
+  const repeated=raw.map((v,i)=>i===3?raw[2]:v);
+  assert.throws(()=>validateClipTiming(repeated,capture),/顺序/);
+  assert.throws(()=>validateClipTiming([{t:-1}],{kind:'video'}));
+});
+
+test('compare interleaved feet at the same touchdown, using elapsed time on variable frame rates',()=>{
+  const make=(times,offset=0)=>{
+    const frames=times.map(t=>({t:t+offset}));
+    const contacts=[1,4,9,12].map((tdIdx,j)=>({tdIdx,tdT:frames[tdIdx].t,side:j%2?'right':'left',durMs:150}));
+    return {frames,result:{contacts,quality:{sufficient:true},metrics:{strideMs:600}}};
+  };
+  const a=make([0,80,190,310,380,405,460,545,610,680,766,898,1020,1133]);
+  const b=make([0,80,170,214,279,302,380,480,581,680,770,860,900,1010],2500);
+  const pair=alignedCycles(a,b);
+  assert.equal(pair.foot,'left');
+  assert.equal(frameIndexAt(a,0,pair.a),1);
+  assert.equal(frameIndexAt(a,50,pair.a),4);
+  assert.equal(frameIndexAt(b,50,pair.b),6);
+  assert.equal(frameIndexAt(b,100,pair.b),9);
+  a.result.contacts[0].partial=true;
+  assert.equal(alignedCycles(a,b).foot,'right');
+  b.result.quality.sideUncertain=true;
+  assert.equal(alignedCycles(a,b),null);
+  assert.equal(frameIndexAt(a,100,null),13);
+  assert.equal(frameIndexAt(a,0,null),0);
+  b.result.quality.sideUncertain=false;
+  b.frames[8].t+=110;
+  assert.equal(alignedCycles(a,b),null);
+});
+
+test('offline model completeness requires all of each engine’s own weights and runtime',()=>{
+  for(const [name,required] of Object.entries(engines)){
+    const set=new Set(required);
+    assert.ok(hasAssets(set,name));
+    for(const key of required){
+      set.delete(key);
+      assert.equal(hasAssets(set,name),false);
+      set.add(key);
+    }
+  }
+  assert.equal(hasAssets(new Set(engines.lite),'full'),false);
+  assert.equal(hasAssets(new Set(engines.scalar),'simd'),false);
+});
+
+test('rotated marker calibration uses the picture rectangle and skips repeats and gaps',()=>{
+  const calls=[];
+  const ctx={translate:(...v)=>calls.push(v),rotate:q=>calls.push(q),drawImage(){},save(){},restore(){}};
+  const size=drawContained(ctx,{videoWidth:640,videoHeight:320},420,600,1);
+  assert.deepEqual(size,{dx:60,dy:0,dw:300,dh:600});
+  assert.deepEqual(calls,[[210,300],Math.PI/2]);
+  const trace=[[0,10,0],[0,8,30],[0,7,60]];
+  assert.equal(markerSpeed(trace,.01),.5);
+  assert.equal(markerSpeed([[10,10,0],[10,10,70]],.01),0);
+  for(const dt of [0,-1,20,101,NaN])assert.ok(Number.isNaN(markerSpeed([[0,0,0],[0,5,dt]],.01)));
+  assert.ok(Number.isNaN(markerSpeed(trace,null)));
 });

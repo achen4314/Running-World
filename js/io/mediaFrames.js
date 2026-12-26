@@ -85,8 +85,10 @@ async function previewWithSink(file,signal) {
       track.getFirstTimestamp(),track.computeDuration(),track.getDisplayWidth(),
       track.getDisplayHeight(),track.getCodec(),
     ]));
-    if(codec==='hevc')await wait(enableSoftware());
-    else if(!(await wait(track.canDecode())))throw Error('需要兼容预览');
+    if(!(await wait(track.canDecode()))) {
+      if(codec==='hevc')await wait(enableSoftware());
+      else throw Error('需要兼容预览');
+    }
     const clock=trackClock(first,end);
     const sink=new CanvasSink(track,{poolSize:1,width:Math.max(2,Math.round(w*Math.min(1,960/Math.max(w,h))))});
     return {
@@ -147,7 +149,10 @@ export async function decodeTrack(file, options, visit, useSoftware = false) {
         prev = t;
         decoded++;
         readTo = t + (Number.isFinite(duration) ? duration : 0);
-        if (t >= range.end || !take(t)) continue;
+        // Respect the selected boundaries on the same millisecond grid
+        // as saved frames, even when the sink includes an earlier keyframe.
+        if (Math.round(t*1000)<Math.round(range.start*1000) ||
+            Math.round(t*1000)>=Math.round(range.end*1000) || !take(t)) continue;
         await visit(scaled.draw(canvas), t, info);
       }
       if (!decoded || readTo < range.end - 0.18) throw Error('视频读取不完整');

@@ -15,6 +15,26 @@ export const resources = {
   scalar: ['vision-cpu/scalar.wasm', 4896, '87145b56c97af7ea6d408a8090327955e77c210860532cfd8791556f35f7db64'],
 };
 
+const cacheKey=key=>new URL(resources[key][0],root).href+'?sha='+resources[key][2];
+export const engines = {
+  full:['wasm','glue','bundle','full'],lite:['wasm','glue','bundle','lite'],
+  simd:['person','pose','simd'],scalar:['person','pose','scalar'],formats:['formats'],
+};
+
+// Key presence is a scheduling hint only. Before use, the exact bytes for
+// every engine are verified even if all its keys are present.
+export async function cachedKeys() {
+  try {
+    const store=await bounded(caches.open(cacheName),1200);
+    const requests=await bounded(store.keys(),1200);
+    const urls=new Set(requests.map(r=>r.url));
+    return new Set(Object.keys(resources).filter(k=>urls.has(cacheKey(k))));
+  } catch {return new Set();}
+}
+export function hasAssets(keys,engine){
+  return engines[engine].every(k=>keys.has(k));
+}
+
 export function abortCheck(signal) {
   if (signal?.aborted) throw new DOMException('已取消', 'AbortError');
 }
@@ -48,8 +68,11 @@ export async function matches(bytes, key) {
 const partSize = 512*1024;
 // HTTP ranges refer to identity-encoded bytes. The browser may decompress
 // the first whole response. All offsets below count decoded bytes.
-async function transfer(url, target, start, end, progress, {range=false,repair=false,probe=false}={}) {
+async function transfer(url, target, start, end, progress, {range=false,repair=false,probe=false,signal}={}) {
+  abortCheck(signal);
   const controller = new AbortController();
+  const stop=()=>controller.abort();
+  signal?.addEventListener('abort',stop,{once:true});
   let timer;
   function reset(ms=35000) {
     clearTimeout(timer);
@@ -93,14 +116,15 @@ async function transfer(url, target, start, end, progress, {range=false,repair=f
     throw e;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort',stop);
   }
 }
 
 // A failed whole-file request on a weak connection must not mean another
 // whole download. Probe range support before starting parallel requests.
-async function resume(url, bytes, offset, progress) {
+async function resume(url, bytes, offset, progress,signal) {
   const len=bytes.length, first=Math.min(len,offset+partSize);
-  let next=await transfer(url,bytes,offset,first,progress,{range:true,repair:true,probe:true});
+  let next=await transfer(url,bytes,offset,first,progress,{range:true,repair:true,probe:true,signal});
   if (next===len) return;
   let received=first;
   let stopped=false;
@@ -110,12 +134,12 @@ async function resume(url, bytes, offset, progress) {
       next=end;
       for(let i=0;i<2;i++) {
         try {
-          await transfer(url,bytes,start,end,()=>{},{range:true,repair:true});
+          await transfer(url,bytes,start,end,()=>{},{range:true,repair:true,signal});
           received+=end-start;
           if(!stopped) progress(received);
           break;
         } catch(e) {
-          if (i || globalThis.navigator?.onLine===false) {stopped=true;throw e;}
+          if (signal?.aborted || i || globalThis.navigator?.onLine===false) {stopped=true;throw e;}
         }
       }
     }
@@ -126,11 +150,11 @@ async function resume(url, bytes, offset, progress) {
   if(failure) throw failure.reason;
 }
 
-async function read(key, progress, localOnly=false) {
+async function read(key, progress, localOnly=false,signal) {
   if (!globalThis.crypto?.subtle) throw Error('请用 HTTPS 打开 Running World');
   const [path, size, sha] = resources[key];
   const url = new URL(path, root);
-  const id = url.href + '?sha=' + sha;
+  const id=cacheKey(key);
   let cache;
   try {
     cache = await bounded(caches.open(cacheName), 2000);
@@ -156,15 +180,15 @@ async function read(key, progress, localOnly=false) {
       }
       if(i && size>partSize && offset<size) {
         try {
-          await resume(url,bytes,offset,n=>progress(n,false));
+          await resume(url,bytes,offset,n=>progress(n,false),signal);
           if (!(await matches(bytes,key))) throw Error('分段资源校验失败');
         }
         catch(e) {
-          if(globalThis.navigator?.onLine===false)throw e;
+          if(signal?.aborted||globalThis.navigator?.onLine===false)throw e;
           // Certain proxies reject all ranged requests.
-          await transfer(url,bytes,0,size,received,{repair:true});
+          await transfer(url,bytes,0,size,received,{repair:true,signal});
         }
-      } else await transfer(url,bytes,0,size,received,{repair:!!i});
+      } else await transfer(url,bytes,0,size,received,{repair:!!i,signal});
       if (!(await matches(bytes,key))) {
         // Never trust an unverified prefix on an integrity error.
         offset=size;
@@ -180,6 +204,7 @@ async function read(key, progress, localOnly=false) {
       }
       return { bytes, cached: false, saved };
     } catch (e) {
+      if(signal?.aborted)return cachedAsset(key,progress);
       error = e;
       if (globalThis.navigator?.onLine === false || !globalThis.crypto?.subtle) break;
     }
@@ -191,11 +216,30 @@ async function read(key, progress, localOnly=false) {
 // over the network to start one.
 export const cachedAsset=(key,progress=()=>{})=>read(key,progress,true);
 
+// Explicit status check. Read one file at a time, without fetching a repair
+// until the user chooses to download. Do not keep large buffers in the UI.
+export async function inspectOffline(notify=()=>{}){
+  const keys=await cachedKeys();
+  const valid=new Set(), damaged=[];
+  let n=0;
+  for(const key of keys){
+    try{await cachedAsset(key);valid.add(key);}catch{damaged.push(key);}
+    notify(++n,keys.size);
+  }
+  return {valid,damaged};
+}
+
 // One pending request per asset, shared by recovery and startup.
 const pending = new Map();
 export function asset(key, progress = () => {}) {
-  if (!pending.has(key)) pending.set(key, read(key, progress).finally(() => pending.delete(key)));
-  return pending.get(key);
+  if(!pending.has(key)){
+    // Only a verified pack can replace an in-flight transfer. Cancelling
+    // one video never interrupts a model shared with another caller.
+    const controller=new AbortController();
+    const promise=read(key,progress,false,controller.signal).finally(()=>pending.delete(key));
+    pending.set(key,{controller,promise});
+  }
+  return pending.get(key).promise;
 }
 
 // Reuse both successes and failures while switching runtimes during a single
@@ -315,8 +359,7 @@ export async function installModelPack(file, progress = () => {}) {
       }
     } finally {await reader.cancel().catch(()=>{});}
     check(pos===expected && await matches(bytes,key));
-    const [path,,sha]=resources[key];
-    const id=new URL(path,root).href+'?sha='+sha;
+    const id=cacheKey(key);
     try {
       await bounded(cache.put(id,new Response(bytes)),7000);
       const hit=await bounded(cache.match(id),3000);
@@ -324,5 +367,9 @@ export async function installModelPack(file, progress = () => {}) {
     }catch {throw noCache();}
     progress(Math.round(100*++count/list.length));
   }
+  // All entries were checked after writing, so a blocked network request
+  // can immediately switch to its cached copy, including range requests.
+  for(const key of list)pending.get(key)?.controller.abort();
+  if(typeof window!=='undefined')window.dispatchEvent(new Event('rw-models-ready'));
   return count;
 }
