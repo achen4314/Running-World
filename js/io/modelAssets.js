@@ -11,6 +11,7 @@ export const resources = {
   person: ['vision-cpu/person.onnx', 11963540, '29edcfaf7fdda9e12559b4c0e5c003efad6c576cde9f7f77d77184549688e643'],
   pose: ['vision-cpu/pose.onnx', 5024183, '03e98847db1ebfad3ddb0254174ef48d8f32115a9a66d953bb699a3a11594872'],
   simd: ['vision-cpu/simd.wasm', 4594, '92629d555cc4ebdbf2ad7fee1693998ae65ebfa6684952f46c972f56e34705ff'],
+  formats: ['formats/reader.wasm', 3933296, '4100125a306351c0eabec581f85041b5db98813d808fecf580faac8aac63f065'],
   scalar: ['vision-cpu/scalar.wasm', 4896, '87145b56c97af7ea6d408a8090327955e77c210860532cfd8791556f35f7db64'],
 };
 
@@ -123,7 +124,7 @@ async function resume(url, bytes, offset, progress) {
   if(failure) throw failure.reason;
 }
 
-async function read(key, progress) {
+async function read(key, progress, localOnly=false) {
   if (!globalThis.crypto?.subtle) throw Error('请用 HTTPS 打开 Running World');
   const [path, size, sha] = resources[key];
   const url = new URL(path, root);
@@ -141,6 +142,7 @@ async function read(key, progress) {
       await bounded(cache.delete(id), 2000);
     }
   } catch { /* Storage unavailable, keep the verified bytes in memory. */ }
+  if(localOnly) throw Error('本机未缓存此资源');
   let error, offset=0;
   const bytes=new Uint8Array(size);
   const received=pos=>{offset=pos;progress(pos,false);};
@@ -182,6 +184,10 @@ async function read(key, progress) {
   }
   throw error;
 }
+
+// A camera worker is an optional accelerator. Never fetch a second model
+// over the network to start one.
+export const cachedAsset=(key,progress=()=>{})=>read(key,progress,true);
 
 // One pending request per asset, shared by recovery and startup.
 const pending = new Map();

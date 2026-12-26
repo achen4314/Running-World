@@ -80,9 +80,9 @@ export function createRenderer(canvas) {
     const demo = opts.coach && !opts.video && frame;
     if (demo && !opts.angles) return drawCoach(ctx, w, h, opts.coach);
     let map;
-    if (opts.video && opts.video.videoWidth) {
-      const vw = opts.video.videoWidth;
-      const vh = opts.video.videoHeight;
+    if (opts.video && (opts.video.videoWidth ?? opts.video.width)) {
+      const vw = opts.video.videoWidth ?? opts.video.width;
+      const vh = opts.video.videoHeight ?? opts.video.height;
       const s = Math.min(w / vw, h / vh);
       const dw = vw * s;
       const dh = vh * s;

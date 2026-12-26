@@ -195,3 +195,42 @@ export function lifts(points, cm) {
   }
   return reps;
 }
+
+// Plate samples and body observations have different clocks. Only commit
+// real plate observations bracketed by two valid posture checks. A lost
+// selection, unstable camera or >150 ms without a pose ends speed reporting.
+export function confirmedPlateTrack() {
+  const points=[],buffer=[];
+  let broken=false,previous=-Infinity,verified=null;
+  function add(t,selection,steady=true) {
+    if(broken)return;
+    // The callback for a checked frame can arrive after later camera
+    // samples. Apply the 150 ms rule to source times in confirm(), never
+    // to worker turnaround time. Cap the buffer even for a stalled worker.
+    if(!Number.isFinite(t)||t<=previous||!steady||!selection||buffer.length>=64) {
+      broken=true;
+      buffer.length=0;
+      return;
+    }
+    buffer.push({...selection,t});
+    previous=t;
+  }
+  function confirm(t,valid) {
+    if(broken)return;
+    if(!valid || !Number.isFinite(t) || t>previous || (verified!==null && (t<=verified || t-verified>150))){
+      broken=true;
+      buffer.length=0;
+      return;
+    }
+    while(buffer.length && buffer[0].t<=t) {
+      const sample=buffer.shift();
+      if(verified!==null || sample.t===t)points.push(sample);
+    }
+    verified=t;
+  }
+  function finish() {
+    if(verified===null || previous-verified>150)broken=true;
+    buffer.length=0;
+  }
+  return {points,add,confirm,finish,get broken(){return broken;}};
+}

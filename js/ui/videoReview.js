@@ -5,7 +5,7 @@ import { sampleRate } from '../core/capture.js';
 const secs = (ms) => (ms/1000).toFixed(2);
 const label = (span) => secs(span[0].t)+' – '+secs(span.at(-1).t)+' 秒';
 const models = { full:'全身 33 点', lite:'轻量 33 点', simd:'本机 33 点', scalar:'通用 33 点' };
-const channels = { WebCodecs:'逐帧解码', 'HEVC-WASM':'HEVC 兼容解码', playback:'播放采样', seek:'定位采样' };
+const channels = { compat:'本机兼容解码', WebCodecs:'逐帧解码', 'HEVC-WASM':'HEVC 兼容解码', playback:'播放采样', seek:'定位采样' };
 function button(root, name, click) {
   const b = document.createElement('button');
   b.type='button';
@@ -25,6 +25,7 @@ export function videoCapture(info, frames, crop) {
   return {
     kind:'video', version:2, model:info.model, delegate:info.delegate, decoder:info.decoder,
     fps:sampleRate(frames), frames:frames.length, totalMs:info.videoDurationMs,
+    ptsOriginMs:info.ptsOriginMs||0, decoded:info.decoded,
     startMs:frames[0].t, endMs:frames.at(-1).t, sampled:info.sampled, visible:info.visible,
     percent:info.sampled ? Math.floor(100*info.visible/info.sampled) : 0,
     segments:info.segments.length, cropped:!!crop, ambiguous:info.crowded,

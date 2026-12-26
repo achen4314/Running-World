@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { plate, lifts, metricFrames, framing, sampleRate } from '../js/core/capture.js';
+import { plate, lifts, metricFrames, framing, sampleRate, confirmedPlateTrack } from '../js/core/capture.js';
 import { catalog, findMove } from '../js/core/training.js';
 import { TESTS, analyzeTest } from '../js/core/tests.js';
 import { TEST_DEMOS } from '../js/core/demoTest.js';
@@ -78,3 +78,34 @@ for (const [name, transform] of Object.entries({
   test('拒绝测速 ' + name, () => assert.deepEqual(lifts(points.map(transform), 50), []));
 test('无标尺', () => assert.deepEqual(lifts(points, 0), []));
 test('未完成上升', () => assert.deepEqual(lifts(points.slice(0, 25), 50), []));
+
+test('异步回传只确认真实采样，保留未返回的下一段',()=>{
+  const gate=confirmedPlateTrack();
+  gate.add(0,points[0]);
+  gate.confirm(0,true);
+  for(let i=1;i<=6;i++)gate.add(i*33,points[i]);
+  gate.confirm(99,true);
+  assert.deepEqual(gate.points.map(p=>p.t),[0,33,66,99]);
+  gate.confirm(198,true);
+  gate.add(231,points[7]);
+  gate.finish();
+  assert.equal(gate.points.length,7);
+  assert.equal(gate.broken,false);
+});
+for(const issue of ['timing','missing','unstable','clock','pose','unconfirmed']) {
+  test('杠铃片采集故障不生成速度 · '+issue,()=>{
+    const gate=confirmedPlateTrack();
+    gate.add(0,points[0]);gate.confirm(0,true);
+    if(issue==='missing')gate.add(33,null);
+    if(issue==='unstable')gate.add(33,points[1],false);
+    if(issue==='timing'||issue==='unconfirmed'){
+      for(let i=1;i<=5;i++)gate.add(i*33,points[i]);
+      if(issue==='timing')gate.confirm(165,true);
+    }
+    if(issue==='clock')gate.add(0,points[0]);
+    if(issue==='pose'){gate.add(33,points[1]);gate.confirm(33,false);}
+    gate.finish();
+    assert.ok(gate.broken);
+    assert.equal(gate.points.length,1);
+  });
+}

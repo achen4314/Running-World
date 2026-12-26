@@ -13,6 +13,17 @@ const fixture = require('node:fs').readFileSync(process.argv[2]).toString('base6
   });
   p.setDefaultTimeout(15000);
   try {
+    if(process.env.SLOW_POSE) {
+      // Keep the main capture clock running during a slow pose response.
+      await p.addInitScript(()=>{
+        const Native=window.Worker;
+        window.Worker=class extends Native {
+          set onmessage(fn){
+            super.onmessage=(e)=>e.data?.landmarks?setTimeout(()=>fn(e),36):fn(e);
+          }
+        };
+      });
+    }
     await p.addInitScript((src) => {
       window.calls = 0;
       navigator.mediaDevices.getUserMedia = async (opts) => {
@@ -125,6 +136,13 @@ const fixture = require('node:fs').readFileSync(process.argv[2]).toString('base6
     assert.ok(counts.every((n) => n >= 15));
     console.log('quality',await p.evaluate(()=>[window.__app.test.result.valid,window.spoken]));
     assert.ok(await p.evaluate(()=>window.spoken.some(msg=>msg.includes('米每秒'))));
+    const reading=await p.evaluate(()=>window.__app.test.result.capture);
+    assert.ok(reading.trackingFps>=20 && !reading.broken);
+    if(process.env.SLOW_POSE){
+      assert.ok(reading.backgroundChecks>0);
+      assert.ok(reading.trackingFrames>reading.frames);
+      console.log('PASS independent plate sampling',reading.trackingFrames,reading.frames);
+    }
     // The plate moves but the body is a still. Never log it as a valid deadlift.
     assert.equal(await p.locator('#test-result [name=kg]').count(),0);
     await click('[data-tsrc=camera]');

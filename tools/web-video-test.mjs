@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { resources,matches,bounded,asset,assetSession } from '../js/io/modelAssets.js';
-import { interval,makeSchedule } from '../js/io/mediaFrames.js';
+import { cachedAsset,resources,matches,bounded,asset,assetSession } from '../js/io/modelAssets.js';
+import { interval,makeSchedule,trackClock } from '../js/io/mediaFrames.js';
 import { candidates,newTrack,stampPose } from '../js/io/poseTrack.js';
 import { continuousLegs,normalizeFrames } from '../js/core/landmarks.js';
 import { detectContacts,buildCycles,stepRhythm,airborneTime } from '../js/core/gait.js';
@@ -235,4 +235,41 @@ test('a corrupt prefix never escapes verification after range recovery',async t=
   });
   assert.ok(await matches((await asset('pose')).bytes,'pose'));
   assert.equal(calls,3);
+});
+
+test('MPEG transport timestamps preserve their origin without adding it to elapsed duration',()=>{
+  const clock=trackClock(1.4666667,3.8000000,{});
+  assert.equal(clock.ptsOrigin,1.4666667);
+  assert.equal(Math.round(clock.total*1000),2333);
+  assert.equal(clock.start,0);
+  const cropped=trackClock(6,12,{startSec:2,maxSeconds:1});
+  assert.deepEqual(cropped,{start:2,end:3,duration:1,total:6,ptsOrigin:6});
+  assert.throws(()=>trackClock(8,6));
+});
+test('optional camera worker never downloads missing resources a second time',async t=>{
+  const saved=globalThis.caches;
+  t.after(()=>{if(saved)globalThis.caches=saved;else delete globalThis.caches;});
+  globalThis.caches={open:async()=>({match:async()=>undefined})};
+  const get=t.mock.method(globalThis,'fetch',async()=>{throw Error('unexpected request');});
+  await assert.rejects(cachedAsset('full'),/未缓存/);
+  assert.equal(get.mock.callCount(),0);
+  const bytes=await file(resources.scalar[0]);
+  globalThis.caches.open=async()=>({match:async()=>new Response(bytes)});
+  const hit=await cachedAsset('scalar');
+  assert.ok(hit.cached);
+  assert.equal(get.mock.callCount(),0);
+});
+test('optional FFmpeg module takes bounded local reads and rejects empty or non-video bytes',async()=>{
+  const {openReader}=await import('../js/io/codecRuntime.js');
+  const payload=await file(resources.formats[0]);
+  const module=await WebAssembly.compile(payload);
+  const custom=WebAssembly.Module.imports(module).filter(e=>e.module!=='wasi_snapshot_preview1');
+  assert.deepEqual(custom.map(e=>[e.module,e.name]),[['local','read_at']]);
+  const calls=[];
+  await assert.rejects(openReader(payload,2000,(pos,size)=>{
+    calls.push([pos,size]);
+    return new Uint8Array(size);
+  },720),/无法打开轨道/);
+  assert.ok(calls.length>0&&calls.every(([p,s])=>p>=0&&s>0&&p+s<=2000));
+  await assert.rejects(openReader(payload,0,()=>assert.fail(),720),/无法打开轨道/);
 });

@@ -5,6 +5,7 @@ import {localDay} from './core/training.js';
 import {pixel} from './ui/pixels.js';
 import {velocityPanel,rhythmPanel} from './ui/performance.js';
 import {reference} from './core/performance.js';
+import {localReplay} from './ui/localReplay.js';
 import {reviewPlate} from './ui/plateReview.js';
 import {athlete} from './ui/athlete.js';
 import {capture,speedText} from './ui/capture.js';
@@ -108,6 +109,21 @@ const S = {
 
 const runVideo = $('#run-video');
 const testVideo = $('#test-video');
+function makeReplay(where,redraw) {
+  return localReplay({
+    refresh: canvas=>{
+      if(S.page!==where)return;
+      applyStageAspect(where,canvas);
+      redraw();
+    },
+    failure:()=>{
+      if(S.page!==where)return;
+      toast('可查看关节轨迹和报告。原片需在本机播放器回看。');
+      redraw();
+    },
+  });
+}
+const runReplay=makeReplay('run',drawRun),testReplay=makeReplay('test',drawTest);
 const runRenderer = createRenderer($('#run-canvas'));
 const testRenderer = createRenderer($('#test-canvas'));
 const cmpRendererA = createRenderer($('#cmp-canvas-a'));
@@ -120,7 +136,11 @@ function go(page, opts = {}) {
   document.body.dataset.page=page;
   leave();
 
-  if(S.page!==page)abortCtl?.abort();
+  if(S.page!==page) {
+    abortCtl?.abort();
+    if(S.page==='run')runReplay.suspend();
+    if(S.page==='test')testReplay.suspend();
+  }
   S.page = page;
   $$('.page').forEach((p) => p.classList.toggle('active', p.dataset.page === page));
   $$('#tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
@@ -400,8 +420,9 @@ function runDemo(key = 'faultySagittal') {
 function applyStageAspect(where, video) {
   const stage = $(where === 'test' ? '#test-stage' : '#run-stage');
   if (!stage) return;
-  if (video && video.videoWidth && video.videoHeight) {
-    const r = video.videoWidth / video.videoHeight;
+  const width=video?.videoWidth ?? video?.width, height=video?.videoHeight ?? video?.height;
+  if (width && height) {
+    const r = width / height;
     stage.style.aspectRatio = String(Math.min(16 / 9, Math.max(0.6, r)));
   } else {
     stage.style.aspectRatio = '';
@@ -425,7 +446,8 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   const prevT = r.tMs;
   r.track = { jumps: sm.jumps, jumpRate: sm.rate };
 
-  const sameMedia = !!mediaUrl && runVideo.src === mediaUrl;
+  const sameMedia = !!mediaUrl && runVideo.src === mediaUrl && !runVideo.error;
+  if(!keepTime && (!mediaUrl || source!=='video'))runReplay.clear();
   r.raw = raw; r.aspect=aspect;
   r.capture=capture;
   r.beltKmh=beltKmh;
@@ -560,7 +582,7 @@ function startRunLoop() {
     const r = S.run;
     if (r.busy) return;
 
-    if (r.playing && !(r.mediaUrl && !videoReady(runVideo))) {
+    if (r.playing && !runReplay.waiting && !(r.mediaUrl && !videoReady(runVideo))) {
       if (r.mediaUrl && videoReady(runVideo)) {
         const vt = runVideo.currentTime * 1000 - r.t0;
         if (runVideo.ended || vt > r.durMs + 40 || vt < -40) {
@@ -586,8 +608,9 @@ function videoReady(v) {
 
 runVideo.addEventListener('error', () => {
   if (!S.run.mediaUrl) return;
+  const enabled=runReplay.activate(S.run.mediaUrl);
   S.run.mediaUrl = null;
-  toast('原片不支持浏览器回放，可继续查看骨架和报告', 3200);
+  if(!enabled)toast('原片不支持浏览器回放，可继续查看关节和报告', 3200);
 });
 
 function stanceAt(tMs) {
@@ -613,7 +636,8 @@ function drawRun() {
     hipR: LM.rHip, kneeR: LM.rKnee, ankleR: LM.rAnkle,
   }[joint];
 
-  const useVideo = !!r.mediaUrl && videoReady(runVideo);
+  const picture=r.mediaUrl && videoReady(runVideo) ? runVideo : runReplay.frame(fr.t);
+  if(picture===undefined)return;
   const sag = S.run.view !== 'frontal';
   const angles = a ? {
     knee: sag
@@ -627,7 +651,7 @@ function drawRun() {
 
   r.lastMap = runRenderer.draw(fr, {
     coach:r.source==='demo'?{frames:r.frames,ms:r.tMs,front:!sag}:null,
-    video: useVideo ? runVideo : null,
+    video: picture,
     fit: r.fit,
     groundY: r.pre ? Math.max(r.pre.ground.left, r.pre.ground.right) + 0.012 : null,
     angles,
@@ -1335,6 +1359,9 @@ async function importVideo(file, where, crop, reuse=null) {
   const current=()=>!signal.aborted && S.page===where && (!testing ||
     (S.test.active===selectedTest.id && !$('#test-detail').hidden));
   abortCtl=controller;
+  clearTimeout(toastT);
+  $('#toast').classList.remove('on');
+  $('#toast').textContent='';
   const previous=S[where].source!=='demo';
   const oldPlaying=S[where].playing;
   if (testing) { S.test.playing=false;testVideo.pause(); }
@@ -1377,8 +1404,9 @@ async function importVideo(file, where, crop, reuse=null) {
       let phase='逐帧分析';
       res=await mod.analyzeVideoFile(file,document.createElement('video'),kit,{
         signal,crop,stepFps:60,uniform:true,onPreview,
-        onMode: mode=>{
-          phase=({hevc:'HEVC 兼容解码',play:'播放采样',seek:'逐帧定位',decode:'逐帧分析'})[mode]||'读取视频';
+        onMode: (mode,fraction)=>{
+          if(mode==='formats')return update('准备兼容解码',Math.round(100*fraction)+'% · 仅在本机处理',fraction);
+          phase=({compatible:'本机兼容解码',hevc:'HEVC 兼容解码',play:'播放采样',seek:'逐帧定位',decode:'逐帧分析'})[mode]||'读取视频';
           update(phase,'读取画面',0);
         },
         onProgress:(p,n,meta)=>{
@@ -1407,6 +1435,7 @@ async function importVideo(file, where, crop, reuse=null) {
       const prior=saved.get(i);
       const shouldSave=save && !prior;
       let valid;
+      (testing?testReplay:runReplay).bind(file,res.url,res.decoder);
       if (testing) {
         S.test.source='video';
         $$('#test-src-row .chip-btn').forEach(b=>b.classList.toggle('active',b.dataset.tsrc==='video'));
@@ -1569,6 +1598,8 @@ function openTest(id,replay=null) {
 $('#test-back').addEventListener('click', () => {
   abortCtl?.abort(); testVideo.pause(); S.test.playing=false; stopStream();
   S.test.active=null;
+  testReplay.clear();
+  renderScan($('#test-scan'),null);
   S.test.bench?.stop();
   $('#test-list').hidden = false;
   $('#test-detail').hidden = true;
@@ -1595,6 +1626,7 @@ function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.asp
   renderScan($('#test-scan'),captureQuality);
   const norm = normalizeFrames(frames);
   const t = S.test;
+  if(!mediaUrl || t.source!=='video')testReplay.clear();
   t.bench?.stop();t.bench=null;
   t.frames = norm;
   t.fit = fitOf(norm);
@@ -1608,7 +1640,13 @@ function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.asp
   if (mediaUrl) {
     testVideo.pause();
     testVideo.loop = false;
-    testVideo.onerror=()=>{if(t.mediaUrl===mediaUrl){t.mediaUrl=null;URL.revokeObjectURL(mediaUrl);toast('可查看关节轨迹和结果，浏览器无法播放原片');}};
+    testVideo.onerror=()=>{
+      if(t.mediaUrl!==mediaUrl)return;
+      const enabled=testReplay.activate(mediaUrl);
+      t.mediaUrl=null;
+      URL.revokeObjectURL(mediaUrl);
+      if(!enabled)toast('可查看关节轨迹和结果，浏览器无法播放原片');
+    };
     testVideo.onloadedmetadata=()=>{applyStageAspect('test',testVideo);testVideo.currentTime=norm[0].t/1000;$('#speed').onchange();};
     testVideo.src = mediaUrl;
     testVideo.muted = true;
@@ -1683,7 +1721,7 @@ function startTestLoop() {
     const dt = Math.min(120, now - testLast);
     testLast = now;
     const t = S.test;
-    if (S.page !== 'test' || !t.frames || !t.playing) return;
+    if (S.page !== 'test' || !t.frames || !t.playing || testReplay.waiting) return;
     if (t.mediaUrl && videoReady(testVideo)) {
       t.tMs = clamp(testVideo.currentTime * 1000-t.frames[0].t, 0, t.durMs);
       if (t.tMs >= t.durMs - 20 || testVideo.ended) {
@@ -1710,7 +1748,9 @@ function drawTest() {
   const t = S.test;
   if (!t.frames) return;
   const i = clamp(t.idx, 0, t.frames.length - 1);
-  const useVideo = !!t.mediaUrl && videoReady(testVideo);
+  const picture=t.mediaUrl && videoReady(testVideo) ? testVideo : testReplay.frame(t.frames[i].t);
+  if(picture===undefined)return;
+  const useVideo=!!picture;
   const lift=Array.isArray(t.result?.reps)?t.result:null;
   if(lift && $('#arm-now')){
     $('#arm-now').textContent=lift.chart.series.map(a=>a.label+' '+f1(a.values[i])+'°').join(' · ');
@@ -1719,7 +1759,7 @@ function drawTest() {
   testRenderer.draw(t.frames[i], {
     coach:t.source==='demo'?{frames:t.frames,ms:t.tMs,id:t.active,front:TESTS.find(d=>d.id===t.active)?.view==='frontal'}:null,
     trail:lift?t.frames.slice(Math.max(0,i-20),i+1).map(f=>f.lm[15+lift.side]).filter(p=>p.v>.35):null,
-    video: useVideo ? testVideo : null,
+    video: picture,
     fit: t.fit,
     grid: !useVideo,
     groundY: useVideo ? null : 0.9,
@@ -2371,7 +2411,7 @@ function trackModel() {
     try {
       const { prepareOffline }=await import('./io/modelAssets.js');
       const ok=await prepareOffline(p=>{summary.textContent='正在准备离线识别 · '+p+'%';});
-      summary.textContent=ok?'全身、轻量和独立识别资源均已缓存。':'本次可用，存储空间不足或浏览器限制了离线保存。';
+      summary.textContent=ok?'全身、轻量、独立识别和兼容解码均已缓存。':'本次可用，存储空间不足或浏览器限制了离线保存。';
     } catch {
       summary.textContent='下载未完成。联网后再点一次，已保存的部分可复用。';
     } finally { prepare.disabled=false; }
@@ -2555,7 +2595,7 @@ function showAtlas(){
 document.addEventListener('keydown',e=>{
   if(S.page==='home'&&e.key==='/'&&e.target.tagName!=='INPUT'){e.preventDefault();$('#find').click();}
 });
-addEventListener('pagehide',stopStream);
+addEventListener('pagehide',()=>{stopStream();runReplay.suspend();testReplay.suspend();});
 
 async function restoreCloud(snapshot){
   const ids=new Set(sessions.map(x=>x.id));

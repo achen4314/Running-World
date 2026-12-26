@@ -243,7 +243,40 @@ export async function analyzeVideoFile(file, videoEl, kit, options = {}) {
         }
       }
     }
-    if (!info) info = await nativeVideo(videoEl,url,options,create);
+    // Prefer a source-timestamp reader for legacy containers. Decoding
+    // through real-time playback can drop frames on a busy device.
+    let triedCompatibility=false;
+    const eligible=!options.nativeOnly && file instanceof Blob && file.size>=128;
+    const compatible=async()=>{
+      triedCompatibility=true;
+      const {decodeCompatible}=await import('./compatDecode.js');
+      return decodeCompatible(file,options,await create());
+    };
+    const guard=e=>{
+      abortCheck(signal);
+      if(['MODEL_UNAVAILABLE','INFERENCE_FAILED'].includes(e.code))throw e;
+    };
+    if(!info && eligible && (typeof VideoDecoder!=='undefined' ||
+        /\.(avi|flv|wmv|asf|mpe?g|rm|rmvb|vob|ogv)$/i.test(file.name||''))) {
+      try { info=await compatible(); }
+      catch(e) { guard(e); }
+    }
+    if (!info) {
+      try { info=await nativeVideo(videoEl,url,options,create); }
+      catch(original) {
+        guard(original);
+        if(!eligible)throw original;
+        if(!triedCompatibility) {
+          resetVideo(videoEl);
+          try { info=await compatible(); }
+          catch(e) {guard(e);}
+        }
+        if(!info) {
+          if(navigator.onLine===false)throw Error('此视频需要兼容解码，请联网备好离线资源后重试原片');
+          throw original;
+        }
+      }
+    }
     abortCheck(signal);
     const out = track.finish();
     const frames = out.frames;
@@ -253,7 +286,7 @@ export async function analyzeVideoFile(file, videoEl, kit, options = {}) {
       ...out, url, startSec:info.start, aspect:info.aspect,
       durationMs:Math.round(info.duration*1000), videoDurationMs:Math.round(info.total*1000),
       sampledFps:span>0 ? (frames.length-1)*1000/span : 0,
-      decoder:info.decoder, decoded:info.decoded, codec:info.codec, model:poseKitState.model,
+      decoder:info.decoder, decoded:info.decoded, ptsOriginMs:Math.round((info.ptsOrigin||0)*1000), codec:info.codec, model:poseKitState.model,
       delegate:kit.landmarker.__delegate || 'unknown', viaSeek:info.decoder==='seek',
     };
   } catch (e) {

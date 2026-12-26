@@ -1,5 +1,6 @@
-import { framing, plate, lifts, sampleRate } from '../core/capture.js';
-import { loadPoseKit, pickMime } from '../io/poseSource.js';
+import { cameraLane } from '../io/cameraLane.js';
+import { framing, plate, lifts, sampleRate, confirmedPlateTrack } from '../core/capture.js';
+import { loadPoseKit, pickMime, poseKitState } from '../io/poseSource.js';
 import { candidates } from '../io/poseTrack.js';
 import { createRenderer } from './skeleton.js';
 import { bodyFit } from './compare.js';
@@ -78,6 +79,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
     previewUrl,
     phase,
     selection,
+    lane,
     frameId;
   let redraw;
   const demoSize = new ResizeObserver(() => {
@@ -91,6 +93,8 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
     };
   function release() {
     serial++;
+    lane?.close();
+    lane=null;
     clearInterval(timer);
     cancelAnimationFrame(raf);
     if (frameId != null) video.cancelVideoFrameCallback?.(frameId);
@@ -212,8 +216,10 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
       aspect,
       wall = 0,
       spoken = 0, warned='', lastWarn=-Infinity, since=0, lastIssue='';
+    const plateTrack=confirmedPlateTrack();
+    let processing=false,backgroundChecks=0;
     const frames = [],
-      points = [],
+      points = plateTrack.points,
       chunks = [];
     let broken = false,
       priorPixels,
@@ -250,6 +256,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
       if (id !== serial) return;
       await kit.reset();
       if (id !== serial) return;
+      if(tracking && poseKitState.offline) lane=cameraLane(poseKitState.model);
       cancelAnimationFrame(raf);
       setup.hidden = illustration.hidden = true;
       live.hidden = false;
@@ -333,7 +340,35 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
               screen.stroke();
             }
           }
-          const result = await kit.infer(work, Math.round(time * 1000));
+          const measuring=phase==='record' && tracking;
+          const parallel=measuring && lane?.ready;
+          if(measuring) {
+            plateTrack.add((time-start)*1000,selection,time>=unstableUntil && light>=35 && light<=235);
+            if(plateTrack.broken) {
+              broken=true;
+              counter.textContent='';
+            }
+          }
+          if(processing) {schedule();return;}
+          const ms=Math.round(time*1000);
+          let result;
+          if(parallel) {
+            processing=true;
+            schedule();
+            try {
+              result=await lane.infer(pixels,ms);
+              backgroundChecks++;
+            } catch {
+              if(id!==serial || phase==='review')return;
+              lane?.close();
+              lane=null;
+              // The live canvas may already contain another frame.
+              const still=document.createElement('canvas');
+              still.width=w; still.height=h;
+              still.getContext('2d').putImageData(pixels,0,0);
+              result=await kit.infer(still,ms);
+            } finally {processing=false;}
+          } else result=await kit.infer(work,ms);
           if (id !== serial || phase === 'review') return;
           const poses = candidates(result.landmarks,w,h).map(body=>body.p);
           const problem =
@@ -411,14 +446,15 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
                 lm: poses[0].map(({ x, y, z, visibility }) => ({ x, y, z: z ?? 0, v: visibility ?? 1 })),
               });
             if (tracking) {
-              if (!selection || time < unstableUntil || problem) {
-                broken = true;
-                counter.textContent = '';
-              } else points.push({ ...selection, t: (time - start) * 1000 });
+              const stamp=(time-start)*1000;
+              if(!measuring)plateTrack.add(stamp,selection,!problem);
+              plateTrack.confirm(stamp,!problem);
+              broken=plateTrack.broken;
+              if(broken)counter.textContent='';
             }
             if (!tracking && feedback && frames.length && checks % 10 === 0) spoken = feedback(frames, aspect, spoken);
             badge.textContent =
-              '● ' + (t / 1000).toFixed(1) + ' s  ·  ' + Math.round(sampleRate(frames)) + ' fps';
+              '● ' + (t / 1000).toFixed(1) + ' s  ·  ' + Math.round(sampleRate(tracking?points:frames)) + ' fps';
             status.textContent = broken
               ? '跟踪丢失，本组不提供测速'
               : issue
@@ -433,7 +469,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
               counter.textContent = reps.length ? reps.at(-1).speed.toFixed(2) + ' m/s' : '';
             }
           }
-          schedule();
+          if(!parallel)schedule();
         } catch (error) {
           if (id === serial && phase !== 'review') intro(error.code==='MODEL_UNAVAILABLE' ? error.message : '取景中断，请重新拍摄或导入视频。');
         }
@@ -448,6 +484,12 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
     function finish() {
       if (phase !== 'record') return;
       phase = 'review';
+      if(tracking) {
+        plateTrack.finish();
+        broken=plateTrack.broken;
+      }
+      lane?.close();
+      lane=null;
       window.speechSynthesis?.cancel();
       clearInterval(timer);
       counter.textContent = '';
@@ -466,7 +508,10 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
       const reps = tracking && !broken && ok ? lifts(points, Number(diam.value)) : [];
       d.scrollTop = 0;
       $('small').textContent = '03 / 03　检查本组';
-      badge.textContent = frames.length + ' 帧 · ' + fps.toFixed(1) + ' fps';
+      const trackingFps=sampleRate(points);
+      badge.textContent = tracking
+        ? '杠铃片 '+trackingFps.toFixed(1)+' fps · 人体 '+fps.toFixed(1)+' fps'
+        : frames.length+' 帧 · '+fps.toFixed(1)+' fps';
       status.textContent = !ok
         ? '有效画面不足，请延长拍摄并保持全身入镜。'
         : tracking
@@ -493,7 +538,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
         const url = recorded ? URL.createObjectURL(recorded) : null;
         close();
         accept({ frames, aspect, fps, url, reps, quality:{fps,frames:frames.length,percent:Math.round(frames.length/checks*100),
-          tracking,broken,diameterCm:tracking?Number(diam.value):null} });
+          tracking,broken,backgroundChecks,trackingFps,trackingFrames:points.length,diameterCm:tracking?Number(diam.value):null} });
       };
     }
   }

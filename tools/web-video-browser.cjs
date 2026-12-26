@@ -15,7 +15,7 @@ async function offlineOrigin() {
     webmanifest:'application/manifest+json',json:'application/json',png:'image/png',svg:'image/svg+xml',wasm:'application/wasm'};
   const srv=http.createServer((req,res)=>{
     const path=new URL(req.url,'http://localhost').pathname.replace(/^\/Running-World\//,'') || 'index.html';
-    if(!/^(js\/|css\/|vendor\/|icon-|index\.html|sw\.js|favicon\.svg|manifest\.webmanifest)/.test(path) ||
+    if(!/^(js\/|css\/|vendor\/|icon-|index\.html|open\.html|sw\.js|favicon\.svg|manifest\.webmanifest)/.test(path) ||
         !/^[a-z0-9_./-]+$/i.test(path) || path.includes('..')) return res.writeHead(404).end();
     fs.readFile(resolve(__dirname,'..',path),(e,bytes)=>{
       if(e) return res.writeHead(404).end();
@@ -24,7 +24,7 @@ async function offlineOrigin() {
     });
   });
   await new Promise((ok,fail)=>srv.once('error',fail).listen(0,'127.0.0.1',ok));
-  base='http://127.0.0.1:'+srv.address().port+'/Running-World/?v=421';
+  base='http://127.0.0.1:'+srv.address().port+'/Running-World/?v=422';
   return ()=>{if(srv.listening){srv.close();srv.closeAllConnections();}};
 }
 async function rows() {
@@ -136,6 +136,10 @@ async function main() {
     assert.ok(offline.every(x=>!x.virtual));
     assert.equal(offline[0].speed,NaN);
     assert.equal(await page.evaluate(async()=> (await import('./js/io/poseSource.js')).poseKitState.fromCache),true);
+    assert.match(await input('short.wmv'),/识别 70\/70/);
+    assert.equal(await page.evaluate(()=>window.__app.run.capture?.decoder),'compat');
+    assert.equal((await rows()).length,5);
+    console.log('PASS offline compatibility worker and cached WASM');
     assert.deepEqual(writes,[]);
     assert.deepEqual(errors,[]);
     console.log('PASS offline import, independent speed inputs, zero uploads, no page exceptions');

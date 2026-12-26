@@ -1,10 +1,10 @@
-# Running World · 网页版 4.2.1
+# Running World · 网页版 4.2.2
 
 本地优先的跑步与动作分析工作台。访问仓库的默认分支 hawkin 获取开发版本。GitHub Pages 由单独的 gh-pages 分支发布，版本可能不同。
 
 ## 网页视频分析
 
-[直接导入视频](https://achen4314.github.io/Running-World/?v=421#run) · [运动图谱](https://achen4314.github.io/Running-World/?v=421) · [动作测试](https://achen4314.github.io/Running-World/?v=421#test)
+[直接导入视频](https://achen4314.github.io/Running-World/open.html?v=422#run) · [运动图谱](https://achen4314.github.io/Running-World/?v=422) · [动作测试](https://achen4314.github.io/Running-World/open.html?v=422#test)
 
 在跑步或测试页选择视频即可。第一次联网时，选片和识别资源准备可以同时进行。正常使用只需要当前引擎。「我的」里的「备好全部离线识别资源」可同时下载备用引擎。离线使用前需确认页面与识别资源均已缓存。清除网站数据、空间不足或浏览器回收缓存后需要重新联网。历史数据和备份请单独保管。
 
@@ -13,6 +13,14 @@
 - 跑台速度可选填，单位为 km/h，仅用于当前视频。跑速取输入值除以 3.6，同侧步幅为匀速乘以同侧触地间隔。无标定时不从画面位移推断绝对速度。慢放、倍速导出和剪辑过的影片按文件播放时间计算。
 - 侧面或斜向的深蹲优先看屈伸，过头深蹲的膝内扣需正面机位。25 个原有分析入口保留，徒手深蹲升级为第 26 个可拍摄分析的动作。动作库原有标识和历史记录保留。
 - 触地、腾空、角度与负荷均为视频估计。有效帧间距、视角、遮挡和运动模糊会影响结果。未通过可见性、动作幅度或连续性检查的片段仅用于浏览轨迹，不作为完整测试成绩。来源和许可证见 [第三方说明](vendor/NOTICE.md)。
+
+### 网页 4.2.2 的识别与回放
+
+网页优先读视频轨道及原始时间戳。当前浏览器缺少相应解码能力时，可尝试 HEVC 解码、按需加载的本机兼容解码或浏览器播放采样。常规 MP4 无需额外下载兼容解码器。兼容解码器约 3.9 MB，包含在「备好全部离线识别资源」约 46 MB 的总量内。仅保留少量解码画面，关闭或替换视频后释放对应工作线程。历史记录保留关节和报告，重新打开历史时没有原片。原片受保护、损坏、编码不支持、超过设备资源或全身长期不可见时，无法保证有可用的分析记录。
+
+- 报告的识别帧数以实际采样为分母。按时间戳最多每秒采样 60 次。兼容播放与定位采样的时间分辨率可能更低。带起始偏移的视频按经过时间显示，关节导出中的 `ptsOriginMs` 可用于恢复时间基准。
+- 实时杠铃测速在能读取缓存模型且支持后台识别的浏览器里，分开采集人体和杠铃片。仪表分别显示两路的实际帧率。后台不可用时自动回到前台识别。测速只使用有效人体观察之间的真实圆片位置，不插入估计位置。主体确认间隔超过 150 毫秒、机位明显抖动、跟踪中断或圆片采样低于 20 帧/秒时不报速度。已知直径用于图像尺度换算，平均垂直速度为上升距离除以上升用时。模拟视频检查不替代与实物传感器同步对照。
+- 兼容解码器与构建源文件见[开源说明](vendor/NOTICE.md)。FFmpeg 源码包随静态发行包提供，普通访问不会下载它。
 
 ## 微信小程序和网站
 
@@ -344,6 +352,10 @@ node tools/camera-test.cjs /path/to/pose.jpg
 node tools/video-pipeline-test.mjs
 node --test tools/web-video-test.mjs
 APP_URL=http://127.0.0.1:5186/ node tools/web-video-browser.cjs /path/to/fixtures
+# 独立浏览器和 FFmpeg，提供一段 2.5 秒以上、侧面全身清晰的匀速跑步视频
+APP_URL=http://127.0.0.1:5186/ node tools/web-compat-browser.cjs /path/to/runner.mp4
+WEBKIT=1 APP_URL=http://127.0.0.1:5186/ node tools/web-compat-browser.cjs /path/to/runner.mp4
+SLOW_POSE=1 APP_URL=http://127.0.0.1:5186/ node tools/camera-test.cjs /path/to/pose.jpg
 ```
 
 ---
