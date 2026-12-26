@@ -1,3 +1,4 @@
+import { matchedRuns } from '../core/comparison.js';
 const dateKey = d => new Date(d).toLocaleDateString('sv-SE');
 let month = new Date(), filter='', range=0, metric='score', view='';
 month.setDate(1);
@@ -5,8 +6,9 @@ const options = (map,v) => Object.entries(map).map(([k,label])=>`<option value="
 export function progress(box, sessions, render, trend) {
   const y=month.getFullYear(), m=month.getMonth(), days=new Date(y,m+1,0).getDate();
   const runs=sessions.filter(r=>r.kind!=='test');
-  const data=runs.filter(r=>(!range || Date.now()-r.at<range*86400000) && (!view||r.view===view) && Number.isFinite(r[metric]));
-  const labels={score:'跑姿评分',cadence:'步频',kli:'膝负荷估算'};
+  const filtered=runs.filter(r=>(!range || Date.now()-r.at<range*86400000) && (!view||r.view===view) && Number.isFinite(r[metric]));
+  const data=matchedRuns(filtered,metric);
+  const labels={score:'跑姿参考分',cadence:'步频',kli:'膝负荷估算'};
   const counts=new Map();
   sessions.forEach(r=>counts.set(dateKey(r.at),(counts.get(dateKey(r.at))||0)+1));
   const dateButtons=Array.from({length:days},(_,i)=>{
@@ -23,7 +25,7 @@ export function progress(box, sessions, render, trend) {
     <select aria-label="机位">${options({'':'全部机位',frontal:'正面',sagittal:'侧面',oblique:'斜向'},view)}</select>
     <select aria-label="时间范围">${options({7:'7 天',30:'30 天',90:'90 天',365:'一年',0:'全部时间'},range)}</select></div>
     ${data.length>1?trend(data,metric,labels[metric]):'<p class="empty">同一条件下至少需要两条跑步记录才能显示趋势。</p>'}
-    <small>建议选择相同机位和配速的记录对照。</small></div>`;
+    <small>${filtered.length>data.length?'本次有 '+(filtered.length-data.length)+' 条条件不符，仍可从历史查看。':''}按最近一条可用记录匹配机位、版本和已填跑速。</small></div>`;
   box.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{filter=filter===b.dataset.day?'':b.dataset.day; render();});
   box.querySelectorAll('[data-month]').forEach(b=>b.onclick=()=>{month.setMonth(month.getMonth()+Number(b.dataset.month));filter='';render();});
   const [a,b,c]=box.querySelectorAll('select');

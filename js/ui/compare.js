@@ -1,3 +1,4 @@
+import { comparisonIssue } from '../core/comparison.js';
 import {metricFrames} from '../core/capture.js';
 // 两次分析并排对比：同一相位下的两副骨骼 + 同一张图上的两条曲线
 //
@@ -186,22 +187,22 @@ function verdictText(a, b) {
   const head = parts.length ? `${parts.join('、')}。` : '两次差别不大。';
 
   if (Number.isFinite(ds) && ds >= 2 && Number.isFinite(dk) && dk <= -2) {
-    return `${head}动作更省力，改动方向是对的——保持这个做法，两周后再用同一机位复测。`;
+    return `${head}参考分上升，膝负荷估算下降。是否更省力还需结合相同跑速下的实际感受。`;
   }
   if (Number.isFinite(ds) && ds >= 2 && Number.isFinite(dk) && dk > 2) {
-    return `${head}动作看起来更顺，但关节压力反而上去了，先别加跑量，重点看下面「落点超前」与「触地膝角」两项。`;
+    return `${head}参考分和膝负荷估算同时升高，建议回看落点和触地膝角。`;
   }
   if (Number.isFinite(ds) && ds <= -2) {
-    return `${head}这次不如上一次。先对比下面几项，找出是哪一项退步，再决定要不要继续改。`;
+    return `${head}本次参考分较低，请回看原片并核对拍摄条件。`;
   }
   if (Number.isFinite(dk) && Math.abs(dk) >= 4) {
-    return `${head}评分变化不大，但负荷方向已经变了，建议以负荷为准继续观察。`;
+    return `${head}本次膝负荷估算有变化，建议用相同条件复测。`;
   }
   return `${head}保持同一机位、同一速度多测几次，单次的小波动不必过度解读。`;
 }
 
 export function diffBlock(a, b) {
-  const mixedAnalysis=a.result.quality?.algorithm!==b.result.quality?.algorithm;
+  const issue = comparisonIssue(a,b);
   const rows = DIFF_ROWS.map((row) => {
     const va = row.get(a.result);
     const vb = row.get(b.result);
@@ -209,14 +210,13 @@ export function diffBlock(a, b) {
     const delta = vb - va;
     const eps = row.eps || 0.5;
     let cls = 'flat';
-    if (!mixedAnalysis && Math.abs(delta) > eps) {
+    if (!issue && Math.abs(delta) > eps) {
       if (row.dir === 'higher') cls = delta > 0 ? 'down' : 'up';
       else if (row.dir === 'lower') cls = delta < 0 ? 'down' : 'up';
     }
     return { ...row, va, vb, delta, cls };
   }).filter(Boolean);
 
-  const mixedView = a.result.view !== b.result.view;
   const table = rows.length
     ? `<table class="cmp">
         <thead><tr><th>项目</th><th>A · 之前</th><th>B · 之后</th><th>变化</th></tr></thead>
@@ -225,18 +225,17 @@ export function diffBlock(a, b) {
             <td>${r.label}</td>
             <td class="num">${f(r.va, r.dec)}</td>
             <td class="num">${f(r.vb, r.dec)}</td>
-            <td class="num ${r.cls}">${r.delta > 0 ? '+' : ''}${f(r.delta, r.dec > 0 ? 1 : 0)}</td>
+            <td class="num ${r.cls}">${issue ? '—' : (r.delta > 0 ? '+' : '') + f(r.delta, r.dec > 0 ? 1 : 0)}</td>
           </tr>`).join('')}
         </tbody>
       </table>
-      <p class="cmp-note">${mixedAnalysis?'两次计算版本不同，差值只供查阅。':'绿色与红色表示相对参考值的变化。'}
-        ${mixedView ? '机位不同，建议同机位复测。' : '同机位、同速度下的对比才有意义。'}</p>`
+      <p class="cmp-note">${issue?'保留两次测量值，不判断进退。':'请核对两次跑速与拍摄距离。'}</p>`
     : '<p class="cmp-note">没有可对上的共同指标（可能两次视角完全不同）。</p>';
 
   return `<div class="card">
     <div class="card-head"><h3>逐项差异</h3><span class="sub">B 相对 A</span></div>
     <div class="card-body">
-      <p class="verdict-line">${mixedAnalysis?'建议用同一版本复算两段原片后再比较。':verdictText(a, b)}</p>
+      <p class="verdict-line">${issue || verdictText(a, b)}</p>
       ${table}
     </div>
   </div>`;

@@ -1,4 +1,4 @@
-import { cameraLane } from '../io/cameraLane.js';
+import { cameraLane, warmCameraTrack } from '../io/cameraLane.js';
 import { framing, plate, lifts, sampleRate, confirmedPlateTrack, poseChecks, plateGapLimit, poseGapLimit } from '../core/capture.js';
 import { loadPoseKit, pickMime, poseKitState } from '../io/poseSource.js';
 import { candidates } from '../io/poseTrack.js';
@@ -477,23 +477,37 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
         } else if (phase === 'count') {
           counter.textContent = Math.ceil((deadline - lastFrame) / 1000);
           if (lastFrame >= deadline) {
-            phase = 'record';
-            wall = performance.now();
-            counter.textContent = '';
-            go.disabled = false;
-            go.textContent = '结束拍摄';
-            back.hidden = $('[data-file]').hidden = true;
-            $('small').textContent = '02 / 03　采集中';
             if (tracking && lane?.ready && typeof MediaStreamTrackProcessor === 'function') {
+              counter.textContent = '';
+              status.textContent = '同步相机 · 保持起始姿势';
               try {
                 const track = input.getVideoTracks()[0];
                 const processor = new MediaStreamTrackProcessor({ track, maxBufferSize: 6 });
                 const reader = processor.readable.getReader();
                 frameReader = reader;
-                last = unstableUntil = lastWarn = -Infinity;
-                firstReadTimer = setTimeout(() => readFailed(reader), 1200);
-              } catch { /* The video element remains available as a fallback. */ }
+                const active = () => id === serial && frameReader === reader && phase === 'count';
+                const timeout = setTimeout(() => { if (active()) stopReader(); }, 1200);
+                let ready;
+                try { ready = await warmCameraTrack(reader, aspect, active); }
+                finally { clearTimeout(timeout); }
+                if (id !== serial || phase !== 'count') return;
+                if (ready && active()) {
+                  last = unstableUntil = lastWarn = -Infinity;
+                  firstReadTimer = setTimeout(() => readFailed(reader), 1200);
+                } else stopReader();
+              } catch {
+                if (id !== serial || phase !== 'count') return;
+                stopReader();
+              }
             }
+            phase = 'record';
+            wall = performance.now();
+            counter.textContent = '';
+            go.disabled = false;
+            go.textContent = '结束拍摄';
+            status.textContent = '正在采集';
+            back.hidden = $('[data-file]').hidden = true;
+            $('small').textContent = '02 / 03　采集中';
             if (window.MediaRecorder)
               try {
                 const mimeType = pickMime();

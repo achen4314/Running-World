@@ -1,3 +1,4 @@
+import { matchedRuns } from '../core/comparison.js';
 import { timedSession, completedSets, describeBudget, planDiff } from '../core/budget.js';
 import { calendar, hint } from './journey.js';
 import { mountAssistant } from './assistant.js';
@@ -233,7 +234,7 @@ export function showStudio(page, api) {
       $('[data-recheck]').onclick = () => {
         const latest = retest(runs, today) || runs[0],
           before = latest && baseline(runs, latest);
-        if (!before) return toast('需要两次同机位的跑姿记录');
+        if (!before) return toast('需要两次采样充分、条件一致的跑姿记录');
         api.compare(before, latest);
       };
     all('[data-do]').forEach(
@@ -401,10 +402,10 @@ export function showStudio(page, api) {
     const rows = logs.filter((l) => dates.includes(l.day)),
       minutes = dates.map((d) => rows.filter((l) => l.day === d).reduce((s, l) => s + l.seconds, 0));
     const recent = runs.filter((r) => dates.includes(localDay(r.at))),
-      same = recent.filter((r) => r.view === recent[0]?.view);
+      same = matchedRuns(recent);
     area.innerHTML = `<div class="flex"><h3>近 ${range} 天</h3><button class="btn sm" id="period">${range === 7 ? '月报' : '周报'}</button></div><section class="card panel"><div class="stats"><div>训练天数<b>${new Set(rows.map((r) => r.day)).size}</b></div><div>计时分钟<b>${(minutes.reduce((a, b) => a + b, 0) / 60).toFixed(1)}</b></div><div>跑姿分析<b>${recent.length}</b></div></div>
    <div class="bars">${minutes.map((v, i) => `<i style="height:${Math.max(3, (100 * v) / Math.max(1, ...minutes))}%" title="${dates[i]} · ${v}秒"></i>`).join('')}</div><div class="flex"><small>${dates[0]}</small><small>${today}</small></div>
-   <p>${same.length > 1 ? '同机位评分从 ' + same.at(-1).score.toFixed(1) + ' 到 ' + same[0].score.toFixed(1) + '，请核对配速。' : '等待同机位复测'}</p>${button('me', '详细趋势')} ${button('run', '重新评估', 'primary')}</section>
+   <p>${same.length > 1 ? '可比记录的参考分从 ' + same.at(-1).score.toFixed(1) + ' 到 ' + same[0].score.toFixed(1) + '，请核对配速。' : '等待同条件复测'}</p>${button('me', '详细趋势')} ${button('run', '重新评估', 'primary')}</section>
    <section class="card panel"><h3>训练记录</h3>${rows.map((x, i) => `<article class="task"><div><b>${x.day} · ${esc(findMove(x.move)?.name || x.exerciseName || '训练')}</b><p>${esc([types[x.setType], x.reps ? x.reps + ' 次' : '', x.kg != null ? x.kg + ' kg' : ''].filter(Boolean).join(' · '))} ${clock(x.seconds)} · ${esc(x.feel)}　${esc(x.note)}</p>${x.testId && records.some((r) => r.id === x.testId) ? `<button class="link-btn" data-origin="${i}">查看测试</button>` : ''}</div><button data-drop="${i}">删除</button></article>`).join('') || '<p>本期暂无训练反馈。</p>'}</section>`;
     all('[data-origin]').forEach(
       (b) => (b.onclick = () => api.openRecord(records.find((r) => r.id === rows[b.dataset.origin].testId))),

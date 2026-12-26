@@ -1,3 +1,4 @@
+import { comparisonIssue } from './comparison.js';
 import { timedSession } from './budget.js';
 import { TESTS } from './tests.js';
 
@@ -99,7 +100,8 @@ export function recommend(run, goal, logs) {
 }
 export function explain(question, runs, logs, activities) {
   const r = runs[0],
-    prev = runs.find((x) => x.id !== r?.id && x.view === r.view);
+    metric = /步频/.test(question) ? 'cadence' : 'score',
+    prev = runs.find((x) => x.id !== r?.id && !comparisonIssue(x, r, metric));
   const last = logs[0],
     km = activities.reduce((s, a) => s + a.km, 0);
   if (/完成|多久|周报|里程|跑量/.test(question))
@@ -132,12 +134,12 @@ export function explain(question, runs, logs, activities) {
       unit +
       '。' +
       (Number.isFinite(delta)
-        ? '与上次同机位相比' +
+        ? '与上次可比记录相比' +
           (delta >= 0 ? '增加 ' : '减少 ') +
           Math.abs(delta).toFixed(1) +
           unit +
           '。请同时核对配速与拍摄距离。'
-        : '再完成一次同机位分析即可对照。')
+        : (comparisonIssue(r, r, metric) ? '样本条件不足，暂不比较。' : '请保持同机位、同跑速复测。'))
     );
   };
   if (/步频/.test(question)) return text('步频', 'cadence', ' 步/分');

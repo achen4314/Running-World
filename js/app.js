@@ -1,4 +1,4 @@
-import {restorePrefs,savePrefs,real,linksFor} from './core/journey.js';
+import {restorePrefs,savePrefs,real,linksFor,baseline} from './core/journey.js';
 import {recordSet,validationCard,growth} from './ui/journey.js';
 import {snapshot} from './ui/cloud.js';
 import {localDay} from './core/training.js';
@@ -1243,7 +1243,7 @@ function renderSummary() {
     ? `<div class="notice">${q.cycles} 个周期 · 可见率 ${Math.round(q.coverage * 100)}% · ${q.sideUncertain?'本段不比较左右腿':'建议复测'}</div>`
     : '';
   const obliqueStrip = q.oblique
-    ? `<div class="notice">相机大约在 ${Number.isFinite(q.viewYawDeg) ? `${q.viewYawDeg}°` : '45°'} 的斜向：跨步与膝角已按夹角做投影校正，看趋势没问题；想要更准的绝对值，补拍一段标准侧面即可。</div>`
+    ? `<div class="notice">相机大约在 ${Number.isFinite(q.viewYawDeg) ? `${q.viewYawDeg}°` : '45°'} 的斜向。跨步与膝角经过投影校正，建议补拍标准侧面。</div>`
     : '';
 
   box.innerHTML = `
@@ -1257,7 +1257,7 @@ function renderSummary() {
       <div>
         <h4>${esc(r.summary.headline)}</h4>
         <p>${r.faults.length ? `共发现 ${r.faults.length} 处可以调整的习惯，其中 ${r.faults.filter((x) => x.severity === 3).length} 处比较明显。` : '动作整体协调，没有发现明显问题。'}</p>
-        ${S.run.prev ? `<button class="link-btn" id="btn-cmp-prev" style="margin:6px 0 0;padding:0">和上次并排对比 →</button>` : ''}
+        ${S.run.prev ? `<button class="link-btn" id="btn-cmp-prev" style="margin:6px 0 0;padding:0">和上次可比记录对照 →</button>` : ''}
       </div>
     </div>
 
@@ -2306,9 +2306,8 @@ function runRow(raw,result,meta) {
 function saveHistory() {
   const r=S.run;
   if (!r.result?.quality.sufficient || r.source==='demo') return;
-  r.prev=loadHistory().find(x=>x.view===r.view &&
-    x.result?.quality?.algorithm===r.result.quality.algorithm);
   r.saved=runRow(r.raw,r.result,{id:newId(),at:r.at,label:r.label,height:S.height,mass:S.mass,fps:r.fps,aspect:r.aspect,source:r.source,capture:r.capture,beltKmh:r.beltKmh});
+  r.prev=baseline(loadHistory(),r.saved);
   remember(r.saved);
 }
 function restoreRow(x) {
@@ -2364,7 +2363,7 @@ function compareEntry(list) {
   return `<div class="card">
     <div class="card-head"><h3>两次对比</h3><span class="sub">骨骼 + 曲线同屏</span></div>
     <div class="card-body">
-      <p class="p-sub" style="margin-top:0">改动作前后各测一次，同一相位并排看：评分、膝负荷、触地角、左右差异，直接看出有没有用。</p>
+      <p class="p-sub" style="margin-top:0">选两段跑步记录，在同一相位回看关节和步态曲线。</p>
       <button class="btn primary block sm" style="margin-top:10px" id="btn-open-cmp">${enough ? '选两次记录对比' : '用示例看对比'}</button>
     </div>
   </div>`;
@@ -2386,7 +2385,7 @@ function renderHistory() {
   }
   $('#history-body').innerHTML = compareEntry(loadHistory()) + list.map((h, i) => {
     if(h.route)return `<div class="hist"><div class="m"><b>${esc(h.label)}</b><span>${day(h.at)} · ${esc(h.detail)}</span></div><button class="btn sm" data-history-route="${h.route}">详情</button></div>`;
-    const prev = list.slice(i+1).find(x=>x.view===h.view && x.kind===h.kind && x.type===h.type);
+    const prev = baseline(list.slice(i+1),h);
     const d = prev && Number.isFinite(prev.score) && Number.isFinite(h.score) ? h.score - prev.score : NaN;
     const delta = Number.isFinite(d) && Math.abs(d) > 0.5
       ? ` · <b class="${d > 0 ? 'down' : 'up'}">${d > 0 ? '+' : ''}${d.toFixed(0)}</b>`
@@ -2396,7 +2395,7 @@ function renderHistory() {
       <div class="sc" style="color:${h.score >= 80 ? 'var(--good)' : h.score >= 60 ? 'var(--warn)' : 'var(--bad)'}">${f1(h.score)}</div>
       <div class="m">
         <b>${esc(h.label)}</b>
-        <span>${new Date(h.at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })} · ${h.kind==='test'?'动作测试':h.faults+' 处待调整 · 步频 '+f1(h.cadence)}${delta}</span>
+        <span>${new Date(h.at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })} · ${h.kind==='test'?'动作测试':h.faults+' 处待调整 · 步频 '+f1(h.cadence)+(h.result?.quality?.limited?' · 样本有限':'')}${delta}</span>
       </div>
       <button class="btn sm" data-load="${esc(h.id)}">查看</button><button class="link-btn" data-remove="${esc(h.id)}">删除</button>
     </div>`;
@@ -2417,7 +2416,7 @@ function openRecord(rec,silent=false) {
   renderFields();
   setActiveSrc('import');
   loadRunFrames(rec.frames,{label:rec.label,source:'import',fps:rec.fps||30,noSave:true,saved:rec});
-  S.run.prev=loadHistory().find(x=>x.at<rec.at && x.view===rec.view);
+  S.run.prev=baseline(loadHistory(),rec);
   renderSummary();
   if(!silent) go('run');
 }
