@@ -112,7 +112,10 @@ export function newTrack(opts={}) {
       discard();
       const spans=parts.filter(x=>x.length>=15);
       const longest=(spans.length?spans:parts).reduce((a,b)=>a.length>=b.length?a:b,[]);
-      return {segments:spans,frames:longest,...counts};
+      // Never stitch fragments into a track. A sparse clip can still supply
+      // independent poses for the frame inspector, never for timing or scores.
+      const stills=!spans.length && !counts.crowded && counts.visible ? parts.flat() : null;
+      return {segments:spans,frames:longest,stills,...counts};
     },
   };
 }

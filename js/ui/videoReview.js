@@ -2,6 +2,9 @@
 // temporary crop preview. The report stores only the selected interval.
 import {turnOf,turnedAspect} from '../core/orientation.js';
 import { sampleRate } from '../core/capture.js';
+import { interiorAngle } from '../core/geom.js';
+import { createRenderer } from './skeleton.js';
+import { localReplay } from './localReplay.js';
 
 const secs = (ms) => (ms/1000).toFixed(2);
 const label = (span) => secs(span[0].t)+' – '+secs(span.at(-1).t)+' 秒';
@@ -56,8 +59,112 @@ function directionPicker(root,turn,change,suggested) {
   pick.onchange=()=>{apply.disabled=Number(pick.value)===turnOf(turn);};
   pick.onchange();
 }
-export function renderScan(root, capture, actions = {}) {
+// A still is a single observation. No interpolation, cross-frame smoothing,
+// left/right reassignment or assumption of a shared identity across a gap.
+export function stillFlexion(frame, aspect, joint) {
+  if (![13,14,25,26].includes(joint) || !(aspect>0 && Number.isFinite(aspect)))return null;
+  const points=[joint-2,joint,joint+2].map(i=>frame.lm[i]);
+  if (!points.every(p=>p?.v>=.5 && p.x>=0 && p.x<=1 && p.y>=0 && p.y<=1))return null;
+  const angle=interiorAngle(...points.map(p=>({x:p.x*aspect,y:p.y})));
+  return Number.isFinite(angle)?Math.round(180-angle):null;
+}
+
+const inspectors=new Map();
+export function suspendStills() {
+  for (const view of inspectors.values())view.suspend();
+}
+export function clearScan(root) {
+  inspectors.get(root)?.dispose();
+  inspectors.delete(root);
+  root.hidden=true;
   root.replaceChildren();
+}
+export function showStills(root,file,info,{focus,rotate,replace,previous,reset}) {
+  clearScan(root);
+  const frames=info.stills, end=frames.length-1, page=root.closest('.page');
+  const header=part(root,'div','','scan-line');
+  part(header,'b','单帧查看 · 识别 '+info.visible+'/'+info.sampled+' 帧');
+  button(header,previous?'返回上次结果':'返回示例',()=>clearScan(root));
+  const canvas=part(root,'canvas','','still-image');
+  canvas.setAttribute('aria-label','当前画面与关节位置');
+  const note=part(root,'div','','scan-line');
+  const stamp=part(note,'b','');
+  const status=part(note,'span','');
+  const controls=part(root,'div','','still-step');
+  const before=button(controls,'上一帧',()=>select(index-1));
+  const slider=part(controls,'input','');
+  slider.type='range';
+  slider.min='0';
+  slider.max=String(end);
+  slider.disabled=end===0;
+  slider.setAttribute('aria-label','选择已识别画面');
+  slider.oninput=()=>select(Number(slider.value));
+  const after=button(controls,'下一帧',()=>select(index+1));
+  const values=part(root,'div','','still-values');
+  const joints=[['左膝',25],['右膝',26],['左肘',13],['右肘',14]].map(([name,j])=>{
+    const item=part(values,'span',name);
+    return [part(item,'b',''),j];
+  });
+  part(root,'small','画面屈曲角估计 · 伸直为 0° · 遮挡时留空');
+  part(root,'p','最长连续 '+info.frames.length+' 帧，单帧可查看角度。计次和测速请使用连续原速视频。');
+  const options=part(root,'div','','scan-line');
+  button(options,'框选人物',focus);
+  if(reset)button(options,'恢复全画面',reset);
+  button(options,'换个视频',replace);
+  const details=part(root,'details','');
+  part(details,'summary','识别详情 · 调整方向');
+  directionPicker(details,info.turn,rotate);
+  part(details,'p',[models[info.model]||'姿态识别',channels[info.decoder]||'视频解码',
+    '原片 '+secs(info.videoDurationMs)+' 秒','本次不写入记录'].join(' · '));
+
+  root.hidden=false;
+  page.dataset.stills='true';
+  let index=0,closed=false;
+  const renderer=createRenderer(canvas);
+  const replay=localReplay({refresh:draw,failure:draw});
+  // The decoder reads the File directly. The main import can safely revoke
+  // its temporary URL as soon as this panel is displayed.
+  replay.bind(file,info.url,info.decoder);
+  replay.activate(info.url);
+  function draw() {
+    if(closed || !canvas.clientWidth)return;
+    const f=frames[index],picture=replay.frame(f.t);
+    // Clear the previous picture immediately during long seeks.
+    status.textContent=picture===undefined?'读取画面…':picture?'原片叠加':'关节位置';
+    if(picture)renderer.draw(f,{video:picture,turn:info.turn});
+    else renderer.draw({lm:f.lm.map(p=>({...p,x:p.x*info.aspect}))},{
+      grid:true,fit:{x0:0,y0:0,x1:info.aspect,y1:1},
+    });
+  }
+  function select(i) {
+    index=Math.max(0,Math.min(end,i));
+    const f=frames[index];
+    before.disabled=index===0;
+    after.disabled=index===end;
+    slider.value=String(index);
+    stamp.textContent=(index+1)+' / '+frames.length+' · '+(f.t/1000).toFixed(3)+' 秒';
+    slider.setAttribute('aria-valuetext',stamp.textContent);
+    for(const [node,j] of joints) {
+      const deg=stillFlexion(f,info.aspect,j);
+      node.textContent=deg===null?'—':deg+'°';
+    }
+    draw();
+  }
+  const observer=new ResizeObserver(draw);
+  observer.observe(canvas);
+  inspectors.set(root,{suspend:replay.suspend,dispose(){
+    closed=true;
+    observer.disconnect();
+    renderer.dispose();
+    replay.clear();
+    delete page.dataset.stills;
+  }});
+  select(0);
+  root.scrollIntoView({block:'start',behavior:'instant'});
+}
+
+export function renderScan(root, capture, actions = {}) {
+  clearScan(root);
   root.hidden=!scanText(capture);
   if (root.hidden) return;
   const { spans, select, index, focus, reset, report, save }=actions;
@@ -110,7 +217,7 @@ export function renderScan(root, capture, actions = {}) {
   }
 }
 export function showIssue(root, message, { retry, focus, replace, info, previous, restore, rotate, turn }) {
-  root.replaceChildren();
+  clearScan(root);
   root.hidden=false;
   part(root,'b',message).setAttribute('role','alert');
   if (info) part(root,'p','已读 '+secs(info.videoDurationMs)+' 秒 · 识别 '+info.visible+'/'+info.sampled+' 帧');
