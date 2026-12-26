@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f7f3e4">
+<title>打开 Running World</title>
+<link rel="icon" href="favicon.svg">
+<style>
+:root{color-scheme:light dark;font:16px system-ui,sans-serif;background:#f7f3e4;color:#1b1c2b}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center}
+main{padding:24px;max-width:28em}h1{font-size:1.45rem}h1:before{content:"";display:inline-block;background:#c9fb76;width:.63em;height:.63em;border:2px solid #191927;transform:rotate(45deg);margin:0 .48em .05em .08em;border-radius:3px}
+p{line-height:1.6}progress{width:100%;accent-color:#1b9575}a{display:inline-block;padding:12px 0;color:inherit}
+@media(prefers-color-scheme:dark){:root{background:#171923;color:#f7f3e4}}
+</style>
+<main>
+ <h1>Running World</h1>
+ <p role="status">正在打开运动分析…</p>
+ <progress aria-label="更新进度"></progress>
+ <div hidden><a href="./?v=422#run">先打开已保存的版本</a></div>
+ <noscript>请启用 JavaScript 后打开。</noscript>
+</main>
+<script>
+// Previous service workers serve the old index even for a versioned URL.
+// Only wait in this entry tab. Never reload another tab during a recording.
+(async()=>{
+ const entry=new URL('./?v=422',location.href);
+ entry.hash=['#run','#test','#home','#me'].includes(location.hash)?location.hash:'#run';
+ document.querySelector('a').href=entry;
+ const launch=()=>location.replace(entry);
+ const sw=navigator.serviceWorker;
+ if(!sw?.controller || !navigator.onLine)return launch();
+ const scope=new URL('./',entry).href;
+ const name='running-world-web-422';
+ const reg=await sw.getRegistration(scope);
+ if(!reg || reg.scope!==scope)return launch();
+ const keys=await caches.keys();
+ const old=()=>caches.keys().then(list=>list.some(key=>key.startsWith('running-world-web-')&&key!==name));
+ if(keys.includes(name)&&!await old() && reg.active?.state==='activated')return launch();
+ if(!await old())return launch();
+ const note=document.querySelector('[role=status]');
+ note.textContent='更新网页中，已保存的训练记录会保留。';
+ const later=setTimeout(()=>{document.querySelector('main div').hidden=false;},5000);
+ const deadline=Date.now()+90000;
+ if(!reg.installing)await Promise.race([reg.update(),new Promise(ok=>setTimeout(ok,15000))]);
+ while(Date.now()<deadline && navigator.onLine) {
+   if(reg.active?.state==='activated' && sw.controller===reg.active && !await old())break;
+   if(!reg.installing&&!reg.waiting && reg.active?.state==='activated' && await old())break;
+   await new Promise(ok=>setTimeout(ok,160));
+ }
+ clearTimeout(later);
+ launch();
+})().catch(()=>location.replace('./?v=422'+(location.hash==='#test'?'#test':'#run')));
+</script>
+</html>

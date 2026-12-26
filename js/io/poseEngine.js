@@ -1,4 +1,4 @@
-import { group, bounded, abortCheck, assetSession } from './modelAssets.js';
+import { group, bounded, abortCheck, assetSession, cachedAsset } from './modelAssets.js';
 
 export const poseKitState = {
   ready: false, loading: false, source: '', model: '', delegate: '',
@@ -27,9 +27,10 @@ function loadingPhase(phase, pct = 0) {
   if (poseKitState.phase !== phase || poseKitState.pct !== value)
     report({ phase, pct: value });
 }
+const makeCanvas=()=>typeof document==='undefined' ? new OffscreenCanvas(128,128) : document.createElement('canvas');
 function graphicsAvailable() {
   try {
-    const canvas = document.createElement('canvas');
+    const canvas = makeCanvas();
     const context = canvas.getContext('webgl2');
     const ok = context && !context.isContextLost();
     context?.getExtension('WEBGL_lose_context')?.loseContext();
@@ -45,7 +46,7 @@ function checked(result) {
 }
 
 const blank = () => {
-  const canvas = document.createElement('canvas');
+  const canvas = makeCanvas();
   canvas.width = canvas.height = 128;
   canvas.getContext('2d').fillRect(0,0,128,128);
   return canvas;
@@ -66,7 +67,7 @@ async function mediaPipe(model, delegate, common) {
       wasmLoaderPath: blob(bytes.glue, 'text/javascript'),
       wasmBinaryPath: blob(bytes.wasm, 'application/wasm'),
     };
-    const target = document.createElement('canvas');
+    const target = makeCanvas();
     let lost = false;
     target.addEventListener('webglcontextlost', () => { lost = true; });
     const init = PoseLandmarker.createFromOptions(files, {
@@ -104,6 +105,12 @@ async function mediaPipe(model, delegate, common) {
   } finally {
     urls.forEach((url) => URL.revokeObjectURL(url));
   }
+}
+
+export async function openCameraModel(model) {
+  if(!['full','lite'].includes(model)||!graphicsAvailable())throw Error('此设备不支持后台取景');
+  const verified=await group(['wasm','glue','bundle',model],()=>{},cachedAsset);
+  return mediaPipe(model,'CPU',verified);
 }
 
 function downloadable(name, read) {

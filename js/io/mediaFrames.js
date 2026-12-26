@@ -9,6 +9,14 @@ export function interval(start, end, options) {
   return { start: minimum, end: maximum, duration: maximum - minimum };
 }
 
+// Some transport streams start at a non-zero PTS. Show elapsed video time,
+// keeping the original offset in the exported capture for reconstruction.
+export function trackClock(first,end,options={}) {
+  const ptsOrigin=Math.max(0,first);
+  const total=end-ptsOrigin;
+  return {...interval(0,total,options),ptsOrigin,total};
+}
+
 export function surface(w, h, options) {
   if (![w,h].every((n) => n > 0 && Number.isFinite(n))) throw Error('视频尺寸异常');
   const area = options.crop || { x: 0, y: 0, w: 1, h: 1 };
@@ -52,6 +60,16 @@ async function enableSoftware() {
 // A browser may not be able to play a movie it can decode. In this case
 // use the same decoder for subject selection, reading just the requested frame.
 export async function previewTrack(file, signal) {
+  try {
+    return await previewWithSink(file,signal);
+  } catch(e) {
+    abortCheck(signal);
+    if(file.size<128)throw e;
+    const {compatiblePreview}=await import('./compatDecode.js');
+    return compatiblePreview(file,signal);
+  }
+}
+async function previewWithSink(file,signal) {
   const wait=p=>bounded(p,18000,signal,'读取预览超时');
   const {Input,ALL_FORMATS,BlobSource,CanvasSink}=await wait(import('../../vendor/media/mediabunny-1.66.8.mjs'));
   abortCheck(signal);
@@ -66,11 +84,13 @@ export async function previewTrack(file, signal) {
       track.getDisplayHeight(),track.getCodec(),
     ]));
     if(codec==='hevc')await wait(enableSoftware());
+    else if(!(await wait(track.canDecode())))throw Error('需要兼容预览');
+    const clock=trackClock(first,end);
     const sink=new CanvasSink(track,{poolSize:1,width:Math.max(2,Math.round(w*Math.min(1,960/Math.max(w,h))))});
     return {
-      first:Math.max(0,first), end, aspect:w/h,
+      first:0, end:clock.total, aspect:w/h,
       async show(t,canvas) {
-        const frame=await wait(sink.getCanvas(t));
+        const frame=await wait(sink.getCanvas(t+clock.ptsOrigin));
         if(!frame)throw Error('取不到预览帧');
         abortCheck(signal);
         canvas.width=frame.canvas.width;
@@ -106,20 +126,21 @@ export async function decodeTrack(file, options, visit, useSoftware = false) {
       await wait(enableSoftware());
       software = true;
     } else if (!(await wait(track.canDecode()))) throw Error('浏览器未提供此编码的逐帧解码');
-    const range = interval(Math.max(0,first), last, options);
+    const range = trackClock(first, last, options);
     const scaled = surface(w,h,options);
-    const info = { ...range, aspect:w/h, total:last, decoder: software?'HEVC-WASM':'WebCodecs', codec };
+    const info = { ...range, aspect:w/h, decoder: software?'HEVC-WASM':'WebCodecs', codec };
     const cap = (options.crop ? 1440 : 720) / Math.max(w,h);
     const sink = new CanvasSink(track, { poolSize:2, width:Math.max(2, Math.round(w*Math.min(1,cap))) });
     const take = makeSchedule(range.start, options.stepFps);
     options.onMode?.(software?'hevc':'decode');
     let decoded = 0, prev = -Infinity, readTo = range.start;
-    stream = sink.canvases(range.start, range.end);
+    stream = sink.canvases(range.start+range.ptsOrigin, range.end+range.ptsOrigin);
     try {
       for (;;) {
         const item = await wait(stream.next());
         if (item.done) break;
-        const { timestamp:t, duration, canvas } = item.value;
+        const { timestamp, duration, canvas } = item.value;
+        const t=timestamp-range.ptsOrigin;
         if (!Number.isFinite(t) || t < prev - 0.001) throw Error('视频时间戳异常');
         prev = t;
         decoded++;
