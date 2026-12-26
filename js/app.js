@@ -1333,7 +1333,12 @@ function startCam(def=null){
   const front=(def?.view||S.view)==='frontal';
   const demo=def?TEST_DEMOS[def.id]({}):synthesizeGait({...DEMO_PRESETS[front?'optimalFrontal':'optimalSagittal'].params,heightCm:S.height}).frames;
   S.stream=capture({def,front,demo,closed:()=>{S.stream=null;},
-    upload:()=>{S.pendingFor=def?'test':'run';$('#file-video').click();},
+    upload:(recording)=>{
+      const target=def?'test':'run';
+      if (recording) return importVideo(recording,target,null);
+      S.pendingFor=target;
+      $('#file-video').click();
+    },
     feedback:def?(frames,aspect,count)=>{
       if(frames.length<16||!$('#speak').checked||!window.speechSynthesis)return count;
       const preview=analyzeTest(metricFrames(frames,aspect),{type:def.id,view:def.view,heightCm:S.height});
@@ -1349,7 +1354,7 @@ function startCam(def=null){
         loadTestFrames(frames,def,url,null,aspect,reps,quality);
       }else{
         setActiveSrc('camera');
-        loadRunFrames(frames,{label:'现场拍摄',source:'camera',fps,aspect,mediaUrl:url,mediaKind:'video'});
+        loadRunFrames(frames,{label:'现场拍摄',source:'camera',fps,aspect,mediaUrl:url,mediaKind:'video',capture:quality});
       }
     }
   });

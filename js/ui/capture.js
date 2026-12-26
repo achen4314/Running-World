@@ -1,5 +1,5 @@
 import { cameraLane } from '../io/cameraLane.js';
-import { framing, plate, lifts, sampleRate, confirmedPlateTrack } from '../core/capture.js';
+import { framing, plate, lifts, sampleRate, confirmedPlateTrack, poseChecks, plateGapLimit, poseGapLimit } from '../core/capture.js';
 import { loadPoseKit, pickMime, poseKitState } from '../io/poseSource.js';
 import { candidates } from '../io/poseTrack.js';
 import { createRenderer } from './skeleton.js';
@@ -35,11 +35,12 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
  ${bar ? '<label><input type="checkbox" name="vbt"> 杠铃片测速 · 实验功能</label><div data-scale hidden><label>近侧杠铃片实测直径（厘米）<input name="diameter" type="number" min="10" max="80" step="0.1" required></label><p>固定侧拍，绿环对齐整片外沿。起止各停半秒。</p></div>' : ''}
  </div>
  <p role="status"></p><button data-go>打开相机预览</button>
- <button data-back hidden>重新设置</button><button data-file>导入已有视频</button></div></div>`;
+ <button data-original hidden>逐帧分析录像</button><button data-back hidden>重新设置</button><button data-file>导入已有视频</button></div></div>`;
   document.body.append(d);
   const $ = (s) => d.querySelector(s),
     go = $('[data-go]'),
     back = $('[data-back]'),
+    original = $('[data-original]'),
     setup = $('[data-setup]'),
     status = $('[role=status]'),
     video = $('video'),
@@ -80,6 +81,9 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
     phase,
     selection,
     lane,
+    checksInFlight,
+    frameReader,
+    firstReadTimer,
     frameId;
   let redraw;
   const demoSize = new ResizeObserver(() => {
@@ -91,8 +95,16 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
       $('[data-scale]').hidden = !vbt.checked;
       redraw?.();
     };
+  function stopReader() {
+    clearTimeout(firstReadTimer);
+    frameReader?.cancel().catch(() => {});
+    frameReader = null;
+  }
   function release() {
     serial++;
+    stopReader();
+    checksInFlight?.cancel();
+    checksInFlight = null;
     lane?.close();
     lane=null;
     clearInterval(timer);
@@ -147,7 +159,10 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
     selection = null;
     recorded = null;
     setup.hidden = illustration.hidden = go.disabled = $('[data-file]').hidden = false;
-    live.hidden = back.hidden = true;
+    live.hidden = back.hidden = original.hidden = true;
+    go.hidden = false;
+    original.onclick = null;
+    go.classList.remove('quick');
     back.textContent = '重新设置';
     go.textContent = '打开相机预览';
     go.onclick = open;
@@ -216,8 +231,10 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
       aspect,
       wall = 0,
       spoken = 0, warned='', lastWarn=-Infinity, since=0, lastIssue='';
-    const plateTrack=confirmedPlateTrack();
-    let processing=false,backgroundChecks=0;
+    const plateTrack = confirmedPlateTrack(1800);
+    let backgroundChecks = 0, stoppedEarly = false, directCheck;
+    let offerOriginal = () => {}, playable = true;
+    let clock = video.requestVideoFrameCallback ? 'mediaTime' : 'currentTime';
     const frames = [],
       points = plateTrack.points,
       chunks = [];
@@ -291,13 +308,39 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
           go.disabled = true;
           badge.textContent = selection ? '核对外缘 · 可重新点选' : '未找到外缘，请调整后再点';
         };
+      // When supported, use camera timestamps rather than the subset that
+      // the browser chose to display. Never splice two clocks in one set.
+      function readFailed(reader) {
+        if (id !== serial || frameReader !== reader || phase !== 'record') return;
+        stopReader();
+        if (start === null) schedule();
+        else intro('相机画面中断，请保持在前台或导入视频。');
+      }
       function schedule() {
+        if (frameReader) {
+          const reader = frameReader;
+          reader.read().then(({ value, done }) => {
+            if (id !== serial || reader !== frameReader || phase !== 'record') {
+              value?.close();
+              return;
+            }
+            if (done || !Number.isFinite(value?.timestamp) ||
+                value.displayWidth / value.displayHeight !== aspect) {
+              value?.close();
+              return readFailed(reader);
+            }
+            clearTimeout(firstReadTimer);
+            clock = 'videoFrame';
+            tick(value.timestamp / 1e6, value).finally(() => value.close());
+          }, () => readFailed(reader));
+          return;
+        }
         if (video.requestVideoFrameCallback)
           frameId = video.requestVideoFrameCallback((_, meta) => tick(meta.mediaTime));
         else raf = requestAnimationFrame(() => tick(video.currentTime));
       }
-      async function tick(time) {
-        if (serial !== id || phase === 'review') return;
+      async function tick(time, source = video) {
+        if (serial !== id || phase === 'checking' || phase === 'review') return;
         if (time < last) return intro('视频时钟已重置，请重新拍摄。');
         if (time === last) {
           schedule();
@@ -310,7 +353,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
             return intro('画面方向已改变，请固定机位后重试。');
           const w = work.width,
             h = work.height;
-          ctx.drawImage(video, 0, 0, w, h);
+          ctx.drawImage(source, 0, 0, w, h);
           const pixels = ctx.getImageData(0, 0, w, h);
           let sum = 0;
           for (let i = 1; i < pixels.data.length; i += 64) sum += pixels.data[i];
@@ -328,7 +371,7 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
             if (moved / total > 0.22) unstableUntil = time + 0.45;
           }
           priorPixels = pixels.data;
-          screen.drawImage(video, 0, 0, live.width, live.height);
+          screen.drawImage(source, 0, 0, live.width, live.height);
           if (selection) {
             selection = plate(pixels, selection);
             if (selection) {
@@ -340,8 +383,11 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
               screen.stroke();
             }
           }
-          const measuring=phase==='record' && tracking;
-          const parallel=measuring && lane?.ready;
+          // The countdown frame predates recorder.start() by one inference.
+          // Anchor measurements to the first actual frame of the recording.
+          if (phase === 'record' && start === null) start = time;
+          const measuring = phase === 'record' && tracking;
+          const parallel = measuring && (lane?.ready || checksInFlight.busy);
           if(measuring) {
             plateTrack.add((time-start)*1000,selection,time>=unstableUntil && light>=35 && light<=235);
             if(plateTrack.broken) {
@@ -349,129 +395,167 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
               counter.textContent='';
             }
           }
-          if(processing) {schedule();return;}
-          const ms=Math.round(time*1000);
-          let result;
-          if(parallel) {
-            processing=true;
+          const frame = { time, pixels, light, shaky: time < unstableUntil, selected: !!selection };
+          if (measuring) {
+            const elapsed = time - start;
+            badge.textContent = '● ' + elapsed.toFixed(1) + ' s  ·  ' + Math.round(sampleRate(points)) + ' fps';
+          }
+          if (parallel) {
+            if (!checksInFlight.add(frame)) {
+              stoppedEarly = true;
+              return finish();
+            }
             schedule();
+            return;
+          }
+          directCheck = checkBody(frame, false);
+          await directCheck;
+          if (id === serial && phase !== 'review' && phase !== 'checking') schedule();
+        } catch (error) {
+          interrupted(error);
+        }
+      }
+      function interrupted(error) {
+        if (id === serial && phase !== 'review')
+          intro(error.code === 'MODEL_UNAVAILABLE' ? error.message : '取景中断，请重新拍摄或导入视频。');
+      }
+      checksInFlight = poseChecks((frame) => checkBody(frame, true), interrupted);
+      let still;
+      async function checkBody({ time, pixels, light, shaky, selected }, parallel) {
+        const ms = Math.round(time * 1000), w = pixels.width, h = pixels.height;
+        let result;
+        if (parallel) {
+          if (lane?.ready) {
             try {
-              result=await lane.infer(pixels,ms);
+              result = await lane.infer(pixels, ms);
               backgroundChecks++;
             } catch {
-              if(id!==serial || phase==='review')return;
-              lane?.close();
-              lane=null;
-              // The live canvas may already contain another frame.
-              const still=document.createElement('canvas');
-              still.width=w; still.height=h;
-              still.getContext('2d').putImageData(pixels,0,0);
-              result=await kit.infer(still,ms);
-            } finally {processing=false;}
-          } else result=await kit.infer(work,ms);
-          if (id !== serial || phase === 'review') return;
-          const poses = candidates(result.landmarks,w,h).map(body=>body.p);
-          const problem =
-            time < unstableUntil
-              ? '画面晃动，请固定手机'
-              : light < 35
-                ? '环境偏暗，请补光'
-                : light > 235
-                  ? '画面过亮，请避开逆光'
-                  : framing(poses);
-          issue = problem || (tracking && !selection ? '点选近侧杠铃片中心' : '');
-          if(issue!==lastIssue){since=time;lastIssue=issue}
-          if(!issue)warned='';
-          if(def && issue && issue!==warned && time-since>.8 && time-lastWarn>3){
-            speak(issue);warned=issue;lastWarn=time;
-          }
-          if (issue) {
-            ready = null;
-            if (phase === 'count') {
-              phase = 'preview';
-              counter.textContent = '';
+              if (id !== serial || phase === 'review') return;
+              lane.close();
+              lane = null;
             }
-          } else ready ??= time;
-          if (phase === 'preview') {
-            go.disabled = ready === null || time - ready < 0.6;
-            status.textContent =
-              issue ||
-              (go.disabled ? '保持位置…' : tracking ? '全身可见 · 确认绿环贴合外缘后开始' : '取景就绪');
-          } else if (phase === 'count') {
-            counter.textContent = Math.ceil((deadline - lastFrame) / 1000);
-            if (lastFrame >= deadline) {
-              phase = 'record';
-              start = time;
-              wall = lastFrame;
-              counter.textContent = '';
-              go.disabled = false;
-              go.textContent = '结束拍摄';
-              back.hidden = $('[data-file]').hidden = true;
-              $('small').textContent = '02 / 03　采集中';
-              if (window.MediaRecorder)
-                try {
-                  const mimeType = pickMime();
-                  rec = new MediaRecorder(input, mimeType ? { mimeType } : {});
-                  rec.ondataavailable = (e) => {
-                    if (e.data.size) chunks.push(e.data);
-                  };
-                  rec.onstop = () => {
-                    if (chunks.length && id === serial) {
-                      recorded = new Blob(chunks, { type: chunks[0].type });
-                      if (phase === 'review') {
-                        previewUrl = URL.createObjectURL(recorded);
-                        video.src = previewUrl;
-                        video.controls = true;
-                        video.onerror = () => {
-                          video.controls = false;
-                          recorded = null;
-                          badge.textContent = '本机无法回放 · 仅保留骨架';
-                        };
-                      }
+          }
+          if (!result) {
+            // On worker failure infer the original snapshot, never the live canvas.
+            if (!still) {
+              still = document.createElement('canvas');
+              still.width = w;
+              still.height = h;
+            }
+            still.getContext('2d').putImageData(pixels, 0, 0);
+            result = await kit.infer(still, ms);
+          }
+        } else result = await kit.infer(work, ms);
+        if (id !== serial || phase === 'review') return;
+        const poses = candidates(result.landmarks,w,h).map(body=>body.p);
+        const problem =
+          shaky
+            ? '画面晃动，请固定手机'
+            : light < 35
+              ? '环境偏暗，请补光'
+              : light > 235
+                ? '画面过亮，请避开逆光'
+                : framing(poses);
+        issue = problem || (tracking && !selected ? '点选近侧杠铃片中心' : '');
+        if(issue!==lastIssue){since=time;lastIssue=issue}
+        if(!issue)warned='';
+        if(def && issue && issue!==warned && time-since>.8 && time-lastWarn>3){
+          speak(issue);warned=issue;lastWarn=time;
+        }
+        if (issue) {
+          ready = null;
+          if (phase === 'count') {
+            phase = 'preview';
+            counter.textContent = '';
+          }
+        } else ready ??= time;
+        if (phase === 'preview') {
+          go.disabled = ready === null || time - ready < 0.6;
+          status.textContent =
+            issue ||
+            (go.disabled ? '保持位置…' : tracking ? '全身可见 · 确认绿环贴合外缘后开始' : '取景就绪');
+        } else if (phase === 'count') {
+          counter.textContent = Math.ceil((deadline - lastFrame) / 1000);
+          if (lastFrame >= deadline) {
+            phase = 'record';
+            wall = performance.now();
+            counter.textContent = '';
+            go.disabled = false;
+            go.textContent = '结束拍摄';
+            back.hidden = $('[data-file]').hidden = true;
+            $('small').textContent = '02 / 03　采集中';
+            if (tracking && lane?.ready && typeof MediaStreamTrackProcessor === 'function') {
+              try {
+                const track = input.getVideoTracks()[0];
+                const processor = new MediaStreamTrackProcessor({ track, maxBufferSize: 6 });
+                const reader = processor.readable.getReader();
+                frameReader = reader;
+                last = unstableUntil = lastWarn = -Infinity;
+                firstReadTimer = setTimeout(() => readFailed(reader), 1200);
+              } catch { /* The video element remains available as a fallback. */ }
+            }
+            if (window.MediaRecorder)
+              try {
+                const mimeType = pickMime();
+                rec = new MediaRecorder(input, mimeType ? { mimeType } : {});
+                rec.ondataavailable = (e) => {
+                  if (e.data.size) chunks.push(e.data);
+                };
+                rec.onstop = () => {
+                  if (chunks.length && id === serial) {
+                    recorded = new Blob(chunks, { type: chunks[0].type });
+                    if (phase === 'review' || phase === 'checking') {
+                      previewUrl = URL.createObjectURL(recorded);
+                      video.src = previewUrl;
+                      offerOriginal();
+                      video.controls = true;
+                      video.onerror = () => {
+                        video.controls = false;
+                        playable = false;
+                        badge.textContent = '此浏览器无法直接回放';
+                      };
                     }
-                  };
-                  rec.start();
-                } catch {
-                  rec = null;
-                }
-            }
-          }
-          if (phase === 'record') {
-            const t = Math.round((time - start) * 1000);
-            checks++;
-            if (poses.length > 1) return intro('检测到多人，本次已取消。请单独入镜。');
-            if (!problem)
-              frames.push({
-                t,
-                lm: poses[0].map(({ x, y, z, visibility }) => ({ x, y, z: z ?? 0, v: visibility ?? 1 })),
-              });
-            if (tracking) {
-              const stamp=(time-start)*1000;
-              if(!measuring)plateTrack.add(stamp,selection,!problem);
-              plateTrack.confirm(stamp,!problem);
-              broken=plateTrack.broken;
-              if(broken)counter.textContent='';
-            }
-            if (!tracking && feedback && frames.length && checks % 10 === 0) spoken = feedback(frames, aspect, spoken);
-            badge.textContent =
-              '● ' + (t / 1000).toFixed(1) + ' s  ·  ' + Math.round(sampleRate(tracking?points:frames)) + ' fps';
-            status.textContent = broken
-              ? '跟踪丢失，本组不提供测速'
-              : issue
-                ? issue
-                : '正在采集 · ' + frames.length + ' 帧有效';
-            if (tracking && !broken && checks % 5 === 0) {
-              const reps = lifts(points, Number(diam.value));
-              if(reps.length>spoken){
-                spoken=reps.length;
-                speak('第'+spoken+'次，'+reps.at(-1).speed.toFixed(2)+'米每秒');
+                  }
+                };
+                rec.start();
+              } catch {
+                rec = null;
               }
-              counter.textContent = reps.length ? reps.at(-1).speed.toFixed(2) + ' m/s' : '';
-            }
+            return;
           }
-          if(!parallel)schedule();
-        } catch (error) {
-          if (id === serial && phase !== 'review') intro(error.code==='MODEL_UNAVAILABLE' ? error.message : '取景中断，请重新拍摄或导入视频。');
+        }
+        if (phase === 'record' || phase === 'checking') {
+          const t = Math.round((time - start) * 1000);
+          checks++;
+          if (poses.length > 1) return intro('检测到多人，本次已取消。请单独入镜。');
+          if (!problem)
+            frames.push({
+              t,
+              lm: poses[0].map(({ x, y, z, visibility }) => ({ x, y, z: z ?? 0, v: visibility ?? 1 })),
+            });
+          if (tracking) {
+            const stamp=(time-start)*1000;
+            plateTrack.confirm(stamp,!problem);
+            broken=plateTrack.broken;
+            if(broken)counter.textContent='';
+          }
+          if (!tracking && feedback && frames.length && checks % 10 === 0) spoken = feedback(frames, aspect, spoken);
+          if (phase === 'record' && !tracking)
+            badge.textContent = '● ' + (t / 1000).toFixed(1) + ' s  ·  ' + Math.round(sampleRate(frames)) + ' fps';
+          if (phase === 'checking') status.textContent = '正在核对剩余画面 · ' + checksInFlight.remaining + ' 帧';
+          else if (broken) status.textContent = '跟踪中断，本组不提供测速';
+          else if (issue) status.textContent = issue;
+          else if (tracking && checksInFlight.remaining > 2)
+            status.textContent = '正在采集 · 待核对 ' + checksInFlight.remaining + ' 帧';
+          else status.textContent = '正在采集 · ' + frames.length + ' 帧有效';
+          if (tracking && !broken && checks % 5 === 0) {
+            const reps = lifts(points, Number(diam.value));
+            if(reps.length>spoken){
+              spoken=reps.length;
+              speak('第'+spoken+'次，'+reps.at(-1).speed.toFixed(2)+'米每秒');
+            }
+            if (phase === 'record') counter.textContent = reps.length ? reps.at(-1).speed.toFixed(2) + ' m/s' : '';
+          }
         }
       }
       schedule();
@@ -481,15 +565,15 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
           e.name === 'NotAllowedError' ? '相机权限被拒绝，可在浏览器设置中允许，或导入视频。' : e.message,
         );
     }
-    function finish() {
-      if (phase !== 'record') return;
-      phase = 'review';
-      if(tracking) {
-        plateTrack.finish();
-        broken=plateTrack.broken;
-      }
-      lane?.close();
-      lane=null;
+    async function finish() {
+      if (id !== serial || phase !== 'record') return;
+      phase = 'checking';
+      stopReader();
+      go.disabled = true;
+      go.textContent = '正在核对…';
+      status.textContent = stoppedEarly ? '本机处理较慢，已提前停止采集' : '正在核对剩余画面';
+      if (frameId != null) video.cancelVideoFrameCallback?.(frameId);
+      cancelAnimationFrame(raf);
       window.speechSynthesis?.cancel();
       clearInterval(timer);
       counter.textContent = '';
@@ -498,6 +582,21 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
       stream.getTracks().forEach((t) => t.stop());
       video.srcObject = null;
       live.onclick = null;
+      // Stop the physical camera before waiting for pending images.
+      try {
+        await Promise.all([directCheck, checksInFlight.finish()]);
+      } catch {
+        if (id === serial) intro('取景中断，请重新拍摄或导入视频。');
+        return;
+      }
+      if (id !== serial || phase !== 'checking') return;
+      phase = 'review';
+      if (tracking) {
+        plateTrack.finish();
+        broken = plateTrack.broken;
+      }
+      lane?.close();
+      lane = null;
       const fps = sampleRate(frames),
         ok =
           frames.length >= 15 &&
@@ -508,37 +607,58 @@ export function capture({ def, front, demo, accept, upload, feedback, closed }) 
       const reps = tracking && !broken && ok ? lifts(points, Number(diam.value)) : [];
       d.scrollTop = 0;
       $('small').textContent = '03 / 03　检查本组';
-      const trackingFps=sampleRate(points);
+      const trackingFps = sampleRate(points);
+      const { plateGapMs, poseGapMs } = plateTrack;
       badge.textContent = tracking
         ? '杠铃片 '+trackingFps.toFixed(1)+' fps · 人体 '+fps.toFixed(1)+' fps'
         : frames.length+' 帧 · '+fps.toFixed(1)+' fps';
-      status.textContent = !ok
-        ? '有效画面不足，请延长拍摄并保持全身入镜。'
-        : tracking
-          ? broken
-            ? '跟踪中断，请重新选点并固定机位'
-            : sampleRate(points) < 20
-              ? '有效采样不足 20 fps，请提高帧率'
-              : speedText(reps)
-          : recorder
-            ? '采集完成 · 可回看'
-            : '采集完成 · 骨架回放';
+      if (tracking && !reps.length && plateGapMs > plateGapLimit(trackingFps))
+        status.textContent = '相机缺帧 · 间隔 ' + Math.round(plateGapMs) + ' ms，请降低设备负载后重拍';
+      else if (tracking && poseGapMs > poseGapLimit)
+        status.textContent = '人体核验间隔 ' + Math.round(poseGapMs) + ' ms，请保持全身入镜并缩短单组';
+      else if (!ok) status.textContent = '有效画面不足，请延长拍摄并保持全身入镜。';
+      else if (!tracking) status.textContent = recorder ? '采集完成 · 可回看' : '采集完成 · 骨架回放';
+      else if (broken) status.textContent = '跟踪中断，请重新选点并固定机位';
+      else if (trackingFps < 20) status.textContent = '有效采样不足 20 fps，请提高帧率';
+      else status.textContent = speedText(reps);
+      if (stoppedEarly) status.textContent = '本机处理较慢，已提前停止 · ' + status.textContent;
       back.hidden = false;
       back.textContent = '舍弃并重拍';
       go.disabled = !ok;
       go.textContent = ok ? '确认并分析' : '请重新拍摄';
+      // Keep the original available even when the device was too busy for
+      // live analysis. Never carry live velocities over to a different clock.
+      offerOriginal = () => {
+        if (!recorded || !upload || (tracking && reps.length)) return;
+        original.hidden = false;
+        original.textContent = tracking ? '逐帧分析动作 · 不含测速' : '逐帧分析录像';
+        go.hidden = !ok;
+        go.classList.add('quick');
+        if (ok) go.textContent = '使用现场采样';
+        original.onclick = () => {
+          if (id !== serial || phase !== 'review' || !recorded) return;
+          const ext = /mp4/i.test(recorded.type) ? 'mp4' : 'webm';
+          const file = new File([recorded], '现场拍摄.' + ext, { type: recorded.type });
+          close();
+          upload(file);
+        };
+      };
+      offerOriginal();
       go.onclick = async () => {
         go.disabled = true;
+        offerOriginal = () => {};
+        original.hidden = true;
         if (recorder && !recorded)
           await new Promise((resolve) => {
             recorder.addEventListener('stop', resolve, { once: true });
             setTimeout(resolve, 1200);
           });
         if (id !== serial) return;
-        const url = recorded ? URL.createObjectURL(recorded) : null;
+        const url = recorded && playable ? URL.createObjectURL(recorded) : null;
         close();
         accept({ frames, aspect, fps, url, reps, quality:{fps,frames:frames.length,percent:Math.round(frames.length/checks*100),
-          tracking,broken,backgroundChecks,trackingFps,trackingFrames:points.length,diameterCm:tracking?Number(diam.value):null} });
+          tracking, broken, backgroundChecks, trackingFps, trackingFrames: points.length, clock,
+          plateGapMs, poseGapMs, stoppedEarly, diameterCm: tracking ? Number(diam.value) : null } });
       };
     }
   }
