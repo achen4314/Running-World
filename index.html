@@ -30,7 +30,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 <link rel="stylesheet" href="css/lab.css?v=410">
 <link rel="stylesheet" href="css/journey.css?v=410">
 <link rel="stylesheet" href="css/first.css?v=411">
-<link rel="stylesheet" href="css/video.css?v=428">
+<link rel="stylesheet" href="css/video.css?v=430">
 </head>
 <body>
 <div id="flow" aria-hidden="true"><div></div><svg viewBox="0 0 1200 800" preserveAspectRatio="none"><path d="M-50 410 C350 70 715 1050 1250 260"/><path d="M-50 423 C350 89 715 1042 1250 277"/><path d="M-50 436 C350 108 715 1034 1250 294"/><path d="M-50 449 C350 127 715 1026 1250 311"/><path d="M-50 462 C350 146 715 1018 1250 328"/><path d="M-50 475 C350 165 715 1010 1250 345"/><path d="M-50 488 C350 184 715 1002 1250 362"/><path d="M-50 501 C350 203 715 994 1250 379"/><path d="M-50 514 C350 222 715 986 1250 396"/><path d="M-50 527 C350 241 715 978 1250 413"/><path d="M-50 540 C350 260 715 970 1250 430"/><path d="M-50 553 C350 279 715 962 1250 447"/><path d="M-50 566 C350 298 715 954 1250 464"/><path d="M-50 579 C350 317 715 946 1250 481"/></svg></div>
@@ -52,6 +52,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
 </header>
 
 <main id="main">
+<div id="update-hint" hidden><a href="./open.html?v=430#home" target="_blank" rel="noopener">新版已就绪，在新页面打开</a><button type="button" aria-label="稍后更新">×</button></div>
 <section id="studio" class="page"></section>
 <section class="page active" data-page="home" id="atlas"></section>
 <section class="page" data-page="profile">
@@ -64,9 +65,20 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
   <label>训练目标<select name="goal"><option>改善跑姿</option><option>养成运动习惯</option><option>完成 5 公里</option><option>完成 10 公里</option><option>半程马拉松</option><option>全程马拉松</option><option>力量训练</option><option>动作评估</option></select></label>
   <button class="btn primary block">保存档案</button>
  </form></details>
- <div class="card panel settings"><h3>应用设置</h3><button class="btn" id="theme">切换外观</button> <button class="btn" id="install">添加到桌面</button><p>网页版 4.2.8 · 兼容解码使用 <a href="https://ffmpeg.org/" target="_blank" rel="noopener">FFmpeg</a>（LGPL 2.1+） · <a href="vendor/NOTICE.md" target="_blank" rel="noopener">开源说明</a></p><p id="offline"></p><p id="offline-vision"></p><button type="button" id="cache-models" class="btn">备好全部离线识别资源</button>
- <button type="button" id="import-models" class="btn ghost">从离线包导入</button>
- <p id="cache-result" aria-live="polite">共约 46 MB，已缓存的部分会直接复用。</p><p>原片不入库，封面仅存本机。</p></div>
+ <div class="card panel settings"><h3>应用设置</h3><button class="btn" id="theme">切换外观</button> <button class="btn" id="install">添加到桌面</button><p>网页版 4.3.0 · 兼容解码使用 <a href="https://ffmpeg.org/" target="_blank" rel="noopener">FFmpeg</a>（LGPL 2.1+） · <a href="vendor/NOTICE.md" target="_blank" rel="noopener">开源说明</a></p>
+ <div class="version-tools"><button id="check-update" type="button" class="btn ghost">检查网页更新</button><span id="version-result" role="status"></span></div></div>
+ <div class="card panel settings cache-panel" id="device-cache">
+   <header><h3>本机识别</h3><button type="button" class="btn ghost" id="check-models">检查离线资源</button></header>
+   <p id="offline-vision" role="status"></p><p id="offline"></p>
+   <div id="model-files" class="model-files" hidden></div>
+   <p id="cache-result" aria-live="polite">全部约 46 MB，已保存的部分会直接复用。</p>
+   <div class="cache-actions">
+     <button type="button" id="cache-models" class="btn">备好全部离线识别资源</button>
+     <button type="button" id="import-models" class="btn ghost">从离线包导入</button>
+   </div>
+   <p><a href="https://github.com/achen4314/Running-World/archive/refs/heads/gh-pages.zip" target="_blank" rel="noopener" id="offline-download">下载网页离线包</a> · 导入时选择完整 ZIP，无需解压。</p>
+   <p>原片不入库。离线包不包含个人训练记录。</p>
+ </div>
 </section>
 
 <!-- ================= 跑步 ================= -->
@@ -126,11 +138,12 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
       </label>
     </div>
 
+    <div class="clip-setup"><button type="button" class="clip-open" data-clip-open><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" aria-hidden="true"><path d="M6 4v16m12-16v16M2 8h20M2 16h20"/></svg>选段与慢动作</button>
     <details class="scan-belt">
       <summary>导入跑步机视频 · 选填速度</summary>
       <label>跑台速度 <input id="run-belt" type="number" min="0.1" max="50" step="0.1" inputmode="decimal" placeholder="选填"> km/h</label>
       <p>仅用于下一段导入。保持匀速时，可根据步频估算同侧两次触地之间的距离。</p>
-    </details>
+    </details></div>
     <div id="run-scan" class="scan-note" hidden></div>
     <div class="source-note" id="run-source-note">
       <span class="dot-ok"></span>当前：<b>示例 · 典型错误跑姿</b>
@@ -171,7 +184,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
       <button class="play-btn" id="run-play" aria-label="播放">
         <svg width="14" height="14" viewBox="0 0 12 12" fill="currentColor"><path d="M2 1l9 5-9 5z"/></svg>
       </button>
-      <input type="range" id="run-scrub" min="0" max="1000" value="0" step="1" />
+      <input type="range" id="run-scrub" aria-label="跑步回放进度" min="0" max="1000" value="0" step="1" />
       <span class="time" id="run-time">0.00s</span>
     </div>
     <div class="stance" id="run-stance" hidden>
@@ -234,6 +247,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
       <label class="voice"><input type="checkbox" id="speak">语音计数</label>
     </div>
 
+    <button type="button" class="clip-open" data-clip-open><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" aria-hidden="true"><path d="M6 4v16m12-16v16M2 8h20M2 16h20"/></svg>选段与慢动作</button>
     <div id="test-scan" class="scan-note" hidden></div>
     <div class="stage-card">
       <div class="stage small" id="test-stage">
@@ -253,7 +267,7 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
         <button class="play-btn" id="test-play" aria-label="播放">
           <svg width="14" height="14" viewBox="0 0 12 12" fill="currentColor"><path d="M2 1l9 5-9 5z"/></svg>
         </button>
-        <input type="range" id="test-scrub" min="0" max="1000" value="0" />
+        <input type="range" id="test-scrub" aria-label="动作回放进度" min="0" max="1000" value="0" />
         <select id="speed" aria-label="动作回放速度"><option value=".25">0.25×</option><option value=".5">0.5×</option><option selected value="1">1×</option><option value="2">2×</option></select><span class="time" id="test-time">0.00s</span>
       </div>
     </div>
@@ -384,9 +398,10 @@ addEventListener('unhandledrejection', function (e) { window.__err.push('REJ ' +
   </div>
 </div>
 
+<input type="file" id="file-clip" class="file-input" />
 <input type="file" id="file-video" class="file-input" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mts,.m2ts,.ts,.3gp,.flv,.wmv,.asf,.mpg,.mpeg,.vob,.ogv,.rm,.rmvb" />
 <input type="file" id="file-pose" class="file-input" accept=".json,.csv" />
 
-<script type="module" src="js/app.js?v=428"></script>
+<script type="module" src="js/app.js?v=430"></script>
 </body>
 </html>

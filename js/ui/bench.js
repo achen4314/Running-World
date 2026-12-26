@@ -1,4 +1,6 @@
 import { median } from '../core/geom.js';
+import { drawContained } from '../core/orientation.js';
+import { slowFactor } from '../core/clip.js';
 
 export function matchPatch(ctx, x, y, patch) {
   const size = 11,
@@ -7,7 +9,7 @@ export function matchPatch(ctx, x, y, patch) {
     top = Math.round(y) - range - 5;
   const n = range * 2 + size;
   const data = ctx.getImageData(left, top, n, n).data;
-  let best = Infinity,
+  let best = Infinity, distance = Infinity,
     point = null;
   for (let j = 0; j <= range * 2; j++)
     for (let i = 0; i <= range * 2; i++) {
@@ -15,15 +17,32 @@ export function matchPatch(ctx, x, y, patch) {
       for (let k = 0; k < size * size; k += 2) {
         const m = 4 * ((j + Math.floor(k / size)) * n + i + (k % size));
         for (let c = 0; c < 3; c++) diff += Math.abs(data[m + c] - patch[4 * k + c]);
-        if (diff >= best) break;
+        if (diff > best) break;
       }
-      if (diff < best) {
+      const d=(i-range)**2+(j-range)**2;
+      if (diff < best || (diff===best && d<distance)) {
+        distance=d;
         best = diff;
         point = [left + i + 5, top + j + 5];
       }
     }
   return best / 183 < 38 ? point : null;
 }
+// Estimate image-plane displacement across at least 60 ms of source
+// observations. An animation frame or a repeated picture is not a new sample.
+export function markerSpeed(route,metresPerPixel) {
+  if(route.length<2 || !(metresPerPixel>0))return NaN;
+  const [x,y,t]=route.at(-1);
+  for(let k=route.length-2;k>=0;k--){
+    const [x0,y0,t0]=route[k];
+    const gap=route[k+1][2]-t0;
+    if(!(gap>0 && gap<=100))return NaN;
+    const dt=t-t0;
+    if(dt>=60)return Math.hypot(x-x0,y-y0)*1000*metresPerPixel/dt;
+  }
+  return NaN;
+}
+
 const fmt = (n) => (Number.isFinite(n) ? n.toFixed(2) : '—');
 export function bench(t, video, canvas, box, notify, redraw) {
   const r = t.result;
@@ -42,8 +61,8 @@ export function bench(t, video, canvas, box, notify, redraw) {
   <label>本组负重（kg） <input type="number" min="0" max="999" step=".1" placeholder="手动记录"></label>
   <button class="btn sm" data-csv>导出分次表</button>
   <details><summary>器械追踪与速度标定</summary>
-  <p>点选同平面标尺两端，再点器械上的清晰标记。</p>
-  <label>参照长度（cm） <input data-length type="number" min="1" value="50"></label>
+  <p>点同平面标尺两端，再点器械上的清晰标记。平面均速按最近至少 60 毫秒的位移估算。</p>
+  <label>参照长度（cm） <input data-length type="number" min="0.1" step="any" required placeholder="实测长度"></label>
   <button class="btn sm" data-cal>开始标定</button><p data-track></p></details>
   <button class="btn block" data-export>录制标注回放</button><small>从当前帧开始 · 无声</small>`;
   box.querySelector('.reps').after(panel);
@@ -60,7 +79,7 @@ export function bench(t, video, canvas, box, notify, redraw) {
   };
   $('[data-csv]').onclick = () => {
     const rows = reps.map((p, i) =>
-      [i + 1, p.up, p.hold, p.down, p.arc, p.score, Number($('input').value) || ''].join(','),
+      [i + 1, p.up, p.hold, p.down, p.arc, p.score, $('input').value===''?'':Number($('input').value)].join(','),
     );
     save(
       new Blob(['\ufeff次数,去程秒,停留秒,回程秒,幅度,分数,负重kg\n' + rows.join('\n')], {
@@ -83,17 +102,37 @@ export function bench(t, video, canvas, box, notify, redraw) {
     lastRep = -1,
     velocity;
   const snapshots = [];
+  let picture,rectOnFrame,callback,presented;
+  // Native decoders report PTS for the picture the user actually sees. The
+  // compatibility decoder supplies the picture sampled at the pose timestamp.
+  function watch(){
+    if(callback!=null || !t.mediaUrl || !video.requestVideoFrameCallback)return;
+    callback=video.requestVideoFrameCallback((_,meta)=>{
+      callback=null;
+      presented=meta.mediaTime*1000/slowFactor(t.capture);
+      watch();
+    });
+  }
+  watch();
+  function frameClock(){
+    return picture===video && Number.isFinite(presented)?presented:t.frames[t.idx].t;
+  }
   function frame() {
-    if (!video.videoWidth) return false;
-    const factor = Math.min(buffer.width / video.videoWidth, buffer.height / video.videoHeight);
-    const w = video.videoWidth * factor,
-      h = video.videoHeight * factor;
-    ctx.drawImage(video, (buffer.width - w) / 2, (buffer.height - h) / 2, w, h);
+    if (!picture || (picture===video && (video.seeking || video.readyState<2))) return false;
+    ctx.clearRect(0,0,buffer.width,buffer.height);
+    rectOnFrame=drawContained(ctx,picture,buffer.width,buffer.height,t.capture?.turn);
     return true;
   }
+  $('[data-length]').oninput=()=>{
+    if(!pts.length && !patch)return;
+    pts=[];route=[];patch=null;velocity=null;active=false;
+    canvas.style.cursor='';
+    status.textContent='标尺长度已更改，请重新标定';
+    redraw();
+  };
   $('[data-cal]').onclick = () => {
-    if (!t.mediaUrl || !video.videoWidth) return notify('请先拍摄或导入原始视频');
-    if (Number($('[data-length]').value) <= 0) return notify('请填写正数长度');
+    if (!picture) return notify('请先拍摄或导入原始视频');
+    if (!$('[data-length]').checkValidity()) return notify('请填写实测参照长度');
     if (t.playing) document.querySelector('#test-play').click();
     buffer.width = 420;
     buffer.height = Math.round((420 * canvas.height) / canvas.width);
@@ -115,12 +154,17 @@ export function bench(t, video, canvas, box, notify, redraw) {
       ((e.clientX - rect.left) * buffer.width) / rect.width,
       ((e.clientY - rect.top) * buffer.height) / rect.height,
     ];
+    const {dx,dy,dw,dh}=rectOnFrame;
+    const pad=pts.length===2?6:0;
+    if(point[0]<dx+pad || point[0]>dx+dw-pad || point[1]<dy+pad || point[1]>dy+dh-pad)
+      return notify('请点选画面内的标记');
     if (!pts.length) {
       pts.push(point);
       status.textContent = '请点击参考线终点';
     } else if (pts.length === 1) {
       const length = Math.hypot(pts[0][0] - point[0], pts[0][1] - point[1]);
       if (length < 15) return notify('参考线过短，请重新选择终点');
+      if(!$('[data-length]').checkValidity())return notify('请填写实测参照长度');
       scale = Number($('[data-length]').value) / 100 / length;
       pts.push(point);
       status.textContent = '点击器械表面的跟踪点';
@@ -131,8 +175,8 @@ export function bench(t, video, canvas, box, notify, redraw) {
         patch=null
         return notify('标记对比度不足，请选择纹理清晰的跟踪点')
       }
-      route = [point];
-      stamp = t.tMs;
+      stamp = frameClock();
+      route = [[...point,stamp]];
       active = false;
       canvas.style.cursor = '';
       status.textContent = '已标定，点击播放开始跟踪';
@@ -172,14 +216,18 @@ export function bench(t, video, canvas, box, notify, redraw) {
   };
   return {
     resume() {
+      watch();
       canvas.onclick = selectPoint;
     },
     stop() {
+      if(callback!=null)video.cancelVideoFrameCallback?.(callback);
+      callback=null;
       canvas.onclick = null;
       canvas.style.cursor = '';
       if (rec?.state === 'recording') rec.stop();
     },
-    draw(i) {
+    draw(i,source) {
+      picture=source;
       const k = reps.findIndex((p) => i >= p.start && i <= p.end),
         p = reps[k];
       if (k !== lastRep && p) {
@@ -195,21 +243,22 @@ export function bench(t, video, canvas, box, notify, redraw) {
           (p.arc < median(reps.map((x) => x.arc)) * 0.8 ? '幅度低于本组典型值，请回看。' : '');
         lastRep = k;
       }
-      if (patch && t.tMs !== stamp && frame()) {
-        const dt = t.tMs - stamp,
+      const now=frameClock();
+      if (patch && now !== stamp && frame()) {
+        const dt = now - stamp,
           prev = route.at(-1);
-        const point = dt > 0 && dt < 200 ? matchPatch(ctx, ...prev, patch) : null;
+        const point = dt > 0 && dt <= 100 ? matchPatch(ctx,prev[0],prev[1],patch) : null;
         if (!point) {
           patch = null;
           velocity = null;
           status.textContent = '跟踪已中断，请重新标定';
         } else {
-          route.push(point);
+          route.push([...point,now]);
           if (route.length > 50) route.shift();
-          velocity = (1000 * scale * Math.hypot(point[0] - prev[0], point[1] - prev[1])) / dt;
-          status.textContent = '标记点平面速度估算 ' + fmt(velocity) + ' m/s';
+          velocity=markerSpeed(route,scale);
+          status.textContent=Number.isFinite(velocity)?'标记点平面均速估算 '+fmt(velocity)+' m/s':'正在跟踪标记点';
         }
-        stamp = t.tMs;
+        stamp = now;
       }
       const g = canvas.getContext('2d');
       g.save();

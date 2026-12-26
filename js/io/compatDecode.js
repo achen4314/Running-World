@@ -87,17 +87,19 @@ export async function decodeCompatible(file,options,visit) {
     info.duration=info.end-start;
     if(!(info.duration>0))throw Error('未读到有效的视频时长');
     options.onMode?.('compatible');
-    let sample=src.first, previous=-Infinity, readTo=0;
+    // A late interval should not copy every earlier picture out of the
+    // decoder. The reader seeks back to a keyframe and decodes up to start.
+    let sample=start>0 ? await src.request({seek:start}) : src.first, previous=-Infinity, readTo=0;
     const take=makeSchedule(start,options.stepFps);
     while(!sample.done) {
       abortCheck(signal);
       const {t,span}=sample;
       if(!Number.isFinite(t)||t<previous-0.001)throw Error('视频时间戳异常');
-      if(t>=stopAt)break;
+      if(Math.round(t*1000)>=Math.round(stopAt*1000))break;
       previous=t;
       info.decoded++;
       readTo=t+Math.max(span,0);
-      if(t>=start && take(t))await visit(scaled.draw(src.draw(sample)),t,info);
+      if(Math.round(t*1000)>=Math.round(start*1000) && take(t))await visit(scaled.draw(src.draw(sample)),t,info);
       sample=await src.request();
     }
     // Container duration can include an audio tail. Verify completion, then

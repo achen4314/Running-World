@@ -1,3 +1,4 @@
+import { motionRate } from '../core/clip.js';
 import { comparisonIssue } from '../core/comparison.js';
 // 普氏报告：面向普通用户的结果呈现
 import { REFERENCE, bandScore } from '../core/kinematics.js';
@@ -235,7 +236,7 @@ export function reportHTML(ctx) {
     <div class="report-title">${has ? '跑步姿态与关节负荷报告' : '运动状态报告'}</div>
     <div class="report-meta">${dateStr} · 身高 ${height} cm · ${has ? `${viewLabel(run)} · ${run.quality.cycles} 个完整步态周期` : '动作测试'}${demoTag}</div>
 
-    ${scanText(q?.capture)?`<p class="cmp-note">${scanText(q.capture)}<br>触地时间为画面估算，平均每帧约 ${f(1000/q.capture.fps)} 毫秒。</p>`:''}
+    ${scanText(q?.capture)?`<p class="cmp-note">${scanText(q.capture)}<br>触地时间为画面估算，平均每帧约 ${f(1000/motionRate(q.capture.fps,q.capture))} 毫秒。</p>`:''}
     ${supportSummary(q)?`<p class="cmp-note">${supportSummary(q)}<br>跑姿参考分 ${f(score,0)}/100 · 负荷为模型估计</p>`:''}
     ${q?.sideUncertain?'<p class="cmp-note">双侧独立周期不足或左右标记不稳定，本段不比较左右腿。</p>':''}
     <div class="lead">${has?overallLine(score):'动作测试共 '+testList.length+' 项'}</div>

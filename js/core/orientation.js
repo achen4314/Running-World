@@ -29,6 +29,18 @@ export function drawOriented(ctx,source,x,y,w,h,turn=0,area=null) {
   } finally {ctx.restore();}
 }
 
+// The displayed skeleton, marker picker and calibration use one transform.
+// Returns the active picture rectangle, excluding the letterbox.
+export function drawContained(ctx,source,w,h,steps=0) {
+  const turn=turnOf(steps);
+  const vw=source.videoWidth??source.width, vh=source.videoHeight??source.height;
+  const width=turn%2?vh:vw, height=turn%2?vw:vh;
+  const s=Math.min(w/width,h/height);
+  const dw=width*s, dh=height*s, dx=(w-dw)/2, dy=(h-dh)/2;
+  drawOriented(ctx,source,dx,dy,dw,dh,turn);
+  return {dx,dy,dw,dh};
+}
+
 // Only suggest a second decode. An upright trunk alone cannot tell a
 // sideways runner from a horizontal exercise. Require a sustained direction,
 // visible feet below the pelvis in that direction and repeated leg swings.

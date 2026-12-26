@@ -1,8 +1,8 @@
 // Install a complete release before switching. Only the listed application
 // code is cached here. The model loader separately validates and stores weights.
-const APP='running-world-web-428';
+const APP='running-world-web-430';
 const assets=[
- 'js/core/orientation.js','js/core/comparison.js','css/video.css','js/ui/localReplay.js','js/ui/videoReview.js','vendor/NOTICE.md',
+ 'js/core/clip.js','js/ui/clip.js','js/core/orientation.js','js/core/comparison.js','css/video.css','js/ui/localReplay.js','js/ui/videoReview.js','vendor/NOTICE.md',
  ...['cameraWorker','cameraLane','codecRuntime','codecWorker','compatDecode','poseEngine','modelAssets','poseGraphs','poseTrack','graphRunner','cpuPose','mediaFrames'].map(n=>'js/io/'+n+'.js'),
  'vendor/media/mediabunny-1.66.8.mjs','vendor/media/hevc-0.2.0.mjs','vendor/media/decoder-1.9.3.mjs',
  'css/first.css','js/core/atlas-map.js',
@@ -16,9 +16,8 @@ const assets=[
  ...['bench','cloud','trainer','atlas','charts','compare','progress','reportview','sharecard','skeleton'].map(n=>'js/ui/'+n+'.js')
 ];
 const scope=self.registration.scope;
-self.addEventListener('install',event=>event.waitUntil((async()=>{
- const cache=await caches.open(APP);
- const queue=assets.slice();
+async function fillCache(cache,files,signal){
+ const queue=files.slice();
  async function add(){
   while(queue.length){
    const key=new URL(queue.shift(),scope);
@@ -27,18 +26,23 @@ self.addEventListener('install',event=>event.waitUntil((async()=>{
    if(upgrade)url.searchParams.set('release',APP);
    for(let i=0;i<3;i++){
     try{
-     const response=await fetch(url,{cache:upgrade||i?'reload':'default',priority:'low'});
+     const response=await fetch(url,{cache:upgrade||i?'reload':'default',priority:'low',signal});
      if(!response.ok||response.redirected)throw Error('Missing '+key.pathname);
      await cache.put(key,response);
      break;
     }catch(e){
-     if(i===2)throw e;
+     if(i===2 || signal?.aborted)throw e;
      await new Promise(r=>setTimeout(r,500*(i+1)));
     }
    }
   }
  }
  await Promise.all(Array.from({length:3},add));
+}
+
+self.addEventListener('install',event=>event.waitUntil((async()=>{
+ const cache=await caches.open(APP);
+ await fillCache(cache,assets);
  await self.skipWaiting();
 })()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
@@ -69,4 +73,36 @@ self.addEventListener('fetch',event=>{
   if(cache&&response.ok&&!response.redirected)await cache.put(key,response.clone()).catch(()=>{});
   return response;
  })());
+});
+
+// A controller change must never reload an in-progress analysis. Report the
+// actual running worker and check this app's own cache, not another site's.
+self.addEventListener('message',event=>{
+  const port=event.ports?.[0];
+  const repair=event.data==='running-world-repair';
+  if((event.data!=='running-world-offline' && !repair) || !port)return;
+  event.waitUntil((async()=>{
+    try {
+      const cache=await caches.open(APP);
+      async function missingFiles(){
+        const found=new Set((await cache.keys()).map(r=>r.url));
+        return assets.filter(p=>!found.has(new URL(p,scope).href));
+      }
+      let missing=await missingFiles();
+      if(repair && missing.length){
+        // Never patch a still-running old worker with modules from a new release.
+        const controller=new AbortController(), signal=controller.signal;
+        const timeout=setTimeout(()=>controller.abort(),24000);
+        try{
+          const page=await fetch(new URL('index.html',scope),{cache:'reload',signal});
+          if(page.ok && !page.redirected && (await page.text()).includes('src="js/app.js?v='+APP.split('-').at(-1)+'"')){
+            await fillCache(cache,missing,signal);
+          }
+        }catch{ /* report only the files that still need to be fetched */ }
+        finally{clearTimeout(timeout);}
+        missing=await missingFiles();
+      }
+      port.postMessage({app:APP,missing:missing.length,total:assets.length});
+    } catch {port.postMessage({app:APP,missing:null});}
+  })());
 });

@@ -3,6 +3,12 @@ import { median, mean, sampleAt, smoothArray, stdev, percentile } from './geom.j
 import { SIDES, SIDE_IDX } from './landmarks.js';
 
 export const CYCLE_POINTS = 101;
+// Match the rhythm search window. An out-of-window estimate can come from
+// slow motion, walking or a missed event. Never choose a playback factor for it.
+const MIN_RHYTHM = 90, MAX_RHYTHM = 300;
+export function checkRunClock(cadence) {
+  return Number.isFinite(cadence) && (cadence<MIN_RHYTHM || cadence>MAX_RHYTHM);
+}
 
 /**
  * 触地检测：以踝关节相对地面的高度做迟滞阈值判定。
@@ -231,7 +237,7 @@ export function stepRhythm(pre) {
     }
     if (power/series.length<0.055**2) continue;
     let best = null;
-    for (let rate=90; rate<=300; rate++) {
+    for (let rate=MIN_RHYTHM; rate<=MAX_RHYTHM; rate++) {
       const omega=rate*2*Math.PI/60000;
       if (span*rate<4.8*60000) continue;
       let c=0,s=0,cc=0,ss=0,cs=0;

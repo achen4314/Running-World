@@ -1,4 +1,4 @@
-import { group, bounded, abortCheck, assetSession, cachedAsset } from './modelAssets.js';
+import { group, bounded, abortCheck, assetSession, cachedAsset, engines, cachedKeys, hasAssets } from './modelAssets.js';
 
 export const poseKitState = {
   ready: false, loading: false, source: '', model: '', delegate: '',
@@ -109,43 +109,56 @@ async function mediaPipe(model, delegate, common) {
 
 export async function openCameraModel(model) {
   if(!['full','lite'].includes(model)||!graphicsAvailable())throw Error('此设备不支持后台取景');
-  const verified=await group(['wasm','glue','bundle',model],()=>{},cachedAsset);
+  const verified=await group(engines[model],()=>{},cachedAsset);
   return mediaPipe(model,'CPU',verified);
 }
 
 function downloadable(name, read) {
   const phase = name === 'full' ? '准备全身识别' : '准备轻量识别';
   loadingPhase(phase);
-  return group(['wasm','glue','bundle',name], (p) => loadingPhase(phase, 94 * p), read);
+  return group(engines[name], (p) => loadingPhase(phase, 94 * p), read);
 }
 async function createEngine() {
   if (typeof WebAssembly === 'undefined') throw Error('请使用新版 Safari 或 Chrome 打开网页');
   const read = assetSession();
-  if (graphicsAvailable()) {
-    const initial = navigator.connection?.saveData ? 'lite' : 'full';
-    for (const name of [initial, initial === 'full' ? 'lite' : 'full']) {
-      if (failed.has(name)) continue;
+  const present=await cachedKeys();
+  const media=graphicsAvailable() ? (navigator.connection?.saveData ? ['lite','full'] : ['full','lite']) : [];
+  const names=[...media,'cpu'];
+  const cached=names.filter(name=>name==='cpu'
+    ? hasAssets(present,'simd')||hasAssets(present,'scalar') : hasAssets(present,name));
+
+  // Try complete local engines before even starting a missing download.
+  // A stale key or failed integrity check leaves the network path available.
+  for(const local of [true,false]) {
+    const reader=local?cachedAsset:read;
+    for(const name of local?cached:names) {
+      if(name==='cpu'){
+        if (failed.has('scalar/WASM'))continue;
+        loadingPhase('准备独立识别');
+        try {
+          const { cpuPose }=await import('./cpuPose.js');
+          return await cpuPose(p=>loadingPhase('准备独立识别',p*97),
+            failed.has('simd/WASM') || local && !hasAssets(present,'simd'),reader);
+        } catch(e) {
+          if(!local)throw e;
+          continue;
+        }
+      }
+      const delegates=['CPU','GPU'].filter(d=>!failed.has(name+'/'+d));
+      if (failed.has(name) || !delegates.length)continue;
       let payload;
-      try {
-        payload = await downloadable(name, read);
-      } catch {
-        failed.add(name);
+      try { payload=await downloadable(name,reader); }
+      catch {
+        if(!local)failed.add(name);
         continue;
       }
-      for (const delegate of ['CPU','GPU']) {
-        const identity = name + '/' + delegate;
-        if (failed.has(identity)) continue;
+      for(const delegate of delegates){
         try {
-          loadingPhase('检查识别能力', 96);
-          return await mediaPipe(name, delegate, payload);
-        } catch { failed.add(identity); }
+          loadingPhase('检查识别能力',96);
+          return await mediaPipe(name,delegate,payload);
+        } catch {failed.add(name+'/'+delegate);}
       }
     }
-  }
-  if (!failed.has('scalar/WASM')) {
-    loadingPhase('准备独立识别');
-    const { cpuPose } = await import('./cpuPose.js');
-    return cpuPose((p) => loadingPhase('准备独立识别', p*97), failed.has('simd/WASM'), read);
   }
   throw Error('设备无法启动视频识别，请关闭占用内存的页面后重试');
 }
@@ -223,6 +236,7 @@ function reconnect(signal) {
     const finish=(fn,value)=>{
       clearTimeout(timer);
       window.removeEventListener('online',online);
+      window.removeEventListener('rw-models-ready',online);
       signal?.removeEventListener('abort',cancel);
       fn(value);
     };
@@ -231,6 +245,7 @@ function reconnect(signal) {
     const timer=setTimeout(()=>finish(resolve,navigator.onLine!==false),offline?35000:1200);
     signal?.addEventListener('abort',cancel,{once:true});
     window.addEventListener('online',online,{once:true});
+    window.addEventListener('rw-models-ready',online,{once:true});
   });
 }
 

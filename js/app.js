@@ -11,6 +11,9 @@ import {athlete} from './ui/athlete.js';
 import {capture,speedText} from './ui/capture.js';
 import {runningTurn,standingTurn,turnOf,turnedAspect,turnedBox} from './core/orientation.js';
 import {metricFrames} from './core/capture.js';
+import {checkRunClock} from './core/gait.js';
+import {slowFactor,motionFrames,motionRate,sourceTime,scanOptions,cutObservations} from './core/clip.js';
+import {chooseClip} from './ui/clip.js';
 import {routes,leave,showStudio,readState} from './ui/trainer.js';
 import {findMove} from './core/training.js';
 import {exchange} from './ui/cloud.js';
@@ -28,7 +31,7 @@ import { TEST_DEMOS } from './core/demoTest.js';
 import { lineChart, readGeom, testCursor } from './ui/charts.js';
 import { createRenderer } from './ui/skeleton.js';
 import { reportHTML, reportMarkdown } from './ui/reportview.js';
-import { hydrate, fromRun, chartFor, diffBlock, frameIndexAt, stanceAt as cmpStanceAt, bodyFit, dateOf, stampOf } from './ui/compare.js';
+import { hydrate, fromRun, chartFor, diffBlock, alignedCycles, frameIndexAt, stanceAt as cmpStanceAt, bodyFit, dateOf, stampOf } from './ui/compare.js';
 import { buildShareCard } from './ui/sharecard.js';
 import { videoCapture, chooseRegion, renderScan, showIssue, renderSupports, clearScan, showStills, suspendStills } from './ui/videoReview.js';
 import { parsePoseFile, downloadFile, timestampName, NATIVE_FORMAT } from './io/poseIO.js';
@@ -134,6 +137,12 @@ const cmpRendererB = createRenderer($('#cmp-canvas-b'));
 const PAGE_TITLE = { ...routes,home:'运动图谱', profile:'我的', run: '跑步', test: '测试', report: '报告', me: '记录', compare: '对比' };
 function go(page, opts = {}) {
   if (!Object.hasOwn(PAGE_TITLE,page)) page = 'home';
+  if(page==='report' && S.page==='run' && S.run.needsClock){
+    if(opts.silent)history.replaceState(null,'','#run');
+    $('#run-scan').scrollIntoView({block:'center'});
+    toast('先确认原片速度，再查看报告');
+    return;
+  }
   document.body.dataset.page=page;
   leave();
 
@@ -436,13 +445,13 @@ testVideo.addEventListener('loadedmetadata', () => applyStageAspect('test', test
 
 function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, mediaKind = null, keepTime = false, noSave = false, viewOverride = null, saved = null, aspect = saved?.aspect || (keepTime && S.run.aspect) || 1,
   capture = saved?.capture || (keepTime && S.run.capture) || null,
-  beltKmh = saved?.beltKmh || (keepTime && S.run.beltKmh) || null }) {
+  beltKmh = saved?.beltKmh || (keepTime && S.run.beltKmh) || null, confirmClock=false }) {
   const raw = normalizeFrames(frames);
   if (raw.length < 15) { toast('数据太少，至少需要 15 帧'); hideBusy('run'); return; }
   // 先平滑再分析：同一份数据同时用于绘制与计算，画面和曲线不会各说各话。
   // 这里用「跳变修复 + 中值 3」，它保形；EMA 会把触地瞬间的膝角从 8° 削到 24°，不能用于指标。
   const trackLegs = capture?.kind==='video' || ['video','camera'].includes(source) || ['gait-pts-2','gait-pts-3'].includes(saved?.result?.quality?.algorithm) && ['video','camera'].includes(saved.source);
-  const sm = smoothFrames(raw,{trackLegs,aspect,legacyTiming:saved?.result?.quality?.algorithm==='gait-pts-2'});
+  const sm = smoothFrames(motionFrames(raw,capture),{trackLegs,aspect,legacyTiming:saved?.result?.quality?.algorithm==='gait-pts-2'});
   const norm = sm.frames;
   const r = S.run;
   const prevT = r.tMs;
@@ -487,7 +496,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
     runVideo.srcObject = null;
     runVideo.loop = false;
     runVideo.onloadedmetadata=()=>{
-      if (r.mediaUrl===mediaUrl) runVideo.currentTime=(r.t0+r.tMs)/1000;
+      if (r.mediaUrl===mediaUrl) runVideo.currentTime=(sourceTime(r.t0+r.tMs,capture)+.51)/1000;
     };
     runVideo.src = mediaUrl;
     runVideo.dataset.blobUrl = mediaUrl;
@@ -504,16 +513,20 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   }
 
   const result = saved?.result || analyzeSession(metricFrames(norm,aspect), {
-    view: viewOverride || S.view, heightCm: S.height, bodyMassKg: S.mass, source, label, fps, smooth: false, beltKmh, videoClock:trackLegs, reassigned:sm.reassigned,
+    view: viewOverride || S.view, heightCm: S.height, bodyMassKg: S.mass, source, label, fps:motionRate(fps,capture), smooth: false, beltKmh, videoClock:trackLegs, reassigned:sm.reassigned,
   });
   if(!saved) {
     result.quality.jumpRate=sm.rate;
     if (capture) result.quality.capture=capture;
   }
   r.result = result;
+  // A plausible-looking score from the playback clock must not leak into a
+  // report, export or history while the video's time scale is in question.
+  r.needsClock=!saved && !confirmClock && (!keepTime || r.needsClock) &&
+    capture?.kind==='video' && slowFactor(capture)===1 && checkRunClock(result.metrics.cadence);
   r.view = result.view;
   r.viewAuto = !viewOverride && S.view === 'auto';
-  r.pre = preprocess(metricFrames(norm,aspect), { fps });
+  r.pre = preprocess(metricFrames(norm,aspect), { fps:motionRate(fps,capture) });
   r.angles = computeFrameAngles(r.pre);
 
   $('#run-badge').textContent = `${SRC_LABEL[source] || source} · ${viewBadge(S.run)}`;
@@ -528,7 +541,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   if (source !== 'demo') dismissOnboard();
   renderSourceNote();
   renderStance();
-  r.supportCursor=renderSupports($('#run-supports'),result,norm,(index,side)=>{
+  r.supportCursor=renderSupports($('#run-supports'),r.needsClock?null:result,norm,(index,side)=>{
     if(r.frames!==norm || r.busy || S.page!=='run')return;
     r.jointSide=null;
     r.reviewSide=side;
@@ -537,7 +550,7 @@ function loadRunFrames(frames, { label, source, fps = 30, mediaUrl = null, media
   renderJoints();
   renderChart();
   // 先存历史：saveHistory 会顺手拿到「上一次」，结论里的「和上次并排对比」才有东西可点
-  if (!keepTime && !noSave) saveHistory();
+  if (!keepTime && !noSave && !r.needsClock) saveHistory();
   renderSummary();
   if (S.page === 'report') renderReport();
 
@@ -586,15 +599,15 @@ function startRunLoop() {
 
     if (r.playing && !runReplay.waiting && !(r.mediaUrl && !videoReady(runVideo))) {
       if (r.mediaUrl && videoReady(runVideo)) {
-        const vt = runVideo.currentTime * 1000 - r.t0;
-        if (runVideo.ended || vt > r.durMs + 40 || vt < -40) {
+        const vt = runVideo.currentTime * 1000 / slowFactor(r.capture) - r.t0;
+        if (runVideo.ended || vt > r.durMs + 40/slowFactor(r.capture) || vt < -40/slowFactor(r.capture)) {
           seekTo(0, false);
           if (runVideo.paused) runVideo.play().catch(()=>setPlay(false));
         } else {
           r.tMs = clamp(vt, 0, r.durMs);
         }
       } else {
-        r.tMs += dt;
+        r.tMs += dt/slowFactor(r.capture);
         if (r.tMs > r.durMs) r.tMs = 0;
       }
       r.idx = idxFromT(r.tMs);
@@ -640,7 +653,7 @@ function drawRun() {
   }[joint];
 
   r.supportCursor?.(i,r.playing);
-  const picture=r.mediaUrl && videoReady(runVideo) ? runVideo : runReplay.frame(fr.t);
+  const picture=r.mediaUrl && videoReady(runVideo) ? runVideo : runReplay.frame(sourceTime(fr.t,r.capture));
   if(picture===undefined)return;
   const sag = S.run.view !== 'frontal';
   const angles = a ? {
@@ -697,6 +710,7 @@ function setPlay(v) {
   const r = S.run;
   r.playing = v;
   if (v) {hovering=false;r.reviewSide=null;} // 开始播放时退出悬停预览
+  $('#run-play').setAttribute('aria-label',v?'暂停':'播放');
   $('#run-play').innerHTML = v
     ? '<svg width="14" height="14" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="1.5" width="3" height="9" rx="1"/><rect x="7" y="1.5" width="3" height="9" rx="1"/></svg>'
     : '<svg width="14" height="14" viewBox="0 0 12 12" fill="currentColor"><path d="M2 1l9 5-9 5z"/></svg>';
@@ -724,7 +738,7 @@ function seekTo(tMs, pause = true, exactFrame = false) {
   if (r.mediaUrl && runVideo.readyState>=1) {
     // Source PTS are rounded to milliseconds. Seek inside the selected
     // frame, including when two 60 fps frames are less than 20 ms apart.
-    const target = (r.t0 + r.tMs + (pause ? 0.51 : 0)) / 1000;
+    const target = (sourceTime(r.t0+r.tMs,r.capture) + (pause ? 0.51 : 0)) / 1000;
     if (pause || Math.abs(runVideo.currentTime - target) > 0.02) {
       try { runVideo.currentTime = target; } catch (e) { /* ignore */ }
     }
@@ -1180,7 +1194,12 @@ function renderSummary() {
 
   const q = r.quality;
   // A partial track must never lead to a different workout's report.
-  $('#run-to-report').parentElement.hidden=!q.sufficient;
+  $('#run-to-report').parentElement.hidden=!q.sufficient || S.run.needsClock;
+  if(S.run.needsClock && q.sufficient){
+    box.innerHTML='<div class="card"><div class="card-body"><button class="btn block" type="button">确认原片速度后查看指标</button></div></div>';
+    box.querySelector('button').onclick=()=>$('#run-scan').scrollIntoView({block:'center'});
+    return;
+  }
   if (!q.sufficient) {
     // 连一个完整周期都没切出来：仍然把能量到的量给出来，而不是只留一句"做不了"
     const ang = S.run.angles || [];
@@ -1370,6 +1389,34 @@ $('#file-video').addEventListener('change', (event) => {
   importVideo(file, forTest?'test':'run', null);
 });
 
+// Keep the one-tap full-file path independent from the optional clip chooser.
+const clipInput=$('#file-clip');
+clipInput.accept=$('#file-video').accept;
+for(const button of $$('[data-clip-open]'))button.onclick=()=>{
+  if(abortCtl || S.stream)return toast('请先结束当前采集');
+  clipInput.click();
+};
+function editWindow(file,where,options) {
+  const state=S[where], frames=state.frames;
+  const playing=state.playing;
+  if(where==='run')pauseRun();
+  else {state.playing=false;testVideo.pause();drawTest();}
+  chooseClip(file,{...options,cancel:()=>{
+    if(!playing||S.page!==where||state.frames!==frames||abortCtl)return;
+    if(where==='run')setPlay(true);
+    else if(!state.playing)$('#test-play').click();
+  }});
+}
+clipInput.onchange=()=>{
+  const file=clipInput.files?.[0];
+  clipInput.value='';
+  const where=S.page;
+  if(!file||!['run','test'].includes(where)||abortCtl||S.stream)return;
+  if(where==='test' && (!S.test.active||$('#test-detail').hidden))return;
+  const scan=clip=>importVideo(file,where,null,null,{clip});
+  editWindow(file,where,{accept:scan,whole:()=>scan(null)});
+};
+
 // A correction is accepted only after a new pass over the original pixels.
 // Do not turn a horizontal exercise, a short glimpse or a second subject
 // into a running record just because the body axis was horizontal.
@@ -1377,9 +1424,10 @@ function confirmedRun(candidate,original) {
   if(candidate.segments.length!==1 || candidate.crowded ||
     candidate.frames.length<original.frames.length*.9)return false;
   const aspect=candidate.aspect;
-  const sm=smoothFrames(normalizeFrames(candidate.frames),{trackLegs:true,aspect});
+  const clock={kind:'video',slowFactor:candidate.slowFactor};
+  const sm=smoothFrames(motionFrames(normalizeFrames(candidate.frames),clock),{trackLegs:true,aspect});
   const run=analyzeSession(metricFrames(sm.frames,aspect),{source:'video',view:S.view,
-    heightCm:S.height,bodyMassKg:S.mass,fps:candidate.sampledFps,videoClock:true,
+    heightCm:S.height,bodyMassKg:S.mass,fps:motionRate(candidate.sampledFps,clock),videoClock:true,
     smooth:false,reassigned:sm.reassigned});
   return run.quality.sufficient && run.quality.cycles>=2;
 }
@@ -1391,13 +1439,15 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
   const panel=$('#'+where+'-scan'), stage=$('#'+where+'-stage');
   const belt=$('#run-belt');
   const priorBelt=reuse?.beltKmh??settings.beltKmh;
-  const beltKmh=testing ? null : (priorBelt ?? (Number(belt.value)||null));
+  const beltKmh=testing ? null : (priorBelt===undefined ? (Number(belt.value)||null) : priorBelt);
   let turn=turnOf(reuse?.res?.turn??settings.turn);
   const records=reuse?.records||settings.records||new Map();
-  if (!testing && !belt.checkValidity()) {
+  const clip=reuse?.clip??settings.clip;
+  const lockedSpeed=reuse!=null || Object.hasOwn(settings,'beltKmh');
+  if (!testing && !lockedSpeed && !belt.checkValidity()) {
     belt.closest('details').open=true;
     belt.reportValidity();
-    showIssue(panel,'跑台速度超出范围',{retry:()=>importVideo(file,where,crop),
+    showIssue(panel,'跑台速度超出范围',{retry:()=>importVideo(file,where,crop,reuse,settings),
       replace:()=>$('#file-video').click(),previous:S.run.source!=='demo'});
     return;
   }
@@ -1412,6 +1462,14 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
   const oldPlaying=S[where].playing;
   if (testing) { S.test.playing=false;testVideo.pause(); }
   else { pauseRun();S.run.busy=true; }
+  const priorFrames=S[where].frames;
+  const previousControls=!panel.hidden && !panel.querySelector('[role=alert],.still-image') ? [...panel.childNodes] : [];
+  const restoreControls=()=>{
+    if(!previousControls.length||S[where].frames!==priorFrames)return;
+    clearScan(panel);
+    panel.replaceChildren(...previousControls);
+    panel.hidden=false;
+  };
   clearScan(panel);
   const preview=document.createElement('canvas');
   preview.className='scan-preview';
@@ -1430,13 +1488,26 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
   };
   const rescan=(region,next)=>{
     if(!current() || abortCtl)return;
-    return importVideo(file,where,region,null,{turn:next,beltKmh:beltKmh??priorBelt,records});
+    return importVideo(file,where,region,null,{turn:next,beltKmh:beltKmh??priorBelt??null,records,clip});
   };
-  const focus=()=>chooseRegion(file,crop,region=>rescan(region,turn),turn);
+  const focus=()=>chooseRegion(file,crop,region=>rescan(region,turn),turn,clip);
   const rotate=next=>rescan(turnedBox(crop,next-turn),next);
   const retry=()=>rescan(crop,settings.turn);
   const replace=()=>$('#file-video').click();
-  let res, retained=false, reviewing=false, off;
+  let res, retained=false, reviewing=false, off, pack, offerPack;
+  const edit=()=>{
+    if(!current()||abortCtl)return;
+    const base=reuse?.base||res;
+    const change=next=>{
+      if(!current()||abortCtl)return;
+      const slice=cutObservations(base,next);
+      const keep={records,clip:next,beltKmh:beltKmh??priorBelt??null};
+      if (slice) return importVideo(file,where,crop,{...keep,base,res:slice,index:0});
+      return importVideo(file,where,crop,null,{...keep,turn});
+    };
+    editWindow(file,where,{duration:res.videoDurationMs,turn,crop,clip,accept:change,
+      whole:()=>importVideo(file,where,crop,null,{records,turn,beltKmh:beltKmh??priorBelt??null})});
+  };
   try {
     if (reuse) {
       res={...reuse.res,url:URL.createObjectURL(file)};
@@ -1448,12 +1519,32 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
       off=mod.observePoseKit(({loading,phase,pct})=>{
         if(loading) update(phase, pct+'% · 准备完成后自动继续',pct/100);
       });
-      const kit=await mod.loadVideoKit(signal,phase=>update(phase,'原片已保留，连接后自动继续',0));
+      // The user can unblock a stalled download with the verified local
+      // archive. This control belongs to this import, never to the next one.
+      const showPack=()=>{
+        if(pack || !current() || !('caches' in globalThis))return;
+        pack=document.createElement('div');
+        pack.className='waiting-pack';
+        const button=document.createElement('button'),status=document.createElement('small');
+        button.type='button';
+        button.textContent='从离线包导入';
+        status.setAttribute('role','status');
+        button.onclick=()=>chooseModelPack(button,status,()=>{});
+        pack.append(button,status);
+        $('#'+where+'-busy-cancel').before(pack);
+      };
+      offerPack=setTimeout(showPack,6000);
+      const kit=await mod.loadVideoKit(signal,phase=>{
+        update(phase,'原片已保留，连接后自动继续',0);
+        showPack();
+      });
+      clearTimeout(offerPack);
+      pack?.remove();
       if (!current()) return;
       update('读取视频','正在解码首帧',0);
       let phase='逐帧分析';
       const read=q=>mod.analyzeVideoFile(file,document.createElement('video'),kit,{
-        signal,crop,turn:q,stepFps:60,uniform:true,onPreview,
+        ...scanOptions(clip),signal,crop,turn:q,stepFps:60,uniform:true,onPreview,
         onMode: (mode,fraction)=>{
           if(mode==='formats')return update('准备兼容解码',Math.round(100*fraction)+'% · 仅在本机处理',fraction);
           phase=({compatible:'本机兼容解码',hevc:'HEVC 兼容解码',play:'播放采样',seek:'逐帧定位',decode:'逐帧分析'})[mode]||'读取视频';
@@ -1461,7 +1552,9 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
         },
         onProgress:(p,n,meta)=>{
           const pct=Math.floor(p*100);
-          update((q?'校正方向 · ':'')+phase+' · '+pct+'%',meta.seconds.toFixed(1)+' / '+meta.total.toFixed(1)+' 秒 · 已识别 '+n+' 帧',p);
+          const timeline=clip ? '片段 '+Math.max(0,meta.seconds-meta.start).toFixed(1)+' / '+(meta.end-meta.start).toFixed(1) :
+            meta.seconds.toFixed(1)+' / '+meta.total.toFixed(1);
+          update((q?'校正方向 · ':'')+phase+' · '+pct+'%',timeline+' 秒 · 已识别 '+n+' 帧',p);
         },
       });
       res=await read(turn);
@@ -1490,7 +1583,7 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
     if (res.stills?.length) {
       // Keep the prior result intact. There is no valid time series to
       // analyse, autoplay, export, save or attach to an athlete.
-      showStills(panel,file,res,{focus,rotate,replace,previous,reset:crop?()=>rescan(null,turn):null});
+      showStills(panel,file,res,{edit,focus,rotate,replace,previous,reset:crop?()=>rescan(null,turn):null});
       reviewing=true;
       if(!testing)belt.value='';
       return;
@@ -1498,13 +1591,13 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
     if (res.frames.length<15) {
       const why=res.crowded>0 ? '画面中有多个候选，请框选要分析的人' :
         res.visible>0 ? '人体连续可见不足 15 帧，请框选清晰的人物' : '已读完画面，未找到清晰的人体';
-      showIssue(panel,why,{retry,replace,focus,info:res,previous,rotate,turn});
+      showIssue(panel,why,{retry,replace,focus,edit,info:res,previous,rotate,turn,back:previousControls.length?restoreControls:null});
       return;
     }
     const spans=res.segments;
     const type=selectedTest?.id || 'run';
     const region=crop?[crop.x,crop.y,crop.w,crop.h].map(n=>n.toFixed(6)).join(','):'full';
-    const recordKey=[type,turn,region].join('/');
+    const recordKey=[type,turn,region,res.slowFactor||1].join('/');
     if(!records.has(recordKey))records.set(recordKey,new Map());
     const saved=records.get(recordKey);
     const choices=[{id:'run',name:'跑步分析'},...TESTS];
@@ -1512,7 +1605,8 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
       if (!current() || !spans[i]) return;
       const frames=spans[i];
       const capture=videoCapture(res,frames,crop);
-      const prior=saved.get(i);
+      const spanKey=frames[0].t+'-'+frames.at(-1).t;
+      const prior=saved.get(spanKey);
       const suggested=testing && !prior && !confirmed ? standingTurn(frames,res.aspect,type) : 0;
       const shouldSave=save && !prior && !suggested;
       let valid;
@@ -1522,20 +1616,26 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
         $$('#test-src-row .chip-btn').forEach(b=>b.classList.toggle('active',b.dataset.tsrc==='video'));
         loadTestFrames(frames,selectedTest,res.url,null,res.aspect,[],capture,!shouldSave);
         valid=S.test.result.valid!==false;
-        if (valid && shouldSave) saved.set(i,true);
+        if (valid && shouldSave) saved.set(spanKey,true);
       } else {
         setActiveSrc('video');
         const result=loadRunFrames(frames,{
           label:file.name,source:'video',fps:capture.fps,aspect:res.aspect,mediaUrl:res.url,
-          mediaKind:'video',noSave:!shouldSave,capture,beltKmh,
+          mediaKind:'video',noSave:!shouldSave,capture,beltKmh,confirmClock:confirmed || !!prior,
         });
         valid=result.quality.sufficient;
-        if (valid && shouldSave && S.run.saved) saved.set(i,S.run.saved);
-        if (prior) S.run.saved=prior;
+        if (valid && shouldSave && S.run.saved) saved.set(spanKey,S.run.saved);
+        if (prior) {
+          S.run.saved=prior;
+          S.run.at=prior.at;
+          S.run.prev=baseline(loadHistory(),prior);
+          renderSummary();
+        }
       }
       retained=true;
       renderScan(panel,capture,{
-        spans,index:i,select,focus,rotate,showTurn:!valid || !!suggested,
+        spans,index:i,select,focus,rotate,edit,showTurn:!valid || !!suggested,
+        clockCheck:!testing && S.run.needsClock,
         suggestedTurn:suggested?(suggested+turn)%4:null,
         reset:crop?()=>rescan(null,turn):null,
         type,choices,suggestion:testing?S.test.result.suggestion:null,
@@ -1546,7 +1646,7 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
           if (page==='test') openTest(next);
           // Each player owns a distinct object URL. Reuse the original
           // joint observations in memory. Don't infer the new task again.
-          importVideo(file,page,crop,{res,records,index:i,beltKmh:beltKmh??priorBelt});
+          importVideo(file,page,crop,{res,records,index:i,clip,base:reuse?.base,beltKmh:beltKmh??priorBelt??null});
         },
         exportPoints:()=>{
           const result=S[where].result;
@@ -1554,28 +1654,31 @@ async function importVideo(file, where, crop, reuse=null, settings={}) {
           const data={format:NATIVE_FORMAT,view:result.view,meta,frames:archive.pack(frames)};
           downloadFile(timestampName('running-world-'+type+'-joints'),JSON.stringify(data));
         },
-        report:valid && saved.has(i) ? ()=>{go('report');if(testing) renderReport(S.test.result);} : null,
-        save:valid && !saved.has(i) ? ()=>select(i,true,true) : null,
+        report:valid && saved.has(spanKey) ? ()=>{go('report');if(testing) renderReport(S.test.result);} : null,
+        save:valid && !saved.has(spanKey) ? ()=>select(i,true,true) : null,
       });
       if (!valid) toast(testing?'已提取关节，可查看动作曲线':S.run.result.quality.gaitMotion===false?'已提取关节，可切换到其他动作':'已提取关节，可逐帧查看角度',3500);
-      else if (shouldSave) toast('分析完成');
+      else if (shouldSave && saved.has(spanKey)) toast('分析完成');
     };
     // Ambiguity or multiple intervals must be resolved explicitly before a
     // record is attached to the athlete. Reopening a span never appends it again.
-    select(reuse?.index??spans.indexOf(res.frames),!reuse && settings.turn==null && spans.length===1 && !res.crowded && !crop);
+    select(reuse?.index??spans.indexOf(res.frames),!reuse && !clip && settings.turn==null && spans.length===1 && !res.crowded && !crop);
     if (!testing) belt.value='';
     panel.scrollIntoView({block:'nearest'});
   } catch (err) {
     if (signal.aborted || err.name==='AbortError') {
+      restoreControls();
       if (S.page===where) toast('已取消，本次没有写入记录');
     } else if (current()) {
       const message=err.code==='MEDIA_OPEN_FAILED' || err.code==='MODEL_UNAVAILABLE' || err.code==='INFERENCE_FAILED' ||
           /画面|时长|文件为空|帧率/.test(err.message) ? err.message : '视频处理被中断，原片仍在，可直接重试';
       const restore=err.code==='MODEL_UNAVAILABLE' && err.retryable && ("caches" in globalThis)
         ? (button,status)=>chooseModelPack(button,status,()=>{if(current() && !abortCtl)retry();}) : null;
-      showIssue(panel,message,{retry,replace,previous,restore});
+      showIssue(panel,message,{retry,replace,previous,restore,back:previousControls.length?restoreControls:null});
     }
   } finally {
+    clearTimeout(offerPack);
+    pack?.remove();
     off?.();
     if (res?.url && !retained) URL.revokeObjectURL(res.url);
     preview.remove();
@@ -1615,8 +1718,19 @@ $('#file-pose').addEventListener('change', async (e) => {
     renderFields();
     setActiveSrc('import');
     const speed=Number.isFinite(meta.beltKmh)&&meta.beltKmh>0&&meta.beltKmh<=50?meta.beltKmh:null;
-    loadRunFrames(parsed.frames, { label: f.name, source: 'import', fps: meta.fps, aspect,capture,beltKmh:speed, mediaUrl: null, mediaKind: null });
-    toast('分析完成');
+    const fromVideo=!!capture;
+    const review=(save=false)=>{
+      const result=loadRunFrames(parsed.frames,{label:f.name,source:'import',fps:meta.fps,aspect,
+        capture,beltKmh:speed,noSave:fromVideo&&!save,confirmClock:save});
+      if(!fromVideo || !result?.quality.sufficient)return;
+      renderScan($('#run-scan'),capture,{
+        pointsOnly:true,clockCheck:S.run.needsClock,
+        save:!S.run.saved?()=>review(true):null,report:S.run.saved?()=>go('report'):null,
+      });
+      if(S.run.saved)toast('已保存本段');
+    };
+    review();
+    toast(fromVideo?'已复算关节数据，未新增记录':'分析完成');
   } catch (err) {
     toast(err.message || '文件无法识别', 3600);
     setActiveSrc(S.run.source);
@@ -1709,7 +1823,8 @@ function runTestDemo(id) {
 
 function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.aspect||1, speeds=replay?.speeds||[],captureQuality=replay?.capture||null,noSave=false) {
   renderScan($('#test-scan'),captureQuality);
-  const norm = normalizeFrames(frames);
+  const raw = normalizeFrames(frames);
+  const norm = motionFrames(raw,captureQuality);
   const t = S.test;
   if(!mediaUrl || t.source!=='video')testReplay.clear();
   t.bench?.stop();t.bench=null;
@@ -1733,13 +1848,24 @@ function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.asp
       URL.revokeObjectURL(mediaUrl);
       if(!enabled)toast('可查看关节轨迹和结果，浏览器无法播放原片');
     };
-    testVideo.onloadedmetadata=()=>{applyStageAspect('test',testVideo);testVideo.currentTime=norm[0].t/1000;$('#speed').onchange();};
-    testVideo.src = mediaUrl;
+    // A fast tap on a rep can precede loadedmetadata (particularly WebKit).
+    // Honour the selected source frame, even when it changed during loading.
+    const align=()=>{
+      if(t.mediaUrl!==mediaUrl || t.frames!==norm)return;
+      applyStageAspect('test',testVideo);
+      testVideo.currentTime=(raw[t.idx].t+.51)/1000;
+      $('#speed').onchange();
+    };
+    testVideo.onloadedmetadata=align;
+    if(testVideo.src===mediaUrl && !testVideo.error){
+      if(testVideo.readyState>=1)align();
+    }else testVideo.src=mediaUrl;
     testVideo.muted = true;
     testVideo.playsInline = true;
     testVideo.classList.remove('visible');
   } else {
     testVideo.classList.remove('visible');
+    testVideo.onloadedmetadata=testVideo.onerror=null;
     testVideo.removeAttribute('src');
     testVideo.load();
     applyStageAspect('test', null);
@@ -1749,7 +1875,7 @@ function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.asp
   if (captureQuality) r.capture=captureQuality;
   t.result = r;
   if (!noSave && t.source !== 'demo' && !replay && r.valid!==false) {
-    const row = {aspect,speeds,source:t.source,capture:captureQuality,kind:'test',type:def.id,view:def.view,label:def.name,id:newId(),at:Date.now(),height:S.height,frames:archive.pack(norm),result:r,score:r.score,version:2};
+    const row = {aspect,speeds,source:t.source,capture:captureQuality,kind:'test',type:def.id,view:def.view,label:def.name,id:newId(),at:Date.now(),height:S.height,frames:archive.pack(raw),result:r,score:r.score,version:2};
     remember(row);
   }
   $('#test-badge').textContent = `${t.source==='demo'?'示例 · ':replay?'历史 · ':''}${def.name} · ${def.view === 'frontal' ? '正面' : '侧面'}`;
@@ -1762,7 +1888,7 @@ function loadTestFrames(frames, def, mediaUrl, replay = null, aspect=replay?.asp
     weight.onchange=async()=>{
       if(!weight.checkValidity())return weight.reportValidity();
       if(!row)return toast('示例负重仅用于导出');
-      row.weight=Number(weight.value)||null;
+      row.weight=weight.value===''?null:Number(weight.value);
       try{await archive.put([row]);toast('本组负重已保存');}catch{toast('负重保存失败');}
     };
   }
@@ -1808,16 +1934,18 @@ function startTestLoop() {
     testLast = now;
     const t = S.test;
     if (S.page !== 'test' || !t.frames || !t.playing || testReplay.waiting) return;
-    if (t.mediaUrl && videoReady(testVideo)) {
-      t.tMs = clamp(testVideo.currentTime * 1000-t.frames[0].t, 0, t.durMs);
-      if (t.tMs >= t.durMs - 20 || testVideo.ended) {
-        testVideo.currentTime = t.frames[0].t/1000;
+    if (t.mediaUrl) {
+      if(!videoReady(testVideo) || testVideo.seeking)return;
+      const elapsed=testVideo.currentTime*1000/slowFactor(t.capture)-t.frames[0].t;
+      t.tMs = clamp(elapsed,0,t.durMs);
+      if (elapsed > t.durMs+20/slowFactor(t.capture) || testVideo.ended) {
+        testVideo.currentTime = sourceTime(t.frames[0].t,t.capture)/1000;
         testVideo.play().catch(()=>{});
         t.tMs = 0;
       }
       t.idx = testFrame(t);
     } else {
-      t.tMs = (t.tMs + dt*Number($('#speed').value)) % t.durMs;
+      t.tMs = (t.tMs + dt*Number($('#speed').value)/slowFactor(t.capture)) % t.durMs;
       t.idx = testFrame(t);
     }
     drawTest();
@@ -1834,7 +1962,7 @@ function drawTest() {
   const t = S.test;
   if (!t.frames) return;
   const i = clamp(t.idx, 0, t.frames.length - 1);
-  const picture=t.mediaUrl && videoReady(testVideo) ? testVideo : testReplay.frame(t.frames[i].t);
+  const picture=t.mediaUrl && videoReady(testVideo) ? testVideo : testReplay.frame(sourceTime(t.frames[i].t,t.capture));
   if(picture===undefined)return;
   const useVideo=!!picture;
   const lift=Array.isArray(t.result?.reps)?t.result:null;
@@ -1853,7 +1981,7 @@ function drawTest() {
     highlightStance: false,
   });
   t.cursor?.(i);
-  t.bench?.draw(i);
+  t.bench?.draw(i,picture);
   $('#test-play').setAttribute('aria-label',t.playing?'暂停':'播放');
   $('#test-play path').setAttribute('d',t.playing?'M2 1h3v10H2zM7 1h3v10H7z':'M2 1l9 5-9 5z');
   $('#test-time').textContent = `${(t.tMs / 1000).toFixed(1)}s`;
@@ -1876,7 +2004,7 @@ $('#test-scrub').addEventListener('input', (e) => {
   t.idx = testFrame(t);
   t.tMs = t.frames[t.idx].t-t.frames[0].t;
   if (t.mediaUrl && testVideo.readyState>=1) {
-    try { testVideo.currentTime = (t.frames[t.idx].t+0.51) / 1000; } catch (err) { /* ignore */ }
+    try { testVideo.currentTime = (sourceTime(t.frames[t.idx].t,t.capture)+0.51) / 1000; } catch (err) { /* ignore */ }
   }
   drawTest();
 });
@@ -1929,7 +2057,7 @@ function renderTestResult(r, def) {
     t.tMs=t.frames[i].t-t.frames[0].t;
     if(t.mediaUrl){
       testVideo.pause();
-      if(testVideo.readyState>=1)testVideo.currentTime=(t.frames[i].t+0.51)/1000;
+      if(testVideo.readyState>=1)testVideo.currentTime=(sourceTime(t.frames[i].t,t.capture)+0.51)/1000;
     }
     drawTest();
   };
@@ -1964,7 +2092,7 @@ function renderTestResult(r, def) {
 
 // ---------------------------------------------------------------- 报告
 function buildCtx() {
-  const run = S.run.result?.quality.sufficient ? S.run.result : null;
+  const run = !S.run.needsClock && S.run.result?.quality.sufficient ? S.run.result : null;
   const demo = run?.source === 'demo';
   const now = new Date(run ? S.run.at : Date.now());
   const tests = {};
@@ -1988,10 +2116,11 @@ function renderReport(test=null,testsOnly=false) {
   $('#report-sub').textContent = ctx.run?.source==='demo' ? '示例报告' : hasAny ? (ctx.run?'跑步与同日动作测试 · 本机数据':'动作测试 · 本机数据') : '先做一次分析吧';
   $('#report-body').innerHTML = reportHTML(ctx);
   paired($('#paired'),loadHistory(),ctx.run,v=>{go('run');S.view=v;renderFields(); S.pendingFor='run';$('#file-video').click();});
-  if(hasAny&&ctx.run?.source!=='demo'){
+  const recordId=ctx.run?S.run.saved?.id:sessions.find(x=>x.result===(test||Object.values(ctx.tests)[0]))?.id;
+  if(hasAny && ctx.run?.source!=='demo' && recordId){
     const coach=document.createElement('button');
     coach.className='btn rw-coach-link';coach.textContent='请教练解读';
-    coach.onclick=()=>go('coach',{context:{recordId:ctx.run?S.run.saved?.id:sessions.find(x=>x.result===(test||Object.values(ctx.tests)[0]))?.id}});
+    coach.onclick=()=>go('coach',{context:{recordId}});
     $('#report-body').prepend(coach);
   }
   const print = $('#btn-print');
@@ -2103,8 +2232,8 @@ function cmpStop() {
   if (btn) btn.textContent = '播放';
 }
 
-function drawCompareSide(side, renderer) {
-  const i = frameIndexAt(side, S.cmp.phase);
+function drawCompareSide(side, renderer, cycle) {
+  const i = frameIndexAt(side, S.cmp.phase,cycle);
   const fr = side.frames[i];
   if (!fr) return;
   const st = cmpStanceAt(side, i);
@@ -2122,8 +2251,8 @@ function drawCompareSide(side, renderer) {
 function drawCompare() {
   const c = S.cmp;
   if (!c.a || !c.b) return;
-  drawCompareSide(c.a, cmpRendererA);
-  drawCompareSide(c.b, cmpRendererB);
+  drawCompareSide(c.a, cmpRendererA,c.cycles?.a??null);
+  drawCompareSide(c.b, cmpRendererB,c.cycles?.b??null);
   const txt = $('#cmp-phase-txt');
   if (txt) txt.textContent = `${Math.round(c.phase)}%`;
 }
@@ -2154,7 +2283,14 @@ function renderCompare() {
   }
 
   const viewTag = (s) => `${viewText(s.result.view)}${s.result.view === 'oblique' && Number.isFinite(s.result.quality.viewYawDeg) ? ` ${s.result.quality.viewYawDeg}°` : ''}`;
-  $('#cmp-sub').textContent = `${stampOf(c.a.rec.at)} → ${stampOf(c.b.rec.at)} · 同一相位看骨骼与曲线`;
+  c.cycles=alignedCycles(c.a,c.b);
+  const foot=c.cycles?.foot==='left'?'左脚':'右脚';
+  const mode=c.cycles?foot+'触地对齐 · 一个步态周期':'同侧周期不足 · 按各自全程回放';
+  $('#cmp-sub').textContent = `${stampOf(c.a.rec.at)} → ${stampOf(c.b.rec.at)} · ${mode}`;
+  $('.cmp-phase-meta span:first-child').textContent=c.cycles?'0% '+foot+'触地':'0% 起点';
+  $('.cmp-phase-meta span:last-child').textContent=c.cycles?'100% 再次触地':'100% 终点';
+  $('#cmp-phase').setAttribute('aria-label',c.cycles?'步态相位':'各自全程进度');
+  $('#cmp-play').setAttribute('aria-label',c.cycles?'播放一个步态周期':'并排播放全程');
   $('#cmp-tag-a').innerHTML = `<b>A</b>${esc(viewTag(c.a))}`;
   $('#cmp-tag-b').innerHTML = `<b>B</b>${esc(viewTag(c.b))}`;
 
@@ -2243,8 +2379,8 @@ function saveBlob(blob, name) {
 
 async function openShareCard() {
   const r = S.run.result;
-  if (!r || !r.quality.sufficient) {
-    toast('先做一次能算分的跑步分析');
+  if (S.run.needsClock || !r || !r.quality.sufficient) {
+    toast(S.run.needsClock?'先确认原片速度':'先做一次能算分的跑步分析');
     return;
   }
   try {
@@ -2330,13 +2466,13 @@ function restoreRow(x) {
     beltKmh:Number.isFinite(x.beltKmh)&&x.beltKmh>0&&x.beltKmh<=50?x.beltKmh:null,
     capture:capture&&[capture.fps,capture.frames,capture.percent].every(Number.isFinite)?capture:null,aspect:Number.isFinite(x.aspect)?x.aspect:1,speeds,reference:reference(x.reference,speeds),id:x.id,at:x.at,height,mass,fps,weight:Number.isFinite(x.weight)?x.weight:null,label:String(x.label||'导入记录'),view:x.view};
   if (x.kind==='test') {
-    const result=analyzeTest(metricFrames(raw,meta.aspect),{type:x.type,view:x.view,heightCm:height});result.createdAt=x.at;
+    const result=analyzeTest(metricFrames(motionFrames(raw,meta.capture),meta.aspect),{type:x.type,view:x.view,heightCm:height});result.createdAt=x.at;
     if(meta.capture) result.capture=meta.capture;
     return {...meta,kind:'test',type:x.type,label:result.name,result,score:result.score,frames:archive.pack(raw)};
   }
   const videoClock=meta.capture?.kind==='video'||['video','camera'].includes(meta.source);
-  const aligned=smoothFrames(raw,{trackLegs:videoClock,aspect:meta.aspect});
-  const result=analyzeSession(metricFrames(aligned.frames,meta.aspect),{view:x.view,heightCm:height,bodyMassKg:mass,source:'import',label:meta.label,fps,smooth:false,videoClock,beltKmh:meta.beltKmh,reassigned:aligned.reassigned});
+  const aligned=smoothFrames(motionFrames(raw,meta.capture),{trackLegs:videoClock,aspect:meta.aspect});
+  const result=analyzeSession(metricFrames(aligned.frames,meta.aspect),{view:x.view,heightCm:height,bodyMassKg:mass,source:'import',label:meta.label,fps:motionRate(fps,meta.capture),smooth:false,videoClock,beltKmh:meta.beltKmh,reassigned:aligned.reassigned});
   if(meta.capture)result.quality.capture=meta.capture;
   result.quality.jumpRate=aligned.rate;
   return runRow(raw,result,meta);
@@ -2517,19 +2653,58 @@ function trackModel() {
   const prepare=$('#cache-models');
   const summary=$('#cache-result');
   const restore=$('#import-models');
+  const check=$('#check-models');
+  const present=$('#model-files');
+  const audit=async()=>{
+    check.disabled=prepare.disabled=true;
+    summary.textContent='正在核对本机文件…';
+    try {
+      const {inspectOffline,hasAssets,resources}=await import('./io/modelAssets.js');
+      const {valid,damaged}=await inspectOffline((n,total)=>{summary.textContent='本机校验 '+n+' / '+total;});
+      const groups=[['全身 33 点',['full']],['轻量 33 点',['lite']],['独立识别',['simd','scalar']],['兼容解码',['formats']]];
+      present.replaceChildren(...groups.map(([title,names])=>{
+        const cell=document.createElement('div'),label=document.createElement('b'),state=document.createElement('span');
+        const ready=names.some(k=>hasAssets(valid,k));
+        cell.dataset.ready=String(ready);
+        label.textContent=title;
+        state.textContent=ready?'文件已校验':'待补齐';
+        cell.append(label,state);
+        return cell;
+      }));
+      present.hidden=false;
+      const missing=Object.keys(resources).filter(k=>!valid.has(k));
+      const mb=missing.reduce((a,k)=>a+resources[k][1],0)/1000000;
+      summary.textContent=missing.length===0?'识别与兼容解码均已缓存 · '+valid.size+'/'+valid.size+' 校验通过':
+        '已校验 '+valid.size+'/'+Object.keys(resources).length+' 个文件'+(damaged.length?'，'+damaged.length+' 个需重新下载':'')+
+        '。补齐'+(mb<.1?'不到 0.1':'约 '+mb.toFixed(1))+' MB。';
+      if(navigator.serviceWorker?.controller)await showOffline();
+    }catch {summary.textContent='无法读取离线资源，仍可联网分析。';}
+    finally{check.disabled=prepare.disabled=false;}
+  };
+  check.onclick=audit;
+  $('#check-update').onclick=checkUpdate;
+  window.addEventListener('rw-models-ready',()=>{
+    if(!check.disabled && S.page==='profile')audit();
+    else present.hidden=true;
+    setupOffline();
+  });
+
   restore.onclick=()=>chooseModelPack(restore,summary,()=>{
     import('./io/poseSource.js').then(m=>m.preloadPoseKit()).catch(()=>{});
   });
   prepare.onclick=async()=>{
-    prepare.disabled=true;
+    prepare.disabled=check.disabled=true;
     summary.textContent='正在检查本机资源…';
     try {
       const { prepareOffline }=await import('./io/modelAssets.js');
       const ok=await prepareOffline(p=>{summary.textContent='正在准备离线识别 · '+p+'%';});
-      summary.textContent=ok?'全身、轻量、独立识别和兼容解码均已缓存。':'本次可用，存储空间不足或浏览器限制了离线保存。';
+      if(ok){
+        setupOffline();
+        await audit();
+      }else summary.textContent='本次可用，存储空间不足或浏览器限制了离线保存。';
     } catch {
       summary.textContent='下载未完成。联网后再点一次，已保存的部分可复用。';
-    } finally { prepare.disabled=false; }
+    } finally { prepare.disabled=check.disabled=false; }
   };
   const chip=$('#model-chip'), txt=$('#model-chip-text');
   import('./io/poseSource.js').then((mod)=>{
@@ -2545,21 +2720,105 @@ function trackModel() {
         timer=setTimeout(()=>{chip.hidden=true;},3600);
       } else if(st.loading) txt.textContent='准备中 '+st.pct+'%';
       const status=$('#offline-vision');
-      if(status) status.textContent=st.offline?'当前识别引擎已缓存':st.ready?'本次可直接分析':'选片后自动准备识别';
+      const name={full:'全身 33 点',lite:'轻量 33 点',simd:'独立识别',scalar:'通用识别'}[st.model];
+      if(status)status.textContent=st.ready?name+' · '+(st.offline?'本机可用':'本次可用'):
+        st.error?'联网或导入离线包后可继续':st.loading?st.phase+' · '+st.pct+'%':'选片后自动准备识别';
     });
     window.addEventListener('online',()=>{ if(!abortCtl && mod.poseKitState.error) mod.preloadPoseKit(); });
     mod.preloadPoseKit();
   }).catch(()=>{chip.hidden=true;setupOffline();});
 }
 
-function registerSW() {
-  $('#offline').textContent='请使用 HTTPS 或本机地址启用离线缓存。';
-  if (!('serviceWorker' in navigator)) return;
-  if (location.protocol !== 'https:' && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') return;
-  $('#offline').textContent='正在缓存离线页面…';
-  navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(()=>navigator.serviceWorker.ready).then(()=>{
-    $('#offline').textContent='离线页面已就绪';
-  }).catch(()=>{$('#offline').textContent='离线缓存不可用。';});
+// Report what the active service worker actually has on this device. The
+// model pack is checked separately. Keep other tabs and recordings untouched.
+const releaseCode=new URL(import.meta.url).searchParams.get('v');
+const cacheRelease='running-world-web-'+releaseCode;
+function releaseStatus(worker,repair){
+  return new Promise(resolve=>{
+    if(!worker){resolve(null);return;}
+    const channel=new MessageChannel();
+    const done=value=>{clearTimeout(timer);channel.port1.close();resolve(value);};
+    const timer=setTimeout(()=>done(null),repair?27000:3000);
+    channel.port1.onmessage=e=>done(e.data);
+    try{worker.postMessage(repair?'running-world-repair':'running-world-offline',[channel.port2]);}
+    catch{done(null);}
+  });
+}
+async function showOffline(repair=false){
+  const sw=navigator.serviceWorker;
+  const worker=sw?.controller;
+  if(!worker)return;
+  const info=await releaseStatus(worker,repair===true);
+  if(worker!==sw.controller)return;
+  const status=$('#offline');
+  if(!info || !Number.isInteger(info.missing)){
+    status.textContent='离线页面尚未确认，请在联网时复查。';
+    return info;
+  }
+  const ready=info.missing===0;
+  status.textContent=ready?'离线页面已就绪 · '+info.total+' 个文件':'离线页面缺少 '+info.missing+' 个文件，联网后点「检查网页更新」补齐。';
+  if(info.app!==cacheRelease && ready && Number(info.app.split('-').at(-1))>Number(releaseCode)){
+    const hint=$('#update-hint');
+    hint.hidden=false;
+    $('button',hint).onclick=()=>hint.hidden=true;
+    $('#version-result').textContent='新版已备好，可在新页面打开';
+  }
+  return info;
+}
+function registerSW(){
+  const status=$('#offline');
+  const sw=navigator.serviceWorker;
+  if(!sw || (!window.isSecureContext && location.hostname!=='localhost')){
+    status.textContent='当前浏览器不支持离线重开网页。';
+    return;
+  }
+  status.textContent='正在缓存离线页面…';
+  sw.addEventListener('controllerchange',showOffline);
+  if(sw.controller)showOffline();
+  sw.register('./sw.js',{updateViaCache:'none'}).then(()=>sw.ready)
+    .then(showOffline).catch(()=>{
+      if(!sw.controller)status.textContent='离线页面未缓存，联网后可重试。';
+    });
+}
+
+// Only the user-initiated button checks the network. A browser which cannot
+// install workers can still use the ordinary online entry.
+async function checkUpdate(){
+  const btn=$('#check-update'),status=$('#version-result');
+  const sw=navigator.serviceWorker;
+  if(!sw || !navigator.onLine){
+    status.textContent=sw?'联网后可检查更新':'当前浏览器仅支持在线打开';
+    return;
+  }
+  btn.disabled=true;
+  status.textContent='检查中…';
+  try{
+    const reg=await sw.getRegistration('./') || await sw.register('./sw.js',{updateViaCache:'none'});
+    if(!reg.installing)await reg.update();
+    const worker=reg.installing||reg.waiting;
+    if(worker) {
+      status.textContent='正在准备离线页面…';
+      await new Promise((ok,fail)=>{
+        function changed(){
+          if(!['activated','redundant'].includes(worker.state))return;
+          clearTimeout(timer);
+          worker.removeEventListener('statechange',changed);
+          worker.state==='activated'?ok():fail();
+        }
+        const timer=setTimeout(()=>{
+          worker.removeEventListener('statechange',changed);
+          fail();
+        },90000);
+        worker.addEventListener('statechange',changed);
+        changed();
+      });
+    }
+    const state=await showOffline(true);
+    if(!state || !Number.isInteger(state.missing))status.textContent='暂时无法确认，请稍后重试。';
+    else if(state.missing>0)status.textContent='离线页面未补齐，请联网后重试。';
+    else if(state.app===cacheRelease)status.textContent='当前已是最新版';
+  }catch {status.textContent='未能检查更新，可继续使用当前版本。';}
+  finally {btn.disabled=false;}
 }
 
 // ---------------------------------------------------------------- 键盘

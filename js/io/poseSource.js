@@ -176,7 +176,8 @@ async function nativeVideo(video, url, options, create) {
     // MediaRecorder can produce a WebM without a finite duration.
     await seek(video,1e8,signal);
   }
-  const duration = Number.isFinite(video.duration) ? video.duration : options.maxSeconds;
+  const duration = Number.isFinite(video.duration) ? video.duration :
+    (options.startSec||0)+options.maxSeconds;
   const range = interval(0,duration,options);
   const view = surface(video.videoWidth,video.videoHeight,options);
   const info = { ...range, aspect:view.aspect,total:duration,decoder:'playback' };
@@ -221,7 +222,7 @@ export async function analyzeVideoFile(file, videoEl, kit, options = {}) {
         lastPreview = seconds;
       }
       onProgress(Math.min(0.995,(seconds-range.start)/range.duration),track.counts.visible,
-        { ...track.counts, seconds, total:range.total, decoder:range.decoder });
+        { ...track.counts, seconds, total:range.total, start:range.start,end:range.end,decoder:range.decoder });
       // Decoded video can be much faster than playback. Yield for UI,
       // cancellation and tab visibility changes even on a synchronous CPU.
       if (performance.now()-lastYield>55) {
@@ -281,9 +282,9 @@ export async function analyzeVideoFile(file, videoEl, kit, options = {}) {
     const out = track.finish();
     const frames = out.frames;
     const span = frames.at(-1)?.t-frames[0]?.t;
-    onProgress(1,out.visible,{ ...track.counts,seconds:info.end,total:info.total,decoder:info.decoder });
+    onProgress(1,out.visible,{ ...track.counts,seconds:info.end,total:info.total,start:info.start,end:info.end,decoder:info.decoder });
     return {
-      ...out, url, startSec:info.start, aspect:info.aspect,
+      ...out, url, startSec:info.start, aspect:info.aspect, slowFactor:options.slowFactor||1,
       durationMs:Math.round(info.duration*1000), videoDurationMs:Math.round(info.total*1000),
       sampledFps:span>0 ? (frames.length-1)*1000/span : 0,
       decoder:info.decoder, decoded:info.decoded, ptsOriginMs:Math.round((info.ptsOrigin||0)*1000), codec:info.codec, model:poseKitState.model,

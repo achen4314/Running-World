@@ -1,6 +1,7 @@
 // 姿态数据导入 / 导出
 import { LM_COUNT, normalizeFrames, estimateFps } from '../core/landmarks.js';
 
+import { validateClipTiming } from '../core/clip.js';
 export const NATIVE_FORMAT = 'runform-pose-v1';
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -159,7 +160,8 @@ function finalize(d, filename) {
   const minimum=d.meta?.capture?.kind==='video'?15:20;
   if (!d.frames || d.frames.length < minimum) throw new Error(`有效帧数不足（${d.frames?.length || 0} 帧），至少需要 ${minimum} 帧`);
   const frames = normalizeFrames(d.frames);
-  const fps = d.meta?.fps && d.meta.fps > 1 ? d.meta.fps : estimateFps(frames);
+  validateClipTiming(frames,d.meta?.capture);
+  const fps = Number.isFinite(d.meta?.fps)&&d.meta.fps>1 ? d.meta.fps : estimateFps(frames);
   return {
     frames,
     view: ['frontal','oblique'].includes(d.view) ? d.view : 'sagittal',

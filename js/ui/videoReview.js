@@ -2,6 +2,7 @@
 // temporary crop preview. The report stores only the selected interval.
 import {turnOf,turnedAspect} from '../core/orientation.js';
 import { sampleRate } from '../core/capture.js';
+import { slowFactor, sourceTime, motionRate } from '../core/clip.js';
 import { interiorAngle } from '../core/geom.js';
 import { createRenderer } from './skeleton.js';
 import { localReplay } from './localReplay.js';
@@ -28,7 +29,11 @@ function part(root, tag, text, css='') {
 export function videoCapture(info, frames, crop) {
   return {
     ...(turnOf(info.turn)?{turn:info.turn,autoTurn:!!info.autoTurn}:{}),
-    kind:'video', version:2, model:info.model, delegate:info.delegate, decoder:info.decoder,
+    kind:'video', version:3, model:info.model, delegate:info.delegate, decoder:info.decoder,
+    slowFactor:slowFactor({kind:'video',slowFactor:info.slowFactor}),
+    ...(Number.isFinite(info.durationMs) ? {rangeStartMs:Math.round((info.startSec||0)*1000),
+      rangeEndMs:Math.round((info.startSec||0)*1000)+info.durationMs}:{}),
+    ...(info.reused?{reused:true}:{}),
     fps:sampleRate(frames), frames:frames.length, totalMs:info.videoDurationMs,
     ptsOriginMs:info.ptsOriginMs||0, decoded:info.decoded,
     startMs:frames[0].t, endMs:frames.at(-1).t, sampled:info.sampled, visible:info.visible,
@@ -41,8 +46,10 @@ export function scanText(capture) {
       capture.endMs,capture.frames,capture.fps].every(Number.isFinite)) return '';
   const turn=turnOf(capture.turn);
   const direction=turn?' · '+(capture.autoTurn?'自动':'已')+['','向右转 90°','旋转 180°','向左转 90°'][turn]:'';
+  const factor=slowFactor(capture);
+  const motion=factor===1?'':' · 已校正 '+factor+' 倍慢放 · 动作约 '+secs((capture.endMs-capture.startMs)/factor)+' 秒';
   return '原片 '+secs(capture.totalMs)+' 秒 · 识别 '+capture.visible+'/'+capture.sampled+
-    ' 帧 · 本段 '+secs(capture.startMs)+'–'+secs(capture.endMs)+' 秒 · '+capture.fps.toFixed(1)+' 帧/秒'+direction;
+    ' 帧 · 本段 '+secs(capture.startMs)+'–'+secs(capture.endMs)+' 秒 · '+capture.fps.toFixed(1)+' 帧/秒'+motion+direction;
 }
 
 function directionPicker(root,turn,change,suggested) {
@@ -79,7 +86,7 @@ export function clearScan(root) {
   root.hidden=true;
   root.replaceChildren();
 }
-export function showStills(root,file,info,{focus,rotate,replace,previous,reset}) {
+export function showStills(root,file,info,{focus,rotate,replace,previous,reset,edit}) {
   clearScan(root);
   const frames=info.stills, end=frames.length-1, page=root.closest('.page');
   const header=part(root,'div','','scan-line');
@@ -108,6 +115,7 @@ export function showStills(root,file,info,{focus,rotate,replace,previous,reset})
   part(root,'small','画面屈曲角估计 · 伸直为 0° · 遮挡时留空');
   part(root,'p','最长连续 '+info.frames.length+' 帧，单帧可查看角度。计次和测速请使用连续原速视频。');
   const options=part(root,'div','','scan-line');
+  if(edit)button(options,'调整片段',edit);
   button(options,'框选人物',focus);
   if(reset)button(options,'恢复全画面',reset);
   button(options,'换个视频',replace);
@@ -169,10 +177,14 @@ export function renderScan(root, capture, actions = {}) {
   if (root.hidden) return;
   const { spans, select, index, focus, reset, report, save }=actions;
   const head=part(root,'div','','scan-line');
-  part(head,'b',capture.segments>1?'已分段分析':'视频已读取');
+  part(head,'b',actions.pointsOnly?'关节数据已复算':capture.segments>1?'已分段分析':'视频已读取');
+  if (actions.edit) button(head,'调整片段',actions.edit);
   if (focus) button(head,'框选人物',focus);
   if (reset) button(head,'恢复全画面',reset);
   part(root,'p',scanText(capture));
+  if (actions.clockCheck) {
+    part(root,'div',actions.pointsOnly?'请确认计时。若原片为慢放，请用「选段与慢动作」重新读取视频。':'请确认原片速度。步频超出识别范围，慢放视频可点「调整片段」校正。','clip-check');
+  }
   if (spans?.length>1) {
     const row=part(root,'div','','scan-line');
     part(row,'span','连续片段');
@@ -206,26 +218,33 @@ export function renderScan(root, capture, actions = {}) {
   directionPicker(details,capture.turn,actions.rotate,actions.suggestedTurn);
   part(details,'p',[models[capture.model]||'姿态识别', channels[capture.decoder]||'视频解码',
     capture.cropped?'框选画面':'全画面',capture.ambiguous>0?'跳过 '+capture.ambiguous+' 帧主体不明确的画面':''].filter(Boolean).join(' · '));
-  if (capture.fps>0) part(details,'p','相邻采样约 '+Math.round(1000/capture.fps)+' 毫秒。以原片播放时间为准，慢放素材不能直接测真实速度。');
+  if (capture.fps>0) part(details,'p','相邻采样约 '+Math.round(1000/motionRate(capture.fps,capture))+' 毫秒。'+
+    (slowFactor(capture)>1?'按手动选择的慢放倍数计算。回放按文件速度，时间读数按动作时间。':'按原速计算。慢放视频请先设置播放速度。'));
+  if (capture.reused)part(details,'small','已复用本次识别的关节数据。');
+  if (capture.rangeStartMs>0 || capture.rangeEndMs<capture.totalMs-1)
+    part(details,'p','选取原片 '+secs(capture.rangeStartMs)+'–'+secs(capture.rangeEndMs)+' 秒');
   if (actions.rotate && actions.showTurn)details.open=true;
   if (actions.exportPoints) button(details,'导出本段关节数据',actions.exportPoints);
   if (report || save) {
     const row=part(root,'div','','scan-line');
     if (report) button(row,'查看报告',report).className='scan-primary';
-    if (save && actions.suggestedTurn!=null) button(row,'按当前画面保存',save);
+    if (save && actions.clockCheck) button(row,'确认原速并保存',save);
+    else if (save && actions.suggestedTurn!=null) button(row,'按当前画面保存',save);
     else if (save) button(row,'保存本段',save).className='scan-primary';
   }
 }
-export function showIssue(root, message, { retry, focus, replace, info, previous, restore, rotate, turn }) {
+export function showIssue(root, message, { retry, focus, replace, info, previous, restore, rotate, turn, edit, back }) {
   clearScan(root);
   root.hidden=false;
   part(root,'b',message).setAttribute('role','alert');
-  if (info) part(root,'p','已读 '+secs(info.videoDurationMs)+' 秒 · 识别 '+info.visible+'/'+info.sampled+' 帧');
+  if (info) part(root,'p','已读 '+secs(info.durationMs||info.videoDurationMs)+' 秒 · 识别 '+info.visible+'/'+info.sampled+' 帧');
   part(root,'small',previous?'下方保留上次结果，本次没有写入记录。':'下方为动作示例，本次没有写入记录。');
   const row=part(root,'div','','scan-line');
+  if (edit) button(row,'调整片段',edit);
   if (focus) button(row,'框选人物',focus);
   button(row,'重试原片',retry);
   button(row,'换个视频',replace);
+  if(back)button(row,'返回上次结果',back);
   if(info)directionPicker(root,turn,rotate);
   if (restore) {
     const detail=part(root,'small','');
@@ -237,7 +256,7 @@ export function showIssue(root, message, { retry, focus, replace, info, previous
 
 // A fixed region isolates one person. Coordinates are fractions of the
 // orientation-corrected frame. Inference is remapped to the original overlay.
-export function chooseRegion(file, initial, accept, turn=0) {
+export function chooseRegion(file, initial, accept, turn=0,clip=null) {
   const d=document.createElement('dialog');
   d.className='scan-focus';
   d.innerHTML='<header><b>框选一人</b><button type="button" aria-label="关闭">×</button></header>'+
@@ -271,7 +290,17 @@ export function chooseRegion(file, initial, accept, turn=0) {
     update();
   };
   w.oninput=h.oninput=update;
-  time.oninput=()=>{v.currentTime=Number(time.value);};
+  const cursor=document.createElement('output');
+  time.before(cursor);
+  const stamp=()=>{cursor.textContent=' · '+Number(time.value).toFixed(2)+' 秒';};
+  function bounds(first,end){
+    const start=Math.max(first,(clip?.first||0)/1000);
+    time.min=String(start);
+    time.max=String(Math.max(start,Math.min(end-.04,(clip?.last??Infinity)/1000-.001)));
+    time.value=time.min;
+    stamp();
+  }
+  time.oninput=()=>{stamp();v.currentTime=Number(time.value);};
   const close=()=>d.close();
   d.querySelector('header button').onclick=close;
   d.onclose=()=>{
@@ -302,8 +331,10 @@ export function chooseRegion(file, initial, accept, turn=0) {
     clearTimeout(watch);
     if(fallback)return;
     size(v,v.videoWidth/v.videoHeight);
-    if (Number.isFinite(v.duration)) time.max=String(Math.max(0,v.duration-0.04));
-    else time.disabled=true;
+    if(Number.isFinite(v.duration)){
+      bounds(0,v.duration);
+      if(clip?.first>0)v.currentTime=Number(time.value);
+    }else time.disabled=true;
     update();
     submit.disabled=false;
   };
@@ -319,11 +350,10 @@ export function chooseRegion(file, initial, accept, turn=0) {
       const {previewTrack}=await import('../io/mediaFrames.js');
       const source=await previewTrack(file,ctl.signal);
       size(canvas,source.aspect);
-      time.min=String(source.first);
-      time.max=String(Math.max(source.first,source.end-.04));
-      time.value=time.min;
+      bounds(source.first,source.end);
       let moving=false;
       time.oninput=async()=>{
+        stamp();
         if(moving)return;
         moving=true;
         submit.disabled=true;
@@ -379,7 +409,7 @@ export function renderSupports(root,result,frames,jump) {
   status.setAttribute('aria-live','polite');
   items.forEach((c,i)=>{
     const side=result.quality.sideUncertain?'':c.side==='left'?' · 左':' · 右';
-    const option=part(select,'option','第 '+(i+1)+' 次'+side+' · '+secs(c.tdT)+' 秒 · 约 '+Math.round(c.durMs)+' ms');
+    const option=part(select,'option','第 '+(i+1)+' 次'+side+' · '+secs(sourceTime(c.tdT,result.quality.capture))+' 秒 · 约 '+Math.round(c.durMs)+' ms');
     option.value=String(i);
   });
   function show(which){
@@ -404,7 +434,7 @@ export function renderSupports(root,result,frames,jump) {
     last=index;
     for(const b of buttons.children)b.setAttribute('aria-pressed',String(Number(b.dataset.phase)===index));
     status.textContent=index===-1 ? '选择画面，暂停并定位到对应时刻。' :
-      '片中 '+(frames[frame].t/1000).toFixed(3)+' 秒 · 本次帧间范围 '+
+      '片中 '+(sourceTime(frames[frame].t,result.quality.capture)/1000).toFixed(3)+' 秒 · 本次帧间范围 '+
         Math.floor(c.lowMs)+'–'+Math.ceil(c.highMs)+' ms';
   };
 }

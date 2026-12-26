@@ -1,3 +1,4 @@
+import { slowFactor } from './clip.js';
 // Records, hydrated comparison panels and live reports wrap the same run in
 // different objects. Keep the quality decision identical on all three paths.
 function conditions(item) {
@@ -10,7 +11,7 @@ function conditions(item) {
     ? result.metrics.speedMs * 3.6 : row.beltKmh;
   return {
     view: result.view || row.view,
-    quality,
+    quality, slowFactor:slowFactor(capture),
     // Both CPU implementations use the same detector and pose weights.
     model: ['simd', 'scalar'].includes(model) ? 'cpu' : model || null,
     belt: Number.isFinite(speed) && speed > 0 ? speed : null,
@@ -33,6 +34,7 @@ export function comparisonIssue(left, right, metric = 'score') {
     if (a.quality.contactSidesResolved !== b.quality.contactSidesResolved)
       return '左右触地的可比性不同';
   }
+  if (a.slowFactor !== b.slowFactor) return '原片速度校正不同，请在相同计时条件下比较';
   if (a.model !== b.model) return '识别模型不同，请用相同模型复算';
   if ((a.belt === null) !== (b.belt === null)) return '只有一段记录了跑台速度';
   if (a.belt !== null && Math.abs(a.belt - b.belt) > 1e-6) return '跑台速度不同，请按相同速度复测';
