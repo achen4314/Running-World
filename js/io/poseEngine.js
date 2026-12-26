@@ -108,6 +108,7 @@ async function mediaPipe(model, delegate, common) {
 
 function downloadable(name, read) {
   const phase = name === 'full' ? '准备全身识别' : '准备轻量识别';
+  loadingPhase(phase);
   return group(['wasm','glue','bundle',name], (p) => loadingPhase(phase, 94 * p), read);
 }
 async function createEngine() {
@@ -135,6 +136,7 @@ async function createEngine() {
     }
   }
   if (!failed.has('scalar/WASM')) {
+    loadingPhase('准备独立识别');
     const { cpuPose } = await import('./cpuPose.js');
     return cpuPose((p) => loadingPhase('准备独立识别', p*97), failed.has('simd/WASM'), read);
   }

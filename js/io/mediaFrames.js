@@ -41,6 +41,50 @@ export function makeSchedule(start, fps) {
   };
 }
 
+let hevcReady;
+async function enableSoftware() {
+  if(!hevcReady) hevcReady=import('../../vendor/media/hevc-0.2.0.mjs')
+    .then(({registerHevcDecoder})=>registerHevcDecoder({force:true}))
+    .catch(e=>{hevcReady=null;throw e;});
+  await hevcReady;
+}
+
+// A browser may not be able to play a movie it can decode. In this case
+// use the same decoder for subject selection, reading just the requested frame.
+export async function previewTrack(file, signal) {
+  const wait=p=>bounded(p,18000,signal,'读取预览超时');
+  const {Input,ALL_FORMATS,BlobSource,CanvasSink}=await wait(import('../../vendor/media/mediabunny-1.66.8.mjs'));
+  abortCheck(signal);
+  const input=new Input({formats:ALL_FORMATS,source:new BlobSource(file)});
+  const close=()=>input.dispose();
+  signal.addEventListener('abort',close,{once:true});
+  try {
+    const track=await wait(input.getPrimaryVideoTrack());
+    if(!track)throw Error('没有可预览轨道');
+    const [first,end,w,h,codec]=await wait(Promise.all([
+      track.getFirstTimestamp(),track.computeDuration(),track.getDisplayWidth(),
+      track.getDisplayHeight(),track.getCodec(),
+    ]));
+    if(codec==='hevc')await wait(enableSoftware());
+    const sink=new CanvasSink(track,{poolSize:1,width:Math.max(2,Math.round(w*Math.min(1,960/Math.max(w,h))))});
+    return {
+      first:Math.max(0,first), end, aspect:w/h,
+      async show(t,canvas) {
+        const frame=await wait(sink.getCanvas(t));
+        if(!frame)throw Error('取不到预览帧');
+        abortCheck(signal);
+        canvas.width=frame.canvas.width;
+        canvas.height=frame.canvas.height;
+        canvas.getContext('2d').drawImage(frame.canvas,0,0);
+      },
+    };
+  } catch(e) {
+    if(!signal.aborted)close();
+    signal.removeEventListener('abort',close);
+    throw e;
+  }
+}
+
 export async function decodeTrack(file, options, visit, useSoftware = false) {
   const { signal } = options;
   const wait = (p) => bounded(p, 18000, signal, '视频解码没有响应');
@@ -57,10 +101,9 @@ export async function decodeTrack(file, options, visit, useSoftware = false) {
     ]));
     const hevc = codec === 'hevc';
     let software = false;
-    if (hevc && (useSoftware || !(await wait(track.canDecode())))) {
+    if (hevc && (hevcReady || useSoftware || !(await wait(track.canDecode())))) {
       options.onMode?.('hevc');
-      const { registerHevcDecoder } = await wait(import('../../vendor/media/hevc-0.2.0.mjs'));
-      await wait(registerHevcDecoder({ force: true }));
+      await wait(enableSoftware());
       software = true;
     } else if (!(await wait(track.canDecode()))) throw Error('浏览器未提供此编码的逐帧解码');
     const range = interval(Math.max(0,first), last, options);
