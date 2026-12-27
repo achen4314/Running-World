@@ -2649,11 +2649,15 @@ $('#sheet-mask').addEventListener('click', ()=>{stopStream();closeSheet();});
 // ---------------------------------------------------------------- 模型状态
 // The optional rescue ZIP is read locally. It contains no training data.
 function chooseModelPack(button,status,done) {
-  const input=document.createElement('input');
-  input.type='file';
-  input.accept='.zip,application/zip';
+  // Web views need the input to stay attached until the native chooser
+  // returns. Clear the value so a retry can pick the same ZIP again.
+  const input=$('#file-models');
+  input.value='';
+  input.oncancel=()=>{input.onchange=null;};
   input.onchange=async()=>{
     const file=input.files[0];
+    input.value='';
+    input.onchange=null;
     if(!file)return;
     button.disabled=true;
     status.textContent='正在校验离线资源…';
@@ -2779,7 +2783,10 @@ function trackModel() {
 
 // Report what the active service worker actually has on this device. The
 // model pack is checked separately. Keep other tabs and recordings untouched.
-const releaseCode=new URL(import.meta.url).searchParams.get('v');
+// A cached response carries its own URL, which may lose the request's ?v=
+// or replace it with ?release=. Read the entry actually named by this page.
+const entryScript=document.querySelector('script[type="module"][src^="js/app.js"]');
+const releaseCode=new URL(entryScript?.src||import.meta.url).searchParams.get('v');
 const cacheRelease='running-world-web-'+releaseCode;
 function releaseStatus(worker,repair){
   return new Promise(resolve=>{
@@ -2805,7 +2812,7 @@ async function showOffline(repair=false){
   }
   const ready=info.missing===0;
   status.textContent=ready?'离线页面已就绪 · '+info.total+' 个文件':'离线页面缺少 '+info.missing+' 个文件，联网后点「检查网页更新」补齐。';
-  if(info.app!==cacheRelease && ready && Number(info.app.split('-').at(-1))>Number(releaseCode)){
+  if(releaseCode && info.app!==cacheRelease && ready && Number(info.app.split('-').at(-1))>Number(releaseCode)){
     const hint=$('#update-hint');
     hint.hidden=false;
     $('button',hint).onclick=()=>hint.hidden=true;

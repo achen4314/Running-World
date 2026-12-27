@@ -1,6 +1,6 @@
 // Install a complete release before switching. Only the listed application
 // code is cached here. The model loader separately validates and stores weights.
-const APP='running-world-web-433';
+const APP='running-world-web-434';
 const assets=[
  'js/core/supportReview.js','js/core/clip.js','js/ui/clip.js','js/core/orientation.js','js/core/comparison.js','css/video.css','js/ui/localReplay.js','js/ui/videoReview.js','vendor/NOTICE.md',
  ...['cameraWorker','cameraLane','codecRuntime','codecWorker','compatDecode','poseEngine','modelAssets','poseGraphs','poseTrack','graphRunner','cpuPose','mediaFrames'].map(n=>'js/io/'+n+'.js'),
